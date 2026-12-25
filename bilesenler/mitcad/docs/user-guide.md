@@ -192,6 +192,7 @@ search: type the start of a command's name and press Enter.
   - [Envelope](#envelope)
   - [Form](#form)
   - [Convert Mesh](#convert-mesh)
+  - [Make Parametric](#make-parametric)
   - [Mesh tools for reverse engineering](#mesh-tools-for-reverse-engineering)
   - [Mesh tools: Smooth, Combine, Offset, Align and Plane Cut](#mesh-tools-smooth-combine-offset-align-and-plane-cut)
   - [Sheet metal](#sheet-metal)
@@ -22651,6 +22652,25 @@ Scripts, `mitcad-cli run` and MCP make the same feature
 ([`mesh_convert`](../core/model-api/src/commands-2.md#convert-mesh)), for
 example `{"type": "mesh_convert", "body": "F3.b0", "mode": "faceted",
 "tolerance": 0.01}`. The `.solidcraft` import makes analytic ones.
+
+### Make Parametric
+
+**Make Parametric** makes imported bodies, such as those of a STEP file,
+again as sketches, features and parameters, so that you can change a hole's
+diameter or a number of vanes. It is made for combustor parts and other
+turned bodies: liners with rows of holes, domes, deflectors, swirlers,
+diffusers and casings. It is in the Modify group of the Solid tab.
+
+1. Import the file (File › Import).
+2. Select the bodies, or none for all of them.
+3. Click Make Parametric. Large bodies can take some minutes.
+
+A report opens. For each body it lists the rows it found and how much the
+volume differs from the imported body. What it does not recognize stays as
+a plain solid and is listed; a body it cannot make again stays as it was
+imported, with the reason. The new values are in Parameters, one group
+for each body, for example `Liner_Hole1_D` for a diameter and
+`Liner_Hole1_N` for how many there are. One Undo takes everything back.
 
 ### Mesh tools for reverse engineering
 

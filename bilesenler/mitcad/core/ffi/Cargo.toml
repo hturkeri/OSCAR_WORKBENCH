@@ -45,6 +45,8 @@ mitcad-import-ifc = { path = "../import-ifc" }
 mitcad-import-rvt = { path = "../import-rvt" }
 # The FreeCAD .FCStd import (mitcad#775).
 mitcad-import-fcstd = { path = "../import-fcstd" }
+# Bodies without history made again as features.
+mitcad-recognize = { path = "../recognize" }
 # Version history (P12b).
 mitcad-vcs = { path = "../vcs" }
 serde.workspace = true

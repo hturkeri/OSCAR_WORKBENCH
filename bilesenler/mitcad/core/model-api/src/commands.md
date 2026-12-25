@@ -45674,3 +45674,75 @@ takes it back; `link: true` refused. A board inserted with options of its
 own and a joint on its body, replaced by the same `.kicad_pcb` in another
 folder: its options, its name and the joint kept, matched by name, the link
 on the new path and up to date; `link: false` refused).
+
+## Bodies without history made parametric
+
+```json
+{"cmd": "import_parametric", "path": "/work/combustor.step"}
+{"cmd": "make_parametric", "bodies": ["F1.b0", "F1.b3"], "keep_reference": true,
+ "report_path": "/work/report.json"}
+```
+
+A STEP file holds faces, not how they were made. These commands make its
+bodies again as dimensioned sketches, features and named parameters.
+`import_parametric` imports the file as one base feature and converts its
+bodies; `make_parametric` converts bodies already in the design (`bodies`,
+all solids when left out). One undo step either way; a failure leaves the
+design as it was.
+
+- **What is recognized:** a body turned about an axis (a liner, dome,
+  casing, deflector, turning duct); rows of round holes, radial, axial or
+  tilted; vanes and slots with straight or curved walls, radial or axial,
+  their ends on flat or turned faces; openings turned about another axis;
+  bosses; fillets; all of these of a whole ring or of a sector. Equal
+  bodies round the common axis are made once and patterned.
+- **Parameters** are `<body>_<row>_<value>` in a group per body:
+  `Liner_Hole1_D`, `Liner_Hole1_N`, `Swirler_Vane1_Shift`, `Swirler_Fillet1`. A
+  count can be changed as any other value.
+- **Nothing is dropped.** Material no feature was found for is joined or
+  cut as plain solids and listed (`loose`); a body whose features would
+  differ by more than 1 % stays as imported, with the `reason`. The
+  imported bodies are removed unless `keep_reference`; one that stays
+  plain is always kept, and so is one whose missing material could not be
+  added as a plain solid (its new body differs by more than 1e-4).
+- **Checked:** `difference` is the volume that is in only one of the two
+  bodies, over the body's volume.
+
+Result: `text` (the report to read) and `report`, also written to
+`report_path`:
+
+```json
+{"parameters": 53, "bodies": [
+  {"name": "Liner", "source_name": "Liner", "result": "parametric", "reason": "", "copies": 1,
+   "volume": 50358.19, "made_volume": 50358.19, "difference": 9.1e-11,
+   "features": [{"name": "Liner_Hole1", "kind": "round hole", "count": 24, "diameter": 5.0}],
+   "loose": [], "notes": []}]}
+```
+
+`result` is `parametric`, `mixed` (features and plain solids, or a
+difference above 1e-4) or `plain`. `notes` say what was tried and left,
+such as roundings that stay sharp.
+
+Not made: twisted and aerofoil vanes and other free-form walls, bodies
+without a turned base (brackets), and relations between values (a wall
+thickness is two radii). Large bodies with many cut faces take minutes.
+
+A row of vanes whose ends lie on turned faces is a pattern of bodies
+joined by a [combine](#combine); `tool_features` there names features
+whose bodies are all tools, however many they make, so that the combine
+follows the pattern's quantity:
+
+```json
+{"type": "combine", "target": "F2.b0", "tools": ["F6.b0"], "tool_features": ["F8"],
+ "operation": "join"}
+```
+
+They are bodies of the combine's own component; the target and the bodies
+in `tools` are left out; `tools` may be empty. The Combine panel keeps
+`tool_features` as it is and does not show it.
+
+Code: `core/recognize` (its README has the method),
+`core/ffi/src/parametric.rs`, `core/model/src/features/combine.rs`
+(`made_tools`); `mitcad-cli import-parametric`. Tests: `core.recognize`,
+`core/model-tests/features-solid/src/combine_tool_features_tests.rs`,
+`cli.parametric` (`tools/cli/parametric-test.cmake`).

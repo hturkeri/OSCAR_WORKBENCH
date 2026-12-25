@@ -26,6 +26,7 @@ mod thread_end_tests;
 // A fillet on a face joined from pieces on one surface (mitcad#1261).
 mod same_surface_join_tests;
 // A Combine that leaves the solid geometry unchanged says so (mitcad#2810).
+mod combine_tool_features_tests;
 mod combine_unchanged_tests;
 // A Combine cut's clearance grows copies of its tools (mitcad#2928).
 mod combine_clearance_tests;

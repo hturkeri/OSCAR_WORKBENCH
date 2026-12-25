@@ -38542,3 +38542,19 @@ application at the drag's first move.
   section's leg dragged near a hole's center snap onto it and edit the
   section; a straight one's corner dragged with Shift stays where it is
   dropped.
+
+## Make Parametric
+
+Solid › Modify › **Make Parametric** (`solid.make_parametric`) makes the
+selected bodies, or all solids when none is selected, again as sketches,
+features and parameters (`make_parametric`, commands.md *Bodies without
+history made parametric*). It runs at once, without a panel, as one undo
+step, then shows its report in the import details dialog: how many bodies
+are parametric, partly or as imported, and for each body its rows with
+their counts, the volume difference, the places kept as plain solids and
+the notes; the dialog's details have the whole text. The log has one line,
+`Make Parametric: 6 parametric, 0 partly, 0 plain, 53 parameters`. Greyed
+without bodies.
+
+Code: `app/files/MainWindowParametric.cpp`,
+`ImportDetailsDialog::showReport` (its title is now an argument).

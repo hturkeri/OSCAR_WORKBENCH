@@ -43,6 +43,24 @@ MitCad, kaydedilmemiş değişiklik yokken Kaydet'i kapatır ("no unsaved change
 yazar (Workbench dosyayı izler). Kod: `app/files/MainWindowFiles.cpp` (`workbenchSave`, `runs.saveEnabled`).
 Windows derlemesi gerektirir; eski derlemede Workbench yine de açılan tasarımı canlı bağlantıyla alır (aşağıda).
 
+## STEP'ten parametrik geometri (Make Parametric)
+
+**Solid › Modify › Make Parametric** (`solid.make_parametric`; komut satırı `mitcad-cli import-parametric dosya.step
+--save tasarim.mitcad --report rapor.json`; model komutları `import_parametric`, `make_parametric`) STEP'ten gelen
+geçmişsiz gövdeleri ölçülü eskiz, özellik ve adlı parametre olarak yeniden kurar. Ters akışlı yanma odası için
+yazıldı: liner ve delik sıraları (radyal, eksenel, eğik), kubbe, deflector, radyal ve eksenel swirler kanatları,
+kanatlı diffuser, gövde, dönüş kanalı; tam halka ya da sektör; kenar yuvarlatmaları.
+
+- Parametre adları `<gövde>_<sıra>_<değer>`: `Liner_Hole1_D` (çap), `Liner_Hole1_N` (adet), `Swirler_Vane1_T` (kanat kalınlığı).
+- Tanınmayan malzeme kaybolmaz: düz katı olarak eklenir ve raporda yazılır; %1'den fazla fark eden gövde içe
+  aktarıldığı gibi kalır, nedeni yazılır. Eksik malzeme düz katı olarak eklenemezse içe aktarılan gövde yanında durur.
+- Her gövde içe aktarılanla hacim farkı üzerinden karşılaştırılır (`difference`).
+- Kod: `core/recognize` (yöntem README'sinde), `core/ffi/src/parametric.rs`, `app/files/MainWindowParametric.cpp`.
+  `combine` özelliğine `tool_features` eklendi: birleştirme bir desenin bütün kopyalarını izler, kanat adedi
+  sonradan değiştirilebilir.
+- Tek başına araç `mitcad-recognize`, aynı işi `mitcad-cli mcp` üzerinden yapar.
+- Sınama: `core.recognize`, `cli.parametric`.
+
 ## Workbench ve polyMesher
 
 Workbench **Geometri (MitCad)** hücresinde çift tık MitCad'i hücrenin `geometri.mitcad` belgesiyle açar. Workbench

@@ -2089,6 +2089,15 @@ void combineSheetWalls(const CommandState& state, QJsonObject& def) {
   }
 }
 
+// The features whose bodies are tools too (`tool_features`): not in the
+// panel, kept as they are when the combine is edited.
+void combineToolFeatures(const CommandState& state, QJsonObject& def) {
+  const QJsonObject stored = state.object(QStringLiteral("tool_features"));
+  if (stored.contains(QStringLiteral("features"))) {
+    def.insert(QStringLiteral("tool_features"), stored.value(QStringLiteral("features")));
+  }
+}
+
 Built combineScopeCut(const CommandState& state, const QJsonObject& scope);
 
 // A cut across the components of an assembly (mitcad#3176): no target body,
@@ -2223,6 +2232,7 @@ Built combineScopeCut(const CommandState& state, const QJsonObject& scope) {
     result.def.insert(QStringLiteral("clearance"), state.expression(QStringLiteral("clearance")));
   }
   combineSheetWalls(state, result.def);
+  combineToolFeatures(state, result.def);
   return result;
 }
 
@@ -2364,6 +2374,7 @@ CommandDef combineCommand(const CommandContext& context) {
       result.def.insert(QStringLiteral("clearance"), state.expression(QStringLiteral("clearance")));
     }
     combineSheetWalls(state, result.def);
+    combineToolFeatures(state, result.def);
     return result;
   };
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
@@ -2408,6 +2419,10 @@ CommandDef combineCommand(const CommandContext& context) {
     state.setItems(QStringLiteral("target"), target);
     state.setItems(QStringLiteral("tools"), tools);
     state.setChoice(QStringLiteral("operation"), str(feature, "operation"));
+    if (feature.contains(QStringLiteral("tool_features"))) {
+      state.setObject(QStringLiteral("tool_features"),
+                      {{QStringLiteral("features"), feature.value(QStringLiteral("tool_features"))}});
+    }
     state.setChecked(QStringLiteral("keep_tools"), feature.value(QStringLiteral("keep_tools")).toBool());
     state.setChecked(QStringLiteral("new_component"), feature.value(QStringLiteral("new_component")).toBool());
     if (feature.contains(QStringLiteral("clearance"))) {

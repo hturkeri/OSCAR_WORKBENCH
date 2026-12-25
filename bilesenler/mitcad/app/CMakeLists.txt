@@ -4127,3 +4127,8 @@ target_sources(mitcad PRIVATE render/LastRender.cpp render/LastRender.hpp)
 # the pointer stays on the hovered item and never in the way of a click; read
 # by the unit test view_tooltip.
 target_sources(mitcad PRIVATE view/ViewToolTip.cpp view/ViewToolTip.hpp)
+
+# Solid › Modify › Make Parametric (app/COMMANDS.md "Make Parametric"):
+# imported bodies made again as sketches, features and parameters
+# (make_parametric, core/recognize), then its report.
+target_sources(mitcad PRIVATE files/MainWindowParametric.cpp)

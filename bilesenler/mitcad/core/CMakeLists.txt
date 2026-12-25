@@ -990,6 +990,7 @@ if(BUILD_TESTING)
   # outline, holes, footprints, copper and silkscreen, the older format,
   # the 3D models' paths.
   mitcad_cargo_test(core.pcb mitcad-pcb)
+  mitcad_cargo_test(core.recognize mitcad-recognize)
 
   # The fixtures that build the test binaries, and the documentation tests
   # (cargo with the fixture's packages, so that it builds nothing again).

@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: MIT
+//! Which faces of a body are surfaces of revolution about an axis, and
+//! their meridian curves in (position along the axis, radius).
+
+use std::f64::consts::{PI, TAU};
+
+use crate::arrangement::{P2, Segment, dist};
+use crate::geom::{
+    ANGULAR, Axis, Edge, Face, LINEAR, Shape, Surface, Vec3, any_normal, cross, dot, mul, norm,
+    sub, turn, unit,
+};
+
+/// An axis and the direction its angles count from.
+#[derive(Debug, Clone, Copy)]
+pub struct Frame {
+    pub axis: Axis,
+    pub zero: Vec3,
+}
+
+impl Frame {
+    /// Angles count from the side of the model axis the frame's own axis
+    /// is away from, else from a coordinate direction.
+    pub fn new(axis: Axis) -> Self {
+        Self {
+            axis,
+            zero: any_normal(axis.dir),
+        }
+    }
+    pub fn side(&self) -> Vec3 {
+        cross(self.axis.dir, self.zero)
+    }
+    pub fn angle(&self, p: Vec3) -> f64 {
+        self.axis.angle(p, self.zero)
+    }
+    pub fn turned(&self, angle: f64) -> Self {
+        Self {
+            axis: self.axis,
+            zero: turn(self.zero, self.axis.dir, angle),
+        }
+    }
+}
+
+/// Points along an edge, close enough together to give its extent.
+pub fn samples(e: &Edge) -> Vec<Vec3> {
+    if let Some(f) = &e.free {
+        return f.points.clone();
+    }
+    let n = if e.circle.is_some() { 24 } else { 2 };
+    (0..=n).map(|k| e.point(k as f64 / n as f64)).collect()
+}
+
+pub fn face_samples(shape: &Shape, f: &Face) -> Vec<Vec3> {
+    f.edges
+        .iter()
+        .flat_map(|&e| samples(&shape.edges[e]))
+        .collect()
+}
+
+/// The coaxial circle or arc edges of a face, as (position, radius).
+fn rims(shape: &Shape, f: &Face, axis: &Axis) -> Vec<P2> {
+    f.edges
+        .iter()
+        .filter_map(|&e| {
+            let (c, r, n) = shape.edges[e].circle?;
+            (axis.parallel(n) && axis.distance(c) < LINEAR).then(|| [axis.sr(c)[0], r])
+        })
+        .collect()
+}
+
+/// The meridian curves of a face turned about the axis; none for another
+/// face.
+pub fn meridian(shape: &Shape, f: &Face, axis: &Axis) -> Option<Vec<Segment>> {
+    let points: Vec<P2> = face_samples(shape, f).iter().map(|p| axis.sr(*p)).collect();
+    let range = |k: usize| {
+        points
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p[k]), hi.max(p[k]))
+            })
+    };
+    match f.surface {
+        Surface::Plane { origin, normal } if axis.parallel(normal) => {
+            let s = axis.sr(origin)[0];
+            let (mut lo, hi) = range(1);
+            // Without a rim at its innermost point the face may reach the
+            // axis (a disk with holes); a curve too many does no harm.
+            if !rims(shape, f, axis)
+                .iter()
+                .any(|r| (r[1] - lo).abs() < LINEAR)
+                || lo >= hi - LINEAR
+            {
+                lo = 0.0;
+            }
+            Some(vec![Segment::line([s, lo], [s, hi])])
+        }
+        Surface::Cylinder { axis: own, radius } if axis.same_line(own.origin, own.dir) => {
+            let (lo, hi) = range(0);
+            Some(vec![Segment::line([lo, radius], [hi, radius])])
+        }
+        Surface::Cone { axis: own, at, .. } if axis.same_line(own.origin, own.dir) => {
+            let (lo, hi) = range(0);
+            let ends = |s: f64| points.iter().copied().find(|p| (p[0] - s).abs() < LINEAR);
+            let (mut a, mut b) = (ends(lo)?, ends(hi)?);
+            if dist(a, b) < 10.0 * LINEAR {
+                // One rim: up to the apex. The cone's own point gives the slope.
+                let c = [axis.sr(at)[0], f64::NAN];
+                let Surface::Cone {
+                    radius, half_angle, ..
+                } = f.surface
+                else {
+                    return None;
+                };
+                let slope = half_angle.tan().abs();
+                let grows = if (c[0] - a[0]).abs() > LINEAR {
+                    ((radius - a[1]) / (c[0] - a[0])).signum()
+                } else {
+                    1.0
+                };
+                b = [a[0] - grows * a[1] / slope, 0.0];
+                if b[0] < a[0] {
+                    std::mem::swap(&mut a, &mut b);
+                }
+            }
+            Some(vec![Segment::line(a, b)])
+        }
+        Surface::Sphere { center, radius } if axis.distance(center) < LINEAR => {
+            let c = [axis.sr(center)[0], 0.0];
+            Some(vec![Segment::arc(c, radius, 0.0, PI)])
+        }
+        Surface::Torus {
+            center,
+            axis: own,
+            major,
+            minor,
+        } if axis.same_line(own.origin, own.dir) && axis.distance(center) < LINEAR => {
+            let c = [axis.sr(center)[0], major];
+            let mut angles: Vec<f64> = points
+                .iter()
+                .map(|p| (p[1] - c[1]).atan2(p[0] - c[0]).rem_euclid(TAU))
+                .collect();
+            angles.sort_by(f64::total_cmp);
+            // The arc is what the widest gap between the points leaves.
+            let n = angles.len();
+            let (gap, at) = (0..n)
+                .map(|i| {
+                    let next = if i + 1 < n {
+                        angles[i + 1]
+                    } else {
+                        angles[0] + TAU
+                    };
+                    (next - angles[i], i)
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0))?;
+            // A ring that crosses its axis: the far side is one arc.
+            let crossed = major < minor
+                && points
+                    .iter()
+                    .any(|p| (dist(*p, c) - minor).abs() > 2.0 * LINEAR);
+            if gap < PI - 0.05 || gap > TAU - 1e-4 || crossed {
+                return Some(vec![Segment::arc(c, minor, 0.0, TAU)]);
+            }
+            let from = angles[(at + 1) % n];
+            Some(vec![Segment::arc(c, minor, from, from + TAU - gap)])
+        }
+        Surface::Other => {
+            // A free curve turned: one of its edges is the curve, in a
+            // plane through the axis, and all others end on it.
+            let own = f.edges.iter().map(|&e| &shape.edges[e]).find(|e| {
+                (e.line || e.free.is_some())
+                    && e.length > 10.0 * LINEAR
+                    && in_meridian(&samples(e), axis)
+            })?;
+            let curve: Vec<P2> = samples(own).iter().map(|p| axis.sr(*p)).collect();
+            let chain = crate::curves::chain(&curve, crate::curves::CHAIN);
+            let near = |p: Vec3| {
+                let q = axis.sr(p);
+                chain.iter().any(|s| s.distance(q) < 2.0 * LINEAR)
+            };
+            f.edges
+                .iter()
+                .all(|&e| {
+                    let e = &shape.edges[e];
+                    near(e.start) && near(e.end) && near(e.point(0.5))
+                })
+                .then_some(chain)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the points lie in one plane through the axis, on one side.
+pub fn in_meridian(points: &[Vec3], axis: &Axis) -> bool {
+    let away = |p: Vec3| sub(p, axis.at(axis.sr(p)[0]));
+    let Some(far) = points
+        .iter()
+        .map(|p| away(*p))
+        .max_by(|a, b| norm(*a).total_cmp(&norm(*b)))
+    else {
+        return false;
+    };
+    if norm(far) < LINEAR {
+        return false;
+    }
+    let far = unit(far);
+    points.iter().all(|p| {
+        let v = away(*p);
+        norm(sub(v, mul(far, dot(v, far)))) < LINEAR && dot(v, far) > -LINEAR
+    })
+}
+
+/// The axes the body's cylinders, cones and rings turn about, the one with
+/// the most area first.
+pub fn axes(shape: &Shape) -> Vec<(Axis, f64)> {
+    let mut list: Vec<(Axis, f64)> = Vec::new();
+    for f in &shape.faces {
+        let axis = match f.surface {
+            Surface::Cylinder { axis, .. }
+            | Surface::Cone { axis, .. }
+            | Surface::Torus { axis, .. } => axis,
+            _ => continue,
+        };
+        match list
+            .iter_mut()
+            .find(|(a, _)| a.same_line(axis.origin, axis.dir))
+        {
+            Some((_, area)) => *area += f.area,
+            None => list.push((axis, f.area)),
+        }
+    }
+    // Annular planes count for their axis.
+    for f in &shape.faces {
+        if let Surface::Plane { normal, .. } = f.surface {
+            for (axis, area) in &mut list {
+                if axis.parallel(normal) && !rims(shape, f, axis).is_empty() {
+                    *area += f.area;
+                }
+            }
+        }
+    }
+    list.sort_by(|a, b| b.1.total_cmp(&a.1));
+    list
+}
+
+/// Whether a plane contains the axis.
+pub fn through(axis: &Axis, origin: Vec3, normal: Vec3) -> bool {
+    axis.square(normal) && dot(sub(axis.origin, origin), normal).abs() < LINEAR
+}
+
+/// The angles a sector starts and ends at; none for a full turn.
+pub fn sector(shape: &Shape, frame: &Frame) -> Option<(f64, f64)> {
+    let axis = &frame.axis;
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    for f in &shape.faces {
+        let Surface::Plane { origin, normal } = f.surface else {
+            continue;
+        };
+        if !through(axis, origin, normal) {
+            continue;
+        }
+        let points = face_samples(shape, f);
+        let far = points
+            .iter()
+            .copied()
+            .max_by(|a, b| axis.distance(*a).total_cmp(&axis.distance(*b)))?;
+        let angle = frame.angle(far);
+        let forward = cross(axis.dir, unit(sub(far, axis.at(axis.sr(far)[0]))));
+        if dot(normal, forward) < 0.0 {
+            starts.push(angle)
+        } else {
+            ends.push(angle)
+        }
+    }
+    // Every angle the body reaches.
+    let mut reached: Vec<f64> = Vec::new();
+    for e in &shape.edges {
+        if let Some((c, r, n)) = e.circle
+            && axis.parallel(n)
+            && axis.distance(c) < LINEAR
+        {
+            let k = ((e.length / r) / 0.005).ceil().max(1.0) as usize;
+            reached
+                .extend((0..=k).map(|i| frame.angle(e.point(i as f64 / k as f64)).rem_euclid(TAU)));
+        } else {
+            reached.extend(
+                samples(e)
+                    .iter()
+                    .filter(|p| axis.distance(**p) > 0.01)
+                    .map(|p| frame.angle(*p).rem_euclid(TAU)),
+            );
+        }
+    }
+    for &end in &ends {
+        for &start in &starts {
+            let gap = (start - end).rem_euclid(TAU);
+            if gap < 0.01 {
+                continue;
+            }
+            let inside = reached.iter().any(|a| {
+                let d = (a - end).rem_euclid(TAU);
+                d > 1e-3 && d < gap - 1e-3
+            });
+            if !inside {
+                let span = TAU - gap;
+                let mut start = start;
+                if start > PI - 1e-9 {
+                    start -= TAU;
+                }
+                return Some((start, start + span));
+            }
+        }
+    }
+    None
+}
+
+/// Whether two cylinders, planes or rings of the kinds a rounding joins
+/// touch it tangentially: `r` from the axis line of the rounding.
+fn tangent(f: &Face, line: &Axis, r: f64) -> bool {
+    match f.surface {
+        Surface::Plane { origin, normal } => {
+            line.square(normal)
+                && (dot(sub(line.origin, origin), normal).abs() - r).abs() < 5.0 * LINEAR
+        }
+        Surface::Cylinder { axis, radius } => {
+            axis.parallel(line.dir) && {
+                let d = axis.distance(line.origin);
+                (d - (radius + r)).abs() < 5.0 * LINEAR
+                    || (d - (radius - r).abs()).abs() < 5.0 * LINEAR
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Whether faces go all the way round an axis: a boss or an opening, not
+/// the nose of a vane.
+fn whole_ring(shape: &Shape, axis: &Axis) -> bool {
+    let mut rings: Vec<(P2, f64)> = Vec::new();
+    for e in &shape.edges {
+        let Some((c, r, n)) = e.circle else { continue };
+        if !axis.parallel(n) || axis.distance(c) > LINEAR {
+            continue;
+        }
+        let at = [axis.sr(c)[0], r];
+        match rings.iter_mut().find(|x| dist(x.0, at) < LINEAR) {
+            Some(x) => x.1 += e.length,
+            None => rings.push((at, e.length)),
+        }
+    }
+    rings.iter().any(|(at, l)| *l > 0.9 * TAU * at[1])
+}
+
+/// How wide a strip is.
+pub fn width(shape: &Shape, f: &Face) -> f64 {
+    2.0 * f.area
+        / f.edges
+            .iter()
+            .map(|&e| shape.edges[e].length)
+            .sum::<f64>()
+            .max(1e-9)
+}
+
+/// The radius of a rounding whose surface does not tell it, from the
+/// curves across its ends; 0 where there are none.
+fn strip_radius(shape: &Shape, f: &Face, longest: f64) -> f64 {
+    let mut radii: Vec<f64> = f
+        .edges
+        .iter()
+        .map(|&e| &shape.edges[e])
+        .filter(|e| !e.line && e.length < longest && e.length > 10.0 * LINEAR)
+        .filter_map(|e| {
+            if let Some((_, r, _)) = e.circle {
+                return Some(r);
+            }
+            // The circle through three of its points.
+            let p = samples(e);
+            let (a, b, c) = (p[0], p[p.len() / 2], p[p.len() - 1]);
+            let (u, v, w) = (sub(b, a), sub(c, a), sub(c, b));
+            let twice = norm(cross(u, v));
+            (p.len() > 4 && twice > 1e-9).then(|| norm(u) * norm(v) * norm(w) / (2.0 * twice))
+        })
+        .collect();
+    radii.sort_by(f64::total_cmp);
+    radii.first().copied().unwrap_or(0.0)
+}
+
+/// The roundings that are not turned about the axis: narrow tangent
+/// cylinders, rings and balls, and free-form faces among them. Each with
+/// its radius (0 where the surface does not tell).
+pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
+    let mut found: Vec<(usize, f64)> = Vec::new();
+    // What much of the body turns about is no rounding.
+    let all: f64 = shape.faces.iter().map(|f| f.area).sum();
+    let main: Vec<Axis> = axes(shape)
+        .into_iter()
+        .filter(|a| a.1 > 0.1 * all)
+        .map(|a| a.0)
+        .collect();
+    for f in &shape.faces {
+        match f.surface {
+            Surface::Torus {
+                minor, axis: own, ..
+            } if !axis.same_line(own.origin, own.dir)
+                && !main.iter().any(|m| m.same_line(own.origin, own.dir))
+                && !whole_ring(shape, &own) =>
+            {
+                found.push((f.index, minor));
+            }
+            Surface::Cylinder { axis: own, radius } if !axis.same_line(own.origin, own.dir) => {
+                // Two long straight edges to tangent neighbours.
+                let sides: Vec<usize> = f
+                    .edges
+                    .iter()
+                    .filter(|&&e| shape.edges[e].line && !shape.edges[e].seam())
+                    .flat_map(|&e| {
+                        shape.edges[e]
+                            .faces
+                            .iter()
+                            .copied()
+                            .filter(|&o| o != f.index)
+                    })
+                    .collect();
+                if sides.len() >= 2
+                    && sides
+                        .iter()
+                        .all(|&o| tangent(&shape.faces[o], &own, radius))
+                {
+                    found.push((f.index, radius));
+                }
+            }
+            Surface::Sphere { center, radius } if axis.distance(center) > LINEAR => {
+                found.push((f.index, radius));
+            }
+            _ => {}
+        }
+    }
+    // Narrow free-form strips: roundings along edges that curve. Rings
+    // about the axis are roundings too where they go on from one.
+    let (lo, hi) = shape.bounds();
+    let narrow = 0.03 * norm(sub(hi, lo));
+    let width = |f: &Face| width(shape, f);
+    for f in &shape.faces {
+        if f.surface == Surface::Other && width(f) < narrow && f.edges.len() >= 3 {
+            found.push((f.index, strip_radius(shape, f, 2.5 * width(f))));
+        }
+    }
+    // Free-form faces between roundings are roundings (edges that curve).
+    loop {
+        let more: Vec<(usize, f64)> = shape
+            .faces
+            .iter()
+            .filter(|f| {
+                let mut edges = f.edges.iter().map(|&e| &shape.edges[e]);
+                (match f.surface {
+                    Surface::Other => true,
+                    // About the axis: a rounding only where it is narrow too.
+                    Surface::Torus {
+                        minor, axis: own, ..
+                    } if own.same_line(axis.origin, axis.dir) => {
+                        minor < narrow && width(f) < narrow && edges.all(|e| !e.full_circle())
+                    }
+                    Surface::Torus { minor, .. } => {
+                        minor < 3.0 * narrow && edges.all(|e| !e.full_circle())
+                    }
+                    _ => false,
+                }) && !found.iter().any(|x| x.0 == f.index)
+            })
+            .filter(|f| {
+                f.edges.iter().any(|&e| {
+                    shape.edges[e]
+                        .faces
+                        .iter()
+                        .any(|o| *o != f.index && found.iter().any(|x| x.0 == *o))
+                })
+            })
+            .map(|f| match f.surface {
+                Surface::Torus { minor, .. } => (f.index, minor),
+                _ => (f.index, strip_radius(shape, f, 2.5 * width(f))),
+            })
+            .collect();
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more);
+    }
+}
+
+/// The direction all the faces run along (planes and cylinders contain
+/// it), the axis' own first.
+pub fn common_direction(shape: &Shape, faces: &[usize], axis: &Axis) -> Option<Vec3> {
+    let along = |f: &Face, d: Vec3| -> bool {
+        match f.surface {
+            Surface::Plane { normal, .. } => dot(normal, d).abs() < 5.0 * ANGULAR,
+            Surface::Cylinder { axis, .. } => axis.parallel(d),
+            Surface::Other => {
+                // Straight sides along it and the same rise everywhere.
+                let lines = f
+                    .edges
+                    .iter()
+                    .filter(|&&e| shape.edges[e].line)
+                    .collect::<Vec<_>>();
+                lines.len() >= 2
+                    && lines.iter().all(|&&e| {
+                        let g = &shape.edges[e];
+                        norm(cross(unit(sub(g.end, g.start)), d)) < 5.0 * ANGULAR
+                    })
+            }
+            _ => false,
+        }
+    };
+    let mut candidates = vec![axis.dir];
+    for &i in faces {
+        let f = &shape.faces[i];
+        if let Surface::Cylinder { axis, .. } = f.surface {
+            candidates.push(axis.dir);
+        }
+        if let Surface::Plane { normal, .. } = f.surface {
+            candidates.push(cross(axis.dir, normal));
+            for &j in faces {
+                if let Surface::Plane { normal: other, .. } = shape.faces[j].surface {
+                    candidates.push(cross(normal, other));
+                }
+            }
+        }
+        for &e in &f.edges {
+            let g = &shape.edges[e];
+            if g.line {
+                candidates.push(sub(g.end, g.start));
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|d| norm(*d) > 1e-6)
+        .map(unit)
+        .find(|d| {
+            // A cap square to it may be the body's own.
+            faces.iter().all(|&i| {
+                let f = &shape.faces[i];
+                along(f, *d) || matches!(f.surface, Surface::Plane { normal, .. } if norm(cross(normal, *d)) < ANGULAR)
+            }) && faces.iter().filter(|&&i| along(&shape.faces[i], *d)).count() >= 2.min(faces.len())
+                && faces.iter().any(|&i| along(&shape.faces[i], *d))
+        })
+}
+
+/// The direction seen so that it points to the larger coordinates.
+pub fn positive(d: Vec3) -> Vec3 {
+    let k = (0..3)
+        .max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs()))
+        .unwrap();
+    if d[k] < 0.0 { mul(d, -1.0) } else { d }
+}

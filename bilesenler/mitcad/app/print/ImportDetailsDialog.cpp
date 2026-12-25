@@ -67,11 +67,14 @@ ImportDetailsDialog::ImportDetailsDialog(const PrintImportSummary& summary, QWid
   resize(kTextWidth + 48, std::min(textHeight + buttons->sizeHint().height() + 40, 560));
 }
 
-void ImportDetailsDialog::showReport(const PrintImportSummary& summary, QWidget* parent) {
+void ImportDetailsDialog::showReport(const PrintImportSummary& summary, QWidget* parent, const QString& title) {
   if (summary.details.isEmpty()) {
     return;
   }
   ImportDetailsDialog dialog(summary, parent);
+  if (!title.isEmpty()) {
+    dialog.setWindowTitle(title);
+  }
   // Logged here, not while painting: the tests read the report from it.
   const QStringList lines = summary.details.split(QLatin1Char('\n'));
   qDebug().noquote() << QStringLiteral("Import details opened: %1 lines").arg(lines.size());

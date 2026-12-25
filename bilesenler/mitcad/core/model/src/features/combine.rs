@@ -48,7 +48,7 @@ use super::{
     BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
     is_false,
 };
-use crate::ids::BodyUid;
+use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::{BooleanOp, Kernel};
 use crate::links::OccurrenceLink;
 use crate::parameters::ParamId;
@@ -205,6 +205,12 @@ pub struct CombineDef<P = ParamId> {
     /// before it). Only a cut takes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_walls: Option<super::extrude::SheetWalls>,
+    /// Features whose bodies are tools too, however many they make: the
+    /// copies of a pattern of bodies, so that the combine follows its
+    /// quantity. Bodies of the combine's own component; the target and the
+    /// bodies in `tools` are left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_features: Vec<FeatureUid>,
     #[serde(skip)]
     pub marker: PhantomData<P>,
 }
@@ -225,6 +231,7 @@ impl<P> CombineDef<P> {
             one_body: copy,
             cut_scope: clone,
             sheet_walls: copy,
+            tool_features: clone,
             marker: phantom,
         }
     }
@@ -287,6 +294,9 @@ impl FeatureInfo for CombineDef {
             references.body(tool);
         }
         references
+            .features
+            .extend(self.tool_features.iter().copied());
+        references
     }
 
     fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
@@ -317,8 +327,14 @@ impl FeatureInfo for CombineDef {
             (Some(_), Some(_)) => return Err(SCOPE_AND_TARGET.to_owned()),
             (None, None) => return Err(NO_TARGET.to_owned()),
         }
-        if self.tools.is_empty() {
+        if self.tools.is_empty() && self.tool_features.is_empty() {
             return Err("no tool bodies selected".to_owned());
+        }
+        for (i, uid) in self.tool_features.iter().enumerate() {
+            let entry = ctx.feature(*uid)?;
+            if self.tool_features[..i].contains(uid) {
+                return Err(format!("{} is listed more than once", entry.name));
+            }
         }
         for (i, tool) in self.tools.iter().enumerate() {
             if Some(tool.body) == self.target {
@@ -533,7 +549,7 @@ impl<K: Kernel> Evaluate<K> for CombineDef {
                 }
             }
         }
-        self.consume_tools(&mut changes);
+        self.consume_tools(ctx, &mut changes);
         Ok(FeatureOutput {
             changes,
             sheets,
@@ -550,14 +566,16 @@ impl CombineDef {
         &self,
         ctx: &mut EvalContext<'_, K>,
     ) -> Result<Vec<K::Shape>, String> {
-        let tools = self
-            .tools
-            .iter()
-            .map(|tool| match self.link_of(tool) {
-                Some(link) => linked_tool(ctx, tool, link),
-                None => ctx.surface_body(tool.body),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut tools = Vec::new();
+        for tool in &self.tools {
+            tools.push(match self.link_of(tool) {
+                Some(link) => linked_tool(ctx, tool, link)?,
+                None => ctx.surface_body(tool.body)?,
+            });
+        }
+        for body in self.made_tools(ctx) {
+            tools.push(ctx.surface_body(body)?);
+        }
         match self.clearance {
             Some(id) if self.operation == CombineOperation::Cut => {
                 let clearance = ctx.param(id)?;
@@ -574,14 +592,36 @@ impl CombineDef {
         }
     }
 
+    /// The bodies of `tool_features` at this point, in order of their ids,
+    /// without the target and the bodies listed as tools.
+    fn made_tools<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) -> Vec<BodyUid> {
+        if self.tool_features.is_empty() {
+            return Vec::new();
+        }
+        ctx.bodies()
+            .into_iter()
+            .map(|(body, _)| body)
+            .filter(|body| {
+                self.tool_features.contains(&body.feature)
+                    && Some(*body) != self.target
+                    && !self.tool_bodies().any(|tool| tool == *body)
+            })
+            .collect()
+    }
+
     /// Removes the tool bodies unless they are kept: a body that is a tool
     /// in two occurrences goes once.
-    fn consume_tools<S>(&self, changes: &mut Vec<BodyChange<S>>) {
+    fn consume_tools<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        changes: &mut Vec<BodyChange<K::Shape>>,
+    ) {
         if self.keep_tools {
             return;
         }
         let mut removed: Vec<BodyUid> = Vec::new();
-        for body in self.tool_bodies() {
+        let made = self.made_tools(ctx);
+        for body in self.tool_bodies().chain(made) {
             if !removed.contains(&body) {
                 removed.push(body);
                 changes.push(BodyChange::Remove(body));
@@ -604,10 +644,11 @@ impl CombineDef {
         let mut discovery = scope.discover(ctx)?;
         let tools = self.tool_shapes(ctx)?;
         let tool = united_tools(ctx.kernel, &tools)?;
-        let tool_bodies: Vec<BodyUid> = self.tool_bodies().collect();
+        let mut tool_bodies: Vec<BodyUid> = self.tool_bodies().collect();
+        tool_bodies.extend(self.made_tools(ctx));
         discovery.leave_out(&tool_bodies);
         let mut output = scope.apply(ctx, discovery, tool)?;
-        self.consume_tools(&mut output.changes);
+        self.consume_tools(ctx, &mut output.changes);
         Ok(output)
     }
 }

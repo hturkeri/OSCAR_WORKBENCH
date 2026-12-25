@@ -2269,6 +2269,10 @@ private:
   // folder, named with the pack's prefix and date and time.
   CommandDef drawingPackCommand();
   void exportDrawingPack();
+  // Solid › Modify › Make Parametric (files/MainWindowParametric.cpp):
+  // imported bodies made again as sketches, features and parameters.
+  CommandDef makeParametricCommand();
+  void makeParametric();
   // Export… (mitcad#2628): the other kinds of file it hands over to their
   // commands (a snapshot of the view, the timeline as a script, the open
   // drawing's formats), each as its command's id and the type's text, those
