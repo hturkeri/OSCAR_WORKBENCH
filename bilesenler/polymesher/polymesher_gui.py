@@ -2272,6 +2272,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.backend = find_backend()
         self._make_actions()
         self._build_menus()
+        # the tabbed ribbon is the only command bar, as in a TabToolbar window: every menu command is on a ribbon page
+        # or in the tree, and the actions belong to the window, so the shortcuts keep working
+        self.menuBar().setVisible(False)
         self.ribbon = self._build_ribbon()
         if os.environ.get("POLYMESHER_OPEN_REVIEW20") == "1":
             QtCore.QTimer.singleShot(0, self.act["review20"].trigger)
@@ -2663,7 +2666,7 @@ class MainWindow(QtWidgets.QMainWindow):
         g.add_large(a["new"], "Yeni")
         g.add_large(a["open"], "Aç")
         g.add_large(a["save"], "Kaydet")
-        g.add_small(a["saveas"], "Farklı kaydet")
+        g.add_large(a["saveas"], "Farklı\nKaydet")
         g = pg.add_group("Geometri")
         g.add_large(a["browse"], "Geometri\nSeç")
         g.add_large(a["import"], "İçe\nAktar")
@@ -2756,23 +2759,32 @@ class MainWindow(QtWidgets.QMainWindow):
             act.setChecked(chk.isChecked())
             act.toggled.connect(chk.setChecked)
             chk.toggled.connect(act.setChecked)
+        # the ribbon shows these as icon buttons (bound to the actions); the check boxes stay as the state holders
+        # that the rest of the window and the rules read, but are not placed anywhere
+        a["boi"] = QtWidgets.QAction(icons.icon("show_faces"), "Etki gövdeleri", self, checkable=True, checked=True)
+        a["boi"].setToolTip("Etki gövdeleri (Body of Influence) yarı saydam turuncu çizilir")
+        a["boi"].toggled.connect(self.chk_boi.setChecked)
+        self.chk_boi.toggled.connect(a["boi"].setChecked)
+        for chk in (self.chk_edges, self.chk_wire, self.chk_transp, self.chk_boi):
+            chk.setParent(rb)
+            chk.setVisible(False)
         lab = QtWidgets.QLabel("Veri")
         lab.setBuddy(self.display_mode)
         g.add(lab, 0, 0)
         g.add(self.display_mode, 0, 1)
-        g.add(self.chk_edges, 1, 0)
-        g.add(self.chk_wire, 1, 1)
-        g.add(self.chk_transp, 2, 0)
-        g.add(self.chk_boi, 2, 1)
+        for k, (key, label, chk) in enumerate((("edges", "Ağ kenarları", self.chk_edges), ("wire", "Tel kafes", self.chk_wire),
+                                               ("transp", "Saydam", self.chk_transp), ("boi", "Etki gövdeleri", self.chk_boi))):
+            b = g.add_action_cell(a[key], 1 + k // 2, k % 2, label)
+            b.setAccessibleName(chk.accessibleName())  # the name the check box had: live MCP click targets keep working
         self._bind("disp.mode", self.display_mode)
         self._bind("disp.edges", self.chk_edges, "Ağ kenarlarını çiz (yüzey + kenar gösterimi)")
         self._bind("disp.wire", self.chk_wire, "Yalnız kenarları çiz (tel kafes / wireframe)")
         self._bind("disp.transparent", self.chk_transp, "Modeli yarı saydam çiz (opaklık 0.45)")
         self._bind("disp.boi", self.chk_boi, "Etki gövdeleri (Body of Influence) yarı saydam turuncu çizilir")
-        g.add_small(a["planar_merge"], "Birleşik yüzler")
+        g.add_large(a["planar_merge"], "Birleşik\nYüzler")
         g = pg.add_group("İncele")
         g.add_large(a["report_mesh"], "Ağ\nRaporu")
-        g.add_small(a["review20"], "Review20")
+        g.add_large(a["review20"], "Review20")
 
         # ---- Görünüm
         pg = rb.add_page("Görünüm", "gorunum")

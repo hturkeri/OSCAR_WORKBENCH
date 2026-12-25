@@ -81,6 +81,27 @@ class TestRibbon(unittest.TestCase):
             self.assertIsNotNone(self.rb.page("gorunum").group(title), title)
         self.assertIsNotNone(self.rb.page("proje").group("Görev"))
 
+    def test_ribbon_is_the_only_command_bar(self):
+        """TabToolbar yapısı: menü çubuğu gösterilmez; menüdeki her komut pencerenin eylemidir (kısayollar çalışır)
+        ve gösterim seçenekleri şeritte eylem düğmesidir."""
+        self.assertTrue(self.w.menuBar().isHidden())
+        own = set(self.w.actions())
+        for m in self.w.menuBar().findChildren(QtWidgets.QMenu):
+            for a in m.actions():
+                if not a.isSeparator() and a.menu() is None and not a.shortcut().isEmpty():
+                    self.assertIn(a, own, a.text())
+        for key, chk in (("edges", self.w.chk_edges), ("wire", self.w.chk_wire), ("transp", self.w.chk_transp),
+                         ("boi", self.w.chk_boi)):
+            b = self.w.ribbon.button(self.w.act[key])
+            self.assertIsNotNone(b, key)
+            self.assertEqual(b.accessibleName(), chk.accessibleName())
+            if not b.isEnabled():  # e.g. mesh edges without a mesh
+                continue
+            before = chk.isChecked()
+            b.click()
+            self.assertEqual(chk.isChecked(), not before, key)
+            b.click()
+
     def test_unwired_commands_are_not_offered(self):
         """Henüz bağlanmamış (her zaman gri) komutlar şeritte ve menülerde yer almaz; eylemleri durur."""
         on_ribbon = set(self.rb.actions())
