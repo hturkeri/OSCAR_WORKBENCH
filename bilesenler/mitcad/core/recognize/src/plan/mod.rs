@@ -351,8 +351,7 @@ pub fn attempt(
         })?;
     }
     for row in &mut plan.rows {
-        let Places::Ring { angles } = &mut row.places;
-        whole_turn(angles, span.map(|(a, b)| b - a));
+        whole_turn(row.places.angles_mut(), span.map(|(a, b)| b - a));
     }
     rows::merge(&mut plan);
     Ok(plan)

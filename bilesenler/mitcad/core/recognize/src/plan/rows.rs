@@ -3,13 +3,33 @@
 
 use std::f64::consts::TAU;
 
-use super::Plan;
+use super::{Plan, Row};
+use crate::arrangement::dist;
+use crate::geom::{ANGULAR, Axis, LINEAR, Vec3, add, mul, norm, sub, turn, unit};
+use crate::tools::Tool;
+use crate::turned::Frame;
 
 /// Where the tools of a row are.
 #[derive(Debug, Clone)]
 pub enum Places {
     /// At angles about the base's axis, from the tool's own place.
     Ring { angles: Vec<f64> },
+    /// Rings one after another along the axis, `pitch` apart, the tool's
+    /// own the first: every other one turned on by the share `stagger` of
+    /// the angle between two places.
+    Field {
+        angles: Vec<f64>,
+        rows: usize,
+        pitch: f64,
+        stagger: f64,
+    },
+    /// Round an axis of its own (a seat's) at the angles `inner` about it,
+    /// and all of that at the angles about the base's axis.
+    Around {
+        angles: Vec<f64>,
+        axis: Axis,
+        inner: Vec<f64>,
+    },
 }
 
 impl Places {
@@ -17,14 +37,345 @@ impl Places {
     pub fn count(&self) -> usize {
         match self {
             Places::Ring { angles } => angles.len(),
+            Places::Field { angles, rows, .. } => angles.len() * rows,
+            Places::Around { angles, inner, .. } => angles.len() * inner.len(),
+        }
+    }
+    /// The angles about the base's axis.
+    pub fn angles(&self) -> &Vec<f64> {
+        match self {
+            Places::Ring { angles }
+            | Places::Field { angles, .. }
+            | Places::Around { angles, .. } => angles,
+        }
+    }
+    pub fn angles_mut(&mut self) -> &mut Vec<f64> {
+        match self {
+            Places::Ring { angles }
+            | Places::Field { angles, .. }
+            | Places::Around { angles, .. } => angles,
         }
     }
 }
 
-/// Rows that belong together as one: fields of rows, patterns of patterns,
-/// grids. Compares tools that were already accepted, so it costs no trial;
-/// the check of the whole body covers it. Nothing is merged yet.
-pub fn merge(_plan: &mut Plan) {}
+/// Rows that belong together as one: fields of rows, patterns of patterns.
+/// Compares tools that were already accepted, so it costs no trial; the
+/// check of the whole body covers it.
+pub fn merge(plan: &mut Plan) {
+    fields(plan);
+    let frame = plan.base.frame();
+    around(plan, &frame);
+}
+
+/// The angle of a row's first place and how many it has, where they are
+/// one run of equal pitch round the whole turn.
+fn full_run(angles: &[f64]) -> Option<(f64, usize)> {
+    let n = angles.len();
+    let first = angles.iter().copied().fold(f64::INFINITY, f64::min);
+    (0..n)
+        .all(|k| {
+            angles
+                .iter()
+                .any(|a| near(*a, first + TAU * k as f64 / n as f64))
+        })
+        .then_some((first, n))
+}
+
+/// How far along the axis the second tool is from the first, where that
+/// is all they differ in.
+fn shift(a: &Tool, b: &Tool) -> Option<f64> {
+    match (a, b) {
+        (Tool::Hole(a), Tool::Hole(b)) => a.shifted(b),
+        (Tool::Bore(a), Tool::Bore(b)) => {
+            let same = a.form == b.form
+                && a.inward == b.inward
+                && (a.before - b.before).abs() < 0.05 * a.line.diameter
+                && (a.datum - b.datum).abs() < 5.0 * LINEAR
+                && (a.line.at(a.entry)[1] - b.line.at(b.entry)[1]).abs() < 5.0 * LINEAR
+                && a.points().len() == b.points().len()
+                && a.points()
+                    .iter()
+                    .zip(b.points())
+                    .all(|(p, q)| dist(*p, q) < 0.05 * a.line.diameter);
+            a.line.shifted(&b.line).filter(|_| same)
+        }
+        _ => None,
+    }
+}
+
+/// A field of rows from rows at `(place along the axis, first angle)`,
+/// all of `count` places: the order of the rows, the pitch and the
+/// stagger. None unless they are equally far apart, three or more, and
+/// every other one is turned on by the same share of the pitch.
+pub fn field(rows: &[(f64, f64)], count: usize) -> Option<(Vec<usize>, f64, f64)> {
+    if rows.len() < 3 || count == 0 {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| rows[a].0.total_cmp(&rows[b].0));
+    let x = |k: usize| rows[order[k]].0;
+    let pitch = (x(rows.len() - 1) - x(0)) / (rows.len() - 1) as f64;
+    if pitch < 10.0 * LINEAR {
+        return None;
+    }
+    let step = TAU / count as f64;
+    // The share of the pitch round the axis a row is turned on from the
+    // first, in [0, 1).
+    let turned = |k: usize| {
+        let t = ((rows[order[k]].1 - rows[order[0]].1) / step).rem_euclid(1.0);
+        if t > 1.0 - 1e-3 * count as f64 / TAU {
+            0.0
+        } else {
+            t
+        }
+    };
+    let stagger = turned(1);
+    let close = |a: f64, b: f64| {
+        let d = (a - b).abs();
+        d.min(1.0 - d) * step < 1e-3
+    };
+    for k in 0..rows.len() {
+        let want = if k % 2 == 1 { stagger } else { 0.0 };
+        if (x(k) - x(0) - pitch * k as f64).abs() > 5.0 * LINEAR || !close(turned(k), want) {
+            return None;
+        }
+    }
+    let stagger = if close(stagger, 0.0) { 0.0 } else { stagger };
+    Some((order, pitch, stagger))
+}
+
+/// Rings of the same hole equally far apart along the axis become one
+/// field.
+fn fields(plan: &mut Plan) {
+    let mut k = 0;
+    while k < plan.rows.len() {
+        let first = &plan.rows[k];
+        let Places::Ring { angles } = &first.places else {
+            k += 1;
+            continue;
+        };
+        let Some((a0, count)) = full_run(angles) else {
+            k += 1;
+            continue;
+        };
+        // The rows that are this one further along the axis.
+        let mut group = vec![(k, 0.0, a0)];
+        for (i, r) in plan.rows.iter().enumerate().skip(k + 1) {
+            let Places::Ring { angles } = &r.places else {
+                continue;
+            };
+            if r.adds != first.adds {
+                continue;
+            }
+            if let (Some(d), Some((a, n))) = (shift(&first.tool, &r.tool), full_run(angles))
+                && n == count
+            {
+                // The tool's own angle counts: the places are from it.
+                let own = |t: &Tool| match t {
+                    Tool::Hole(h) => h.angle,
+                    Tool::Bore(b) => b.line.angle,
+                    _ => 0.0,
+                };
+                group.push((i, d, a + own(&r.tool) - own(&first.tool)));
+            }
+        }
+        let places: Vec<(f64, f64)> = group.iter().map(|g| (g.1, g.2)).collect();
+        let Some((order, pitch, stagger)) = field(&places, count) else {
+            k += 1;
+            continue;
+        };
+        let lead = group[order[0]].0;
+        let mut row = plan.rows[lead].clone();
+        row.miss = group
+            .iter()
+            .map(|g| plan.rows[g.0].miss)
+            .fold(0.0, f64::max);
+        row.places = Places::Field {
+            angles: row.places.angles().clone(),
+            rows: group.len(),
+            pitch,
+            stagger,
+        };
+        let mut gone: Vec<usize> = group.iter().map(|g| g.0).collect();
+        gone.sort_unstable();
+        for i in gone.into_iter().rev() {
+            plan.rows.remove(i);
+        }
+        plan.rows.insert(k, row);
+        k += 1;
+    }
+}
+
+/// A point and a direction turned about an axis.
+fn turned_about(axis: &Axis, p: Vec3, d: Vec3, angle: f64) -> (Vec3, Vec3) {
+    (
+        add(axis.origin, turn(sub(p, axis.origin), axis.dir, angle)),
+        turn(d, axis.dir, angle),
+    )
+}
+
+/// Holes round each seat: rows of one hole whose places are the same
+/// ring about the axis of each place of another row become one row, a
+/// pattern about the seat's axis and that about the base's.
+fn around(plan: &mut Plan, frame: &Frame) {
+    let base = frame.axis;
+    // The axis of a row's tool at its first place, and the angles of all.
+    let seats: Vec<(usize, Axis, Vec<f64>)> = plan
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let Places::Ring { angles } = &r.places else {
+                return None;
+            };
+            let (first, n) = full_run(angles)?;
+            let own = match &r.tool {
+                Tool::Hole(h) => {
+                    let (o, d) = h.line(frame);
+                    Axis { origin: o, dir: d }
+                }
+                Tool::Bore(b) => {
+                    let (o, d) = b.line.line(frame);
+                    Axis { origin: o, dir: d }
+                }
+                Tool::Turned(t) => t.frame.axis,
+                _ => return None,
+            };
+            if n < 2 || base.parallel(own.dir) && base.distance(own.origin) < LINEAR {
+                return None;
+            }
+            let (o, d) = turned_about(&base, own.origin, own.dir, first);
+            let angles = (0..n).map(|k| TAU * k as f64 / n as f64).collect();
+            Some((i, Axis { origin: o, dir: d }, angles))
+        })
+        .collect();
+    for (seat, axis, turns) in seats {
+        let n = turns.len();
+        let mut k = 0;
+        while k < plan.rows.len() {
+            let Tool::Hole(lead) = plan.rows[k].tool else {
+                k += 1;
+                continue;
+            };
+            if k == seat || !matches!(plan.rows[k].places, Places::Ring { .. }) {
+                k += 1;
+                continue;
+            }
+            // Every hole like this one, wherever it is: where its middle
+            // is and where it points.
+            let mut group = Vec::new();
+            let mut all: Vec<(Vec3, Vec3)> = Vec::new();
+            for (i, r) in plan.rows.iter().enumerate() {
+                let (Tool::Hole(h), Places::Ring { angles }) = (&r.tool, &r.places) else {
+                    continue;
+                };
+                let alike = (h.diameter - lead.diameter).abs() < 2.0 * LINEAR
+                    && ((h.to - h.from) - (lead.to - lead.from)).abs() < 0.05 * lead.diameter
+                    && r.adds == plan.rows[k].adds;
+                if i == seat || !alike {
+                    continue;
+                }
+                group.push(i);
+                let (o, d) = h.line(frame);
+                let middle = add(o, mul(d, 0.5 * (h.from + h.to)));
+                all.extend(angles.iter().map(|a| turned_about(&base, middle, d, *a)));
+            }
+            let found = ring_about(&all, &axis, &base, &turns);
+            let Some((start, inner)) = found else {
+                k += 1;
+                continue;
+            };
+            // The hole at the ring's first place, as one of the base's.
+            let (p, d) = all[start];
+            let line = Axis { origin: p, dir: d };
+            let tool = crate::tools::Hole::new(&line, 0.5 * lead.diameter, &[p], frame);
+            let half = 0.5 * (lead.to - lead.from);
+            let tool = crate::tools::Hole {
+                from: tool.from - half,
+                to: tool.to + half,
+                ..tool
+            };
+            let row = Row {
+                tool: Tool::Hole(tool),
+                adds: plan.rows[k].adds,
+                places: Places::Around {
+                    angles: turns.clone(),
+                    axis,
+                    inner,
+                },
+                miss: group.iter().map(|g| plan.rows[*g].miss).fold(0.0, f64::max),
+            };
+            let _ = n;
+            for i in group.iter().rev() {
+                plan.rows.remove(*i);
+            }
+            let at = group[0].min(plan.rows.len());
+            plan.rows.insert(at, row);
+            // The seat's own index may have moved: one seat a pass.
+            return around(plan, frame);
+        }
+    }
+}
+
+/// Lines (a point and a direction each) that are one ring about the
+/// axis, turned to every angle of `turns` about the base: the line the
+/// ring starts with and the angles of the ring about the axis, from it.
+/// None unless the ring is three or more, equally far apart round the
+/// whole turn, and every line is in one of the rings.
+pub fn ring_about(
+    all: &[(Vec3, Vec3)],
+    axis: &Axis,
+    base: &Axis,
+    turns: &[f64],
+) -> Option<(usize, Vec<f64>)> {
+    let n = turns.len();
+    if n == 0 || all.len() % n != 0 || all.len() / n < 3 {
+        return None;
+    }
+    let m = all.len() / n;
+    let same = |a: &(Vec3, Vec3), b: &(Vec3, Vec3)| {
+        norm(sub(a.0, b.0)) < 5.0 * LINEAR && norm(sub(a.1, b.1)) < 5.0 * ANGULAR
+    };
+    // The ring at the first seat: the lines nearest its axis.
+    let mut near: Vec<usize> = (0..all.len()).collect();
+    near.sort_by(|&a, &b| axis.distance(all[a].0).total_cmp(&axis.distance(all[b].0)));
+    let ring = &near[..m];
+    let start = *ring.iter().min()?;
+    let (p, d) = all[start];
+    let mut inner = Vec::new();
+    for &i in ring {
+        // The angle about the axis that brings the first line here.
+        let zero = sub(p, axis.at(axis.sr(p)[0]));
+        if norm(zero) < LINEAR {
+            return None;
+        }
+        let a = axis.angle(all[i].0, unit(zero));
+        if !same(&turned_about(axis, p, d, a), &all[i]) {
+            return None;
+        }
+        inner.push(a.rem_euclid(TAU));
+    }
+    inner.sort_by(f64::total_cmp);
+    if !(0..m).all(|k| near_angle(inner[k], TAU * k as f64 / m as f64)) {
+        return None;
+    }
+    let inner: Vec<f64> = (0..m).map(|k| TAU * k as f64 / m as f64).collect();
+    // Every line is one of the ring at one of the seats.
+    let mut hit = vec![false; all.len()];
+    for t in turns {
+        for b in &inner {
+            let (q, e) = turned_about(axis, p, d, *b);
+            let at = turned_about(base, q, e, *t);
+            let i = (0..all.len()).find(|&i| !hit[i] && same(&at, &all[i]))?;
+            hit[i] = true;
+        }
+    }
+    Some((start, inner))
+}
+
+fn near_angle(a: f64, b: f64) -> bool {
+    near(a, b)
+}
 
 use super::bench::Bench;
 use super::lumps::Lump;
@@ -64,10 +415,75 @@ pub fn covered(plan: &Plan, bench: &Bench, lump: &Lump, span: Option<(f64, f64)>
         if r.adds != bench.adds {
             return false;
         }
-        let Places::Ring { angles } = &r.places;
-        let mut angles = angles.clone();
+        let mut angles = r.places.angles().clone();
         whole_turn(&mut angles, span.map(|(a, b)| b - a));
         let n = angles.len();
         n >= 2 && r.tool.kind().reaches(radius)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_equally_far_apart_are_a_field_with_its_stagger() {
+        let step = TAU / 36.0;
+        // Eight rows 5.5 apart, the odd ones half a pitch on; not in order.
+        let mut rows: Vec<(f64, f64)> = (0..8)
+            .map(|k| {
+                (
+                    10.0 + 5.5 * k as f64,
+                    if k % 2 == 1 { 0.5 * step } else { 0.0 },
+                )
+            })
+            .collect();
+        rows.swap(1, 6);
+        let (order, pitch, stagger) = field(&rows, 36).unwrap();
+        assert_eq!(order[0], 0);
+        assert_eq!(order[1], 6);
+        assert!((pitch - 5.5).abs() < 1e-12 && (stagger - 0.5).abs() < 1e-9);
+        // In line: no stagger. A turn of a whole pitch is none either.
+        let straight: Vec<(f64, f64)> = (0..4).map(|k| (7.0 * k as f64, step * k as f64)).collect();
+        assert_eq!(field(&straight, 36).unwrap().2, 0.0);
+        // Two rows are two rows; unequal spacing and a row out of step are
+        // no field.
+        assert!(field(&rows[..2], 36).is_none());
+        let mut uneven = rows.clone();
+        uneven[3].0 += 0.5;
+        assert!(field(&uneven, 36).is_none());
+        let mut off = rows.clone();
+        off[4].1 += 0.2 * step;
+        assert!(field(&off, 36).is_none());
+    }
+
+    #[test]
+    fn holes_round_every_seat_are_a_ring_about_its_axis() {
+        let base = Axis {
+            origin: [0.0; 3],
+            dir: [1.0, 0.0, 0.0],
+        };
+        // Six seats 75 off the axis, ten holes on a circle of 19 round each.
+        let seat = Axis {
+            origin: [0.0, 75.0, 0.0],
+            dir: [1.0, 0.0, 0.0],
+        };
+        let turns: Vec<f64> = (0..6).map(|k| TAU * k as f64 / 6.0).collect();
+        let mut all = Vec::new();
+        for t in &turns {
+            for k in 0..10 {
+                let b = 0.3 + TAU * k as f64 / 10.0;
+                let (p, d) = turned_about(&seat, [1.0, 94.0, 0.0], [1.0, 0.0, 0.0], b);
+                all.push(turned_about(&base, p, d, *t));
+            }
+        }
+        let (start, inner) = ring_about(&all, &seat, &base, &turns).unwrap();
+        assert!(start < 10 && inner.len() == 10);
+        assert!((inner[1] - TAU / 10.0).abs() < 1e-12);
+        // One hole missing, or one moved: no ring.
+        assert!(ring_about(&all[1..], &seat, &base, &turns).is_none());
+        let mut moved = all.clone();
+        moved[17].0[1] += 0.5;
+        assert!(ring_about(&moved, &seat, &base, &turns).is_none());
+    }
 }

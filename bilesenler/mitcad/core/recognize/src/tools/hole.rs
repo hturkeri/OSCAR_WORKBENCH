@@ -110,6 +110,20 @@ impl Hole {
             to,
         }
     }
+    /// How far along the axis the other is from this one, where it is the
+    /// same hole but for that (and its angle): not for holes along the
+    /// axis, which only get longer.
+    pub fn shifted(&self, o: &Self) -> Option<f64> {
+        let slack = 0.05 * self.diameter;
+        ((self.diameter - o.diameter).abs() < 2.0 * LINEAR
+            && (self.offset - o.offset).abs() < 2.0 * LINEAR
+            && self.dir[1].abs() > ANGULAR
+            && dist(self.dir, o.dir) < 5.0 * ANGULAR
+            && (self.foot[1] - o.foot[1]).abs() < 5.0 * LINEAR
+            && (self.from - o.from).abs() < slack
+            && (self.to - o.to).abs() < slack)
+            .then_some(o.foot[0] - self.foot[0])
+    }
     /// The same hole at another angle about the axis.
     pub fn matches(&self, o: &Self) -> bool {
         (self.diameter - o.diameter).abs() < 2.0 * LINEAR
