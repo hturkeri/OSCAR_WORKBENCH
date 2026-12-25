@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 use serde_json::json;
 
-use crate::arrangement::{Arrangement, MERGE, P2, Segment, dist};
+use crate::arrangement::{Arrangement, Curve, MERGE, P2, Segment, dist};
 use crate::build::{Builder, Labels, positive_angle};
 use crate::curves::{Free, Shape as FreeShape};
 use crate::geom::{
@@ -15,7 +15,7 @@ use crate::lab::{Lab, Section};
 use crate::plan::base::turned_body;
 use crate::plan::bench::{Bench, CLEAR};
 use crate::plan::lumps::{Lump, difference};
-use crate::plan::profile::{Plane, Profile, plain_sketch, tidy};
+use crate::plan::profile::{Plane, Profile, entities, plain_sketch, tidy};
 use crate::turned::{Frame, common_direction, face_samples};
 
 use super::{Proposal, Recogniser, Seat, Seeds, Tool, ToolKind};
@@ -66,8 +66,17 @@ impl Bench {
         own: &[usize],
         partial: bool,
     ) -> Option<(Tool, f64)> {
-        if !partial && let Some(found) = self.prism_of_faces(lab, lump, own) {
-            return Some(found);
+        if !partial {
+            if let Some(found) = self.prism_of_faces(lab, lump, own, false) {
+                return Some(found);
+            }
+            // Its own walls alone, where the base's faces beside them made
+            // another outline (a slit through an arched sheet).
+            if own.len() < lump.shape.faces.len()
+                && let Some(found) = self.prism_of_faces(lab, lump, own, true)
+            {
+                return Some(found);
+            }
         }
         self.prism_of_section(lab, lump, own, partial)
     }
@@ -94,7 +103,13 @@ impl Bench {
 
     /// The profile read from the lump's faces, each seen along the
     /// direction they all run along.
-    fn prism_of_faces(&self, lab: &mut Lab, lump: &Lump, own: &[usize]) -> Option<(Tool, f64)> {
+    fn prism_of_faces(
+        &self,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        alone: bool,
+    ) -> Option<(Tool, f64)> {
         let shape = &lump.shape;
         let axis = &self.frame.axis;
         let d = common_direction(shape, own, axis)?;
@@ -102,6 +117,9 @@ impl Bench {
         let mut curves = Vec::new();
         let mut known = Vec::new();
         for f in &shape.faces {
+            if alone && !own.contains(&f.index) {
+                continue;
+            }
             let points: Vec<P2> = face_samples(shape, f)
                 .iter()
                 .map(|p| plane.to(*p))
@@ -243,6 +261,22 @@ impl Bench {
             }
             if arrangement.areas.len() == 1 {
                 break;
+            }
+        }
+        if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
+            for v in &variants {
+                let Tool::Prism(p) = v else { continue };
+                crate::convert::trace(&format!(
+                    "    prism of the faces, {:.3} to {:.3}{}: misses {:.6?}",
+                    p.from,
+                    p.to,
+                    if p.clip.is_some() {
+                        ", kept to the ring"
+                    } else {
+                        ""
+                    },
+                    self.miss(lab, v, lump.volume)
+                ));
             }
         }
         self.first(lab, variants, lump.volume)
@@ -717,9 +751,24 @@ impl Builder<'_, '_> {
         let x = [dot(place.x, plane.x), dot(place.x, plane.y)];
         let map = |q: P2| [q[0] * x[0] - q[1] * x[1], q[0] * x[1] + q[1] * x[0]];
         let profile = p.profile.moved(&map);
-        let sketch = match whole_ellipse(&profile) {
-            Some(e) => self.ellipse(name, &uid, e, shared)?,
-            None => self.outline(name, &uid, &profile, [0.0, 0.0], shared)?,
+        let sketch = if let Some(e) = whole_ellipse(&profile) {
+            self.ellipse(name, &uid, e, shared)?
+        } else if let Some(o) = obround(&profile) {
+            // Where the solver refuses it, as any outline.
+            let mark = self.lab.mark();
+            let (used, before, log) = (self.names.used.clone(), shared.clone(), self.made.mark());
+            match self.obround(name, &uid, &profile, o, shared) {
+                Ok(sketch) => sketch,
+                Err(_) => {
+                    self.lab.back(mark)?;
+                    self.names.used = used;
+                    *shared = before;
+                    self.made.back(log);
+                    self.outline(name, &uid, &profile, [0.0, 0.0], shared)?
+                }
+            }
+        } else {
+            self.outline(name, &uid, &profile, [0.0, 0.0], shared)?
         };
         let regions = self.lab.regions(&sketch, &profile.inside)?;
         let deep = self.length(&format!("{name}_H"), p.to - p.from, "how deep it goes")?;
@@ -793,7 +842,191 @@ fn whole_ellipse(profile: &Profile) -> Option<(P2, P2, f64)> {
         .then_some((*center, *major, *minor))
 }
 
+/// A slot with round ends along one of the sketch's axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Obround {
+    /// 0: its long walls run along the sketch's x; 1: along y.
+    pub along: usize,
+    pub center: P2,
+    /// Over its round ends.
+    pub length: f64,
+    pub width: f64,
+}
+
+/// The profile as a slot with round ends, where it is one: two equal
+/// walls along x or y and two half circles between their ends.
+pub fn obround(profile: &Profile) -> Option<Obround> {
+    if profile.curves.len() != 4 || !profile.free.is_empty() {
+        return None;
+    }
+    let lines: Vec<&Segment> = profile
+        .curves
+        .iter()
+        .filter(|c| c.curve == Curve::Line)
+        .collect();
+    let arcs: Vec<(P2, f64)> = profile
+        .curves
+        .iter()
+        .filter_map(|c| match c.curve {
+            Curve::Arc { center, radius } => Some((center, radius)),
+            Curve::Line => None,
+        })
+        .collect();
+    let ([a, b], [(c, r), (e, q)]) = (&lines[..], &arcs[..]) else {
+        return None;
+    };
+    let along = (0..2).find(|&k| {
+        [a, b]
+            .iter()
+            .all(|l| (l.a[1 - k] - l.b[1 - k]).abs() < MERGE)
+    })?;
+    let across = 1 - along;
+    let width = (a.a[across] - b.a[across]).abs();
+    let between = dist(*c, *e);
+    let fits = (r - q).abs() < MERGE
+        && (2.0 * r - width).abs() < MERGE
+        && (c[across] - e[across]).abs() < MERGE
+        && (c[across] - 0.5 * (a.a[across] + b.a[across])).abs() < MERGE
+        && (a.length() - between).abs() < MERGE
+        && (b.length() - between).abs() < MERGE
+        && between > MERGE;
+    fits.then(|| Obround {
+        along,
+        center: [0.5 * (c[0] + e[0]), 0.5 * (c[1] + e[1])],
+        length: between + width,
+        width,
+    })
+}
+
 impl Builder<'_, '_> {
+    /// A slot with round ends: its width, its length over the ends and
+    /// where its middle is.
+    fn obround(
+        &mut self,
+        name: &str,
+        plane: &str,
+        profile: &Profile,
+        o: Obround,
+        shared: &mut Vec<String>,
+    ) -> Result<String, String> {
+        let mut at = 0;
+        let mut value = |b: &mut Self, name: String, v: f64, what: &str| {
+            if at == shared.len() {
+                shared.push(b.length(&name, v, what)?);
+            }
+            at += 1;
+            Ok::<String, String>(shared[at - 1].clone())
+        };
+        let (mut list, ids, points) = entities(profile);
+        let n = list.len();
+        let (zero, far, level) = (
+            format!("p{}", n + 1),
+            format!("p{}", n + 2),
+            format!("c{}", n + 3),
+        );
+        list.push(json!({"id": zero, "type": "point", "at": [0.0, 0.0], "fixed": true}));
+        list.push(json!({"id": far, "type": "point", "at": [10.0, 0.0], "fixed": true}));
+        list.push(
+            json!({"id": level, "type": "line", "start": zero, "end": far, "construction": true}),
+        );
+        let (mut ks, mut ds) = (Vec::new(), Vec::new());
+        let mut k = 0;
+        let mut id = || {
+            k += 1;
+            format!("k{k}")
+        };
+        let width = value(self, format!("{name}_W"), o.width, "width")?;
+        let length = value(
+            self,
+            format!("{name}_L"),
+            o.length,
+            "length over the round ends",
+        )?;
+        let (along, across) = (o.along, 1 - o.along);
+        let kinds = ["horizontal_distance", "vertical_distance"];
+        let level_kind = ["horizontal", "vertical"][along];
+        let lines: Vec<usize> = (0..4)
+            .filter(|&i| profile.curves[i].curve == Curve::Line)
+            .collect();
+        for &i in &lines {
+            ks.push(json!({"id": id(), "type": level_kind, "line": ids[i].0}));
+        }
+        ds.push(
+            json!({"id": id(), "type": "line_distance", "a": ids[lines[0]].0,
+                       "b": ids[lines[1]].0, "value": width}),
+        );
+        // The middle, where it is not the origin's.
+        let mut middle = [None, None];
+        for (axis, what) in [(0, "CX"), (1, "CY")] {
+            if tidy(o.center[axis]) != 0.0 {
+                middle[axis] = Some(value(
+                    self,
+                    format!("{name}_{what}"),
+                    o.center[axis],
+                    "of its middle",
+                )?);
+            }
+        }
+        let mut first = true;
+        for (i, c) in profile.curves.iter().enumerate() {
+            let Curve::Arc { center, .. } = c.curve else {
+                continue;
+            };
+            let cp = list
+                .iter()
+                .find(|e| e["id"] == json!(ids[i].0))
+                .and_then(|e| e["center"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            // Each end's centre half the straight part from the middle.
+            let sign = if center[along] < o.center[along] {
+                "-"
+            } else {
+                "+"
+            };
+            let half = format!("{sign} ({length} - {width}) / 2");
+            let place = match &middle[along] {
+                Some(m) => format!("{m} {half}"),
+                None => half.trim_start_matches("+ ").to_owned(),
+            };
+            ds.push(json!({"id": id(), "type": kinds[along], "a": zero, "b": cp,
+                           "value": place, "signed": true}));
+            if std::mem::take(&mut first) {
+                match &middle[across] {
+                    Some(m) => ds.push(json!({"id": id(), "type": kinds[across], "a": zero,
+                                              "b": cp, "value": m, "signed": true})),
+                    None => {
+                        let level = ["horizontal_points", "vertical_points"][along];
+                        ks.push(json!({"id": id(), "type": level, "a": zero, "b": cp}));
+                    }
+                }
+            }
+            for &j in &lines {
+                let l = &profile.curves[j];
+                let Some(p) = [c.a, c.b]
+                    .into_iter()
+                    .find(|p| dist(*p, l.a) < MERGE || dist(*p, l.b) < MERGE)
+                else {
+                    continue;
+                };
+                let at = &points
+                    .iter()
+                    .find(|q| dist(q.1, p) < MERGE)
+                    .ok_or("a corner is missing")?
+                    .0;
+                ks.push(
+                    json!({"id": id(), "type": "tangent", "a": ids[j].0, "b": ids[i].0, "at": at}),
+                );
+            }
+        }
+        let uid = self.feature(
+            &format!("{name} outline"),
+            json!({"type": "sketch", "plane": plane, "entities": list,
+                   "constraints": ks, "dimensions": ds}),
+        )?;
+        Ok(uid)
+    }
+
     /// An elliptic outline: its centre from the origin, its two radii and
     /// the angle of its major axis.
     fn ellipse(
@@ -981,6 +1214,50 @@ pub fn ellipse_through(points: &[P2]) -> Option<Free<P2>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_walls_and_two_half_circles_are_a_slot() {
+        let slot = |turned: bool| {
+            let p = |x: f64, y: f64| if turned { [-y, x] } else { [x, y] };
+            Profile {
+                curves: vec![
+                    Segment::line(p(24.0, -2.0), p(36.0, -2.0)),
+                    Segment {
+                        a: p(36.0, -2.0),
+                        b: p(36.0, 2.0),
+                        curve: Curve::Arc {
+                            center: p(36.0, 0.0),
+                            radius: 2.0,
+                        },
+                    },
+                    Segment::line(p(36.0, 2.0), p(24.0, 2.0)),
+                    Segment {
+                        a: p(24.0, 2.0),
+                        b: p(24.0, -2.0),
+                        curve: Curve::Arc {
+                            center: p(24.0, 0.0),
+                            radius: 2.0,
+                        },
+                    },
+                ],
+                ..Profile::default()
+            }
+        };
+        let o = obround(&slot(false)).expect("a slot");
+        assert_eq!(o.along, 0);
+        assert!((o.length - 16.0).abs() < 1e-9 && (o.width - 4.0).abs() < 1e-9);
+        assert!(dist(o.center, [30.0, 0.0]) < 1e-9);
+        let o = obround(&slot(true)).expect("a slot");
+        assert_eq!(o.along, 1);
+        assert!(dist(o.center, [0.0, 30.0]) < 1e-9);
+        // Ends of another radius: a rounded rectangle, no slot.
+        let mut other = slot(false);
+        other.curves[1].curve = Curve::Arc {
+            center: [34.0, 0.0],
+            radius: 2.8284271247461903,
+        };
+        assert!(obround(&other).is_none());
+    }
 
     #[test]
     fn points_of_an_ellipse_are_one() {

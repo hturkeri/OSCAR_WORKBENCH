@@ -87,23 +87,36 @@ impl Plan {
     }
 }
 
-/// The plan of a body about one axis.
-pub fn plan(lab: &mut Lab, body: &str, axis: Axis) -> Result<Plan, String> {
+/// The plan of a body about one axis. `keep`: its roundings stay on it,
+/// for the tools to hold them in their profiles.
+pub fn plan(lab: &mut Lab, body: &str, axis: Axis, keep: bool) -> Result<Plan, String> {
     let start = lab.mark();
-    let result = plan_inner(lab, body, axis);
+    let result = plan_inner(lab, body, axis, keep);
     lab.back(start)?;
     result
 }
 
-pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis) -> Result<Plan, String> {
+/// The plan of a body that is a profile pushed along a direction.
+pub fn plan_along(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Result<Plan, String> {
+    let start = lab.mark();
+    let result = plan_along_inner(lab, body, d, keep);
+    lab.back(start)?;
+    result
+}
+
+pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis, keep: bool) -> Result<Plan, String> {
     let frame = Frame::new(axis);
     let mut shape = lab.shape(body)?;
 
     // Roundings off first: the walls then meet in the edges of the
     // features that made them.
-    let roundings = lab.phase("plan.roundings", |lab| {
-        dressup_off::take_off(lab, body, &mut shape, &axis)
-    })?;
+    let roundings = if keep {
+        Vec::new()
+    } else {
+        lab.phase("plan.roundings", |lab| {
+            dressup_off::take_off(lab, body, &mut shape, &axis)
+        })?
+    };
 
     lab.phase("plan.trace", |lab| lab.trace(body, &mut shape, &axis))?;
     let volume = lab.volume(body)?;
@@ -239,7 +252,6 @@ pub fn attempt(
     size: f64,
 ) -> Result<Plan, String> {
     let base = Profile::of(arrangement, filled, known);
-    let axis = &frame.axis;
     let mut plan = Plan {
         base: Base::Turned {
             frame: *frame,
@@ -252,7 +264,6 @@ pub fn attempt(
         volume: 0.0,
     };
     let base_body = turned_body(lab, turned_frame, &base, angle)?;
-    let whole = lab.volume(body)?;
     // The base a little larger and a little smaller: what the body has
     // outside the one and lacks inside the other.
     let mut clear: [Option<Vec<String>>; 2] = [None, None];
@@ -262,15 +273,6 @@ pub fn attempt(
             match turned_body(lab, turned_frame, &p, angle) {
                 Ok(b) => clear[k] = Some(b),
                 Err(_) => lab.back(mark)?,
-            }
-        }
-    }
-    let mut beside = [f64::INFINITY; 2];
-    for (k, b) in clear.iter().enumerate() {
-        if let Some(b) = b {
-            let own = if k == 0 { whole } else { lab.volumes(b)? };
-            if let Ok(shared) = lab.interference(b, body) {
-                beside[k] = own - shared;
             }
         }
     }
@@ -296,18 +298,80 @@ pub fn attempt(
             turned_body(lab, turned_frame, &outline, Some(a))?.pop()
         }
     };
-    for adds in [true, false] {
-        if beside[usize::from(!adds)] < 1e-7 * whole {
-            continue;
-        }
+    let ring = |adds: bool| {
         let areas: Vec<usize> = mixed
             .iter()
             .copied()
             .filter(|i| filled.contains(i) != adds)
             .collect();
+        Profile::of(arrangement, &areas, known)
+    };
+    let stage = Stage {
+        body,
+        base: &base_body,
+        clear: &clear,
+        wedge,
+        frame,
+        size,
+        planes,
+        span,
+    };
+    lumps_to_rows(lab, &stage, &ring, &mut plan)?;
+    Ok(plan)
+}
+
+/// The body and a base of it, as trial bodies, while the rows are found.
+pub struct Stage<'s> {
+    pub body: &'s str,
+    pub base: &'s [String],
+    /// The base a little larger and a little smaller.
+    pub clear: &'s [Option<Vec<String>>; 2],
+    /// All there is between a sector's planes.
+    pub wedge: Option<String>,
+    pub frame: &'s Frame,
+    pub size: f64,
+    /// A sector's planes and where it starts and ends.
+    pub planes: &'s [(Vec3, Vec3)],
+    pub span: Option<(f64, f64)>,
+}
+
+/// What the body has beside the base and what the base has too much, in
+/// lumps, and the rows of tools that make them. `ring`: the areas the
+/// lumps that add (true) or remove are in, for tools kept to them.
+pub fn lumps_to_rows(
+    lab: &mut Lab,
+    stage: &Stage,
+    ring: &dyn Fn(bool) -> Profile,
+    plan: &mut Plan,
+) -> Result<(), String> {
+    let Stage {
+        body,
+        base: base_body,
+        clear,
+        frame,
+        size,
+        planes,
+        span,
+        ..
+    } = *stage;
+    let axis = &frame.axis;
+    let whole = lab.volume(body)?;
+    let mut beside = [f64::INFINITY; 2];
+    for (k, b) in clear.iter().enumerate() {
+        if let Some(b) = b {
+            let own = if k == 0 { whole } else { lab.volumes(b)? };
+            if let Ok(shared) = lab.interference(b, body) {
+                beside[k] = own - shared;
+            }
+        }
+    }
+    for adds in [true, false] {
+        if beside[usize::from(!adds)] < 1e-7 * whole {
+            continue;
+        }
         let source = [body.to_owned()];
         let mut found: Result<(Vec<Lump>, Vec<String>), String> = Err("no base".to_owned());
-        for base in [Some(&base_body), clear[usize::from(!adds)].as_ref()]
+        for base in [Some(base_body), clear[usize::from(!adds)].as_deref()]
             .into_iter()
             .flatten()
         {
@@ -329,7 +393,7 @@ pub fn attempt(
                 Ok(lumps)
             });
             lab.back(mark)?;
-            found = lumps.map(|l| (l, base.clone()));
+            found = lumps.map(|l| (l, base.to_vec()));
             match &found {
                 Ok(_) => break,
                 Err(e) => crate::convert::trace(&format!("  lumps: {e}")),
@@ -339,21 +403,158 @@ pub fn attempt(
         let bench = Bench {
             body: vec![body.to_owned()],
             base,
-            wedge: wedge.clone(),
+            wedge: stage.wedge.clone(),
             adds,
             form: plan.base.clone(),
             frame: *frame,
-            ring: Profile::of(arrangement, &areas, known),
+            ring: ring(adds),
             size,
         };
         lab.phase("plan.tools", |lab| {
-            sort_lumps(lab, &bench, lumps, planes, span, &mut plan)
+            sort_lumps(lab, &bench, lumps, planes, span, plan)
         })?;
     }
     for row in &mut plan.rows {
         let Places::Ring { angles } = &mut row.places;
         whole_turn(angles, span.map(|(a, b)| b - a));
     }
-    rows::merge(&mut plan);
+    rows::merge(plan);
+    Ok(())
+}
+
+pub fn plan_along_inner(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Result<Plan, String> {
+    let d = crate::geom::unit(d);
+    let mut shape = lab.shape(body)?;
+    let (lo, hi) = shape.bounds();
+    let size = norm(sub(hi, lo));
+    // What is no part of the outline comes off as about an axis: the
+    // line along the direction through the middle of the body.
+    let middle = Axis::new(crate::geom::mul(crate::geom::add(lo, hi), 0.5), d);
+    let roundings = if keep {
+        Vec::new()
+    } else {
+        lab.phase("plan.roundings", |lab| {
+            dressup_off::take_off(lab, body, &mut shape, &middle)
+        })?
+    };
+    lab.phase("plan.trace", |lab| lab.trace(body, &mut shape, &middle))?;
+    let volume = lab.volume(body)?;
+    let (frame, curves, known, (from, to)) = base::extruded_frame(&shape, d)
+        .ok_or_else(|| "a wall along the direction has no end across it".to_owned())?;
+    if curves.is_empty() || to - from < 10.0 * crate::geom::LINEAR {
+        return Err("no walls along the direction".to_owned());
+    }
+    let arrangement = Arrangement::closed(curves, 0.25 * size);
+    if arrangement.areas.is_empty() {
+        return Err("the walls along the direction enclose nothing".to_owned());
+    }
+    let shares = lab.phase("plan.shares", |lab| {
+        base::extruded_shares(lab, body, &frame, (from, to), &arrangement, &known)
+    })?;
+    for (a, share) in arrangement.areas.iter().zip(&shares) {
+        crate::convert::trace(&format!(
+            "  area {:.4} mm2 at {:.3?}: {share:.6}",
+            a.area, a.inside
+        ));
+    }
+    let some: Vec<usize> = (0..shares.len()).filter(|&i| shares[i] > 1e-4).collect();
+    let mixed = some.iter().any(|&i| shares[i] < 1.0 - 1e-5);
+    let mut best: Option<Plan> = None;
+    for limit in [0.5, 0.0, 1.0] {
+        if limit != 0.5 && !mixed {
+            break;
+        }
+        let filled: Vec<usize> = some
+            .iter()
+            .copied()
+            .filter(|&i| shares[i] >= 1.0 - 1e-5 || shares[i] >= limit)
+            .collect();
+        if filled.is_empty() {
+            continue;
+        }
+        let mark = lab.mark();
+        let attempt = attempt_along(
+            lab,
+            body,
+            &frame,
+            (from, to),
+            &arrangement,
+            &known,
+            &filled,
+            size,
+        );
+        lab.back(mark)?;
+        match attempt {
+            Ok(mut plan) => {
+                plan.volume = volume;
+                plan.roundings = roundings.clone();
+                crate::convert::trace(&format!(
+                    "  pushed along {d:.3?}, filled from {limit}: {} rows, cost {}, {:.4} left",
+                    plan.rows.len(),
+                    plan.cost(),
+                    plan.unrecognised(),
+                ));
+                let good = plan.unrecognised() < 1e-4 * volume && plan.cost() < 12;
+                if best.as_ref().is_none_or(|b| plan.better(b)) {
+                    best = Some(plan);
+                }
+                if good {
+                    break;
+                }
+            }
+            Err(e) => crate::convert::trace(&format!("  pushed along {d:.3?}: {e}")),
+        }
+    }
+    best.ok_or_else(|| "no base could be made".to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn attempt_along(
+    lab: &mut Lab,
+    body: &str,
+    frame: &Frame,
+    (from, to): (f64, f64),
+    arrangement: &Arrangement,
+    known: &[Free<P2>],
+    filled: &[usize],
+    size: f64,
+) -> Result<Plan, String> {
+    let plane = frame.cross_plane();
+    let profile = Profile::of(arrangement, filled, known);
+    let mut plan = Plan {
+        base: Base::Extruded {
+            frame: *frame,
+            profile: profile.clone(),
+            from,
+            to,
+        },
+        rows: Vec::new(),
+        rest: Vec::new(),
+        roundings: Vec::new(),
+        volume: 0.0,
+    };
+    let base_body = base::extruded_body(lab, &plane, &profile, from, to)?;
+    // A little larger and a little smaller, its ends too.
+    let mut clear: [Option<Vec<String>>; 2] = [None, None];
+    for (k, d) in [(0, CLEAR), (1, -CLEAR)] {
+        if let Some(p) = Profile::of(arrangement, filled, &[]).grown(d) {
+            let mark = lab.mark();
+            match base::extruded_body(lab, &plane, &p, from - d, to + d) {
+                Ok(b) => clear[k] = Some(b),
+                Err(_) => lab.back(mark)?,
+            }
+        }
+    }
+    let stage = Stage {
+        body,
+        base: &base_body,
+        clear: &clear,
+        wedge: None,
+        frame,
+        size,
+        planes: &[],
+        span: None,
+    };
+    lumps_to_rows(lab, &stage, &|_| Profile::default(), &mut plan)?;
     Ok(plan)
 }

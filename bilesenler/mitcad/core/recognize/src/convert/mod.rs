@@ -106,7 +106,7 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
             base: "none",
             ..BodyReport::default()
         };
-        match one(
+        match body(
             &mut lab,
             &mut names,
             &mut labels,
@@ -296,16 +296,17 @@ pub fn copies(
     result.map(|_| ())
 }
 
-/// One body: the best plan over the axes, its features, the check.
-pub fn one(
+/// What a body is made of: the best plan over its bases. The axes its
+/// faces turn about first, the engine's before the body's own; then, where
+/// none of them explains it, the directions most of its area runs along,
+/// as a profile pushed along one. `keep`: with its roundings on.
+pub fn best_plan(
     lab: &mut Lab,
-    names: &mut Names,
-    labels: &mut Vec<String>,
     info: &BodyInfo,
     shape: &Shape,
     engine: Option<&Axis>,
-    r: &mut BodyReport,
-) -> Result<String, String> {
+    keep: bool,
+) -> Result<Plan, String> {
     let mut axes: Vec<Axis> = Vec::new();
     let mut own = turned::axes(shape);
     own.truncate(3);
@@ -315,48 +316,205 @@ pub fn one(
     {
         axes.push(*e);
     }
-    for (a, _) in own {
+    for (a, _) in &own {
         if !axes.iter().any(|b| b.same_line(a.origin, a.dir)) {
             axes.push(Axis::new(a.origin, turned::positive(a.dir)));
         }
     }
-    if axes.is_empty() {
-        return Err("no face is turned about an axis".to_owned());
-    }
     let mut best: Option<Plan> = None;
-    let mut reason = String::new();
-    for axis in axes {
-        match lab.phase("plan", |lab| plan::plan(lab, &info.uid, axis)) {
-            Ok(p) => {
-                trace(&format!(
-                    "{}: axis {:?} {:?}: {} areas, {} rows, {} left of {} mm3",
-                    info.name,
-                    axis.origin,
-                    axis.dir,
-                    p.base.areas(),
-                    p.rows.len(),
-                    p.unrecognised(),
-                    p.volume
-                ));
-                let good = p.unrecognised() < 0.05 * p.volume;
-                if best.as_ref().is_none_or(|b| p.better(b)) {
-                    best = Some(p);
+    let mut reason = "no face is turned about an axis".to_owned();
+    let all: f64 = shape.faces.iter().map(|f| f.area).sum();
+    // By measured area: a body little of which turns about an axis and
+    // most of which runs along a direction is tried as a pushed profile
+    // first, and that is all where it explains the body.
+    let directions = plan::base::directions(shape);
+    let most = directions.first().map_or(0.0, |d| d.1);
+    let pushed_first = own.first().is_none_or(|(_, area)| *area < 0.5 * all) && most >= 0.5;
+    let mut good = pushed_first
+        && pushed(
+            lab,
+            info,
+            shape,
+            &directions,
+            &own,
+            keep,
+            &mut best,
+            &mut reason,
+        );
+    if !good {
+        for axis in axes {
+            match lab.phase("plan", |lab| plan::plan(lab, &info.uid, axis, keep)) {
+                Ok(p) => {
+                    trace(&format!(
+                        "{}: axis {:?} {:?}: {} areas, {} rows, {} left of {} mm3",
+                        info.name,
+                        axis.origin,
+                        axis.dir,
+                        p.base.areas(),
+                        p.rows.len(),
+                        p.unrecognised(),
+                        p.volume
+                    ));
+                    good = p.unrecognised() < 0.05 * p.volume;
+                    if best.as_ref().is_none_or(|b| p.better(b)) {
+                        best = Some(p);
+                    }
+                    if good {
+                        break;
+                    }
                 }
-                if good {
-                    break;
+                Err(e) => {
+                    if best.is_none() {
+                        reason = e;
+                    }
                 }
             }
-            Err(e) => reason = e,
         }
+    }
+    if !good && !pushed_first {
+        pushed(
+            lab,
+            info,
+            shape,
+            &directions,
+            &own,
+            keep,
+            &mut best,
+            &mut reason,
+        );
     }
     let plan = best.ok_or(reason)?;
     if plan.unrecognised() > 0.5 * plan.volume {
-        return Err("most of its material is no turned body, hole or vane".to_owned());
+        return Err("most of its material is no turned or pushed body, hole or vane".to_owned());
     }
-    let label = body_label(info, &plan, engine, labels);
+    Ok(plan)
+}
+
+/// The plans of a body as a profile pushed along a direction: every
+/// direction as much of its area runs along as along the first, but none
+/// along an axis half of the body turns about (that is the turned base
+/// again). The best goes into `best`; whether one explains all of the body.
+#[allow(clippy::too_many_arguments)]
+fn pushed(
+    lab: &mut Lab,
+    info: &BodyInfo,
+    shape: &Shape,
+    directions: &[(crate::geom::Vec3, f64)],
+    turned: &[(Axis, f64)],
+    keep: bool,
+    best: &mut Option<Plan>,
+    reason: &mut String,
+) -> bool {
+    let all: f64 = shape.faces.iter().map(|f| f.area).sum();
+    let most = directions.first().map_or(0.0, |d| d.1);
+    let mut any = false;
+    for &(d, share) in directions.iter().take(3) {
+        if share < 0.5
+            || share < most - 0.1
+            || turned
+                .iter()
+                .any(|(a, area)| *area > 0.5 * all && a.parallel(d))
+        {
+            continue;
+        }
+        // First with its roundings on, as arcs of the outline; then, where
+        // that leaves some of the body, with them off.
+        for on in [true, false] {
+            if !on && keep {
+                break;
+            }
+            match lab.phase("plan", |lab| plan::plan_along(lab, &info.uid, d, on)) {
+                Ok(p) => {
+                    trace(&format!(
+                        "{}: along {d:?} ({share:.2} of its area): {} areas, {} rows, {} left of {} mm3",
+                        info.name,
+                        p.base.areas(),
+                        p.rows.len(),
+                        p.unrecognised(),
+                        p.volume
+                    ));
+                    let good = p.unrecognised() < 1e-4 * p.volume;
+                    any |= good;
+                    if best.as_ref().is_none_or(|b| p.better(b)) {
+                        *best = Some(p);
+                    }
+                    if good {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    trace(&format!("{}: along {d:?}: {e}", info.name));
+                    if best.is_none() {
+                        *reason = e;
+                    }
+                }
+            }
+        }
+    }
+    any
+}
+
+/// One body: its plan, its features, the check. Where roundings that were
+/// taken off first did not come back as fillets, once more with the
+/// roundings left on, for the tools to hold them in their profiles; that
+/// result is taken when it is parametric.
+pub fn body(
+    lab: &mut Lab,
+    names: &mut Names,
+    labels: &mut Vec<String>,
+    info: &BodyInfo,
+    shape: &Shape,
+    engine: Option<&Axis>,
+    r: &mut BodyReport,
+) -> Result<String, String> {
+    let fresh = r.clone();
+    let mark = lab.mark();
+    let (used, taken) = (names.used.clone(), labels.clone());
+    let first = best_plan(lab, info, shape, engine, false)?;
+    let made = one(lab, names, labels, info, &first, engine, r);
+    let clean = made.is_ok() && r.result == "parametric";
+    if clean || first.roundings.is_empty() {
+        return made;
+    }
+    // Cheap to ask: only a plan that explains all of the body is built.
+    let Ok(second) = best_plan(lab, info, shape, engine, true) else {
+        return made;
+    };
+    if second.unrecognised() > 1e-6 * second.volume {
+        return made;
+    }
+    trace(&format!("{}: once more with its roundings on", info.name));
+    let reset = |lab: &mut Lab, names: &mut Names, labels: &mut Vec<String>, r: &mut BodyReport| {
+        lab.back(mark)?;
+        names.used = used.clone();
+        *labels = taken.clone();
+        *r = fresh.clone();
+        Ok::<(), String>(())
+    };
+    reset(lab, names, labels, r)?;
+    let again = one(lab, names, labels, info, &second, engine, r);
+    if again.is_ok() && r.result == "parametric" {
+        return again;
+    }
+    // The first was no worse: made again as it was.
+    reset(lab, names, labels, r)?;
+    one(lab, names, labels, info, &first, engine, r)
+}
+
+/// One body: the features of its plan, the check.
+pub fn one(
+    lab: &mut Lab,
+    names: &mut Names,
+    labels: &mut Vec<String>,
+    info: &BodyInfo,
+    plan: &Plan,
+    engine: Option<&Axis>,
+    r: &mut BodyReport,
+) -> Result<String, String> {
+    let label = body_label(info, plan, engine, labels);
     labels.push(label.clone());
     r.name = label.clone();
-    let rows = row_labels(&plan);
+    let rows = row_labels(plan);
     r.base = plan.base.kind();
     for adds in [true, false] {
         let rest: Vec<&plan::Rest> = plan.rest.iter().filter(|x| x.adds == adds).collect();
@@ -374,7 +532,7 @@ pub fn one(
         }
     }
     let built = lab.phase("build", |lab| {
-        Builder::new(lab, names, label.clone()).body(&plan, &rows)
+        Builder::new(lab, names, label.clone()).body(plan, &rows)
     })?;
     let mut pieces = built.pieces;
     for f in &built.failed {
@@ -432,7 +590,7 @@ pub fn one(
         .first()
         .cloned()
         .ok_or("the features leave no body")?;
-    lab.phase("fillets", |lab| fillets(lab, &body, info, &plan, &label, r))?;
+    lab.phase("fillets", |lab| fillets(lab, &body, info, plan, &label, r))?;
     // Every face explained: what is left are the tolerances of free forms.
     let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty();
     let mut off = lab.phase("check", |lab| unlike(lab, &body, &info.uid, known))?;
