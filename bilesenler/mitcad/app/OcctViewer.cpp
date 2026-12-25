@@ -13830,6 +13830,8 @@ void OcctViewer::cancelPointerInteraction() {
   }
   m_cubePress = false;
   m_f4Press = false;
+  m_leftNavigation = false;
+  m_leftNavigationMoved = false;
   m_middleHome.cancel(); // no home view from a cut-off double-click (mitcad#2663)
   m_middleRight.cancel(); // nor a right tap's zoom (mitcad#3138)
   // Nor the left and the right button's drag (mitcad#3864): a button of it
@@ -14059,7 +14061,11 @@ void OcctViewer::mousePressEvent(QMouseEvent* event) {
   // A press that navigates (an orbit, a pan, a zoom, the orientation cube)
   // takes the view over from View › Turntable before the drag begins at
   // its camera (mitcad#3249); a click that picks leaves it turning.
-  if (m_turntable && navigationPress(event->position().toPoint(), event->button(), event->modifiers())) {
+  // A plain left press that may orbit (MiHAD) is a click until it moves; the
+  // orbit itself stops the turntable then (userNavigated).
+  if (m_turntable && navigationPress(event->position().toPoint(), event->button(), event->modifiers()) &&
+      (event->button() != Qt::LeftButton || event->modifiers() != Qt::NoModifier ||
+       isOnOrientationCube(event->position()))) {
     stopTurntable(QStringLiteral("a press that navigates"));
   }
   m_pointerModifiers = event->modifiers();
@@ -14117,6 +14123,8 @@ void OcctViewer::mousePressEvent(QMouseEvent* event) {
   // Shift with a click widens a selection scope (mitcad#217).
   setShiftHeld(keys.testFlag(Qt::ShiftModifier), false);
   if (event->button() == Qt::LeftButton) {
+    m_leftNavigation = false;
+    m_leftNavigationMoved = false;
     m_windowSelecting = false;
     restoreWindowDecided(); // a window not reported yet: OCCT picks them all
     const bool onCube = isOnOrientationCube(event->position());
@@ -14153,11 +14161,11 @@ void OcctViewer::mousePressEvent(QMouseEvent* event) {
     // A command's drag on a plane of its own (mitcad#3997: Place
     // Component's block of grid cells): the press is held for it, so that
     // no window selection starts; a release without a drag is passed on as
-    // a click. Not with keys, not where the navigation takes the left
-    // button, nor on a handle or a panel over the view.
+    // a click. Not with keys, nor on a handle or a panel over the view; it
+    // comes before a plain left drag's orbit (MiHAD).
     if (!m_cubePress && !m_cubeClick && !(keys & anyKey) && event->buttons() == Qt::LeftButton &&
         m_planeDrag.pressed && !isCovered(event->position()) &&
-        !navigationPress(event->position().toPoint(), Qt::LeftButton, keys) && m_planeDrag.pressed(event->position())) {
+        m_planeDrag.pressed(event->position())) {
       m_planeDragHeld = true;
       m_planeDragMoving = false;
       m_planeDragCancelled = false;
@@ -14171,8 +14179,14 @@ void OcctViewer::mousePressEvent(QMouseEvent* event) {
       const occ::handle<SelectMgr_EntityOwner> owner = m_context->DetectedOwner();
       const auto item = itemFor(owner);
       const auto grabbed = pickedWorldPoint(owner);
-      const OccurrenceDragStart start =
+      OccurrenceDragStart start =
           item && grabbed ? m_occurrenceDrag.accepts(*item) : OccurrenceDragStart::Select;
+      // Where a plain left drag orbits (MiHAD), only a component that its
+      // joints move keeps the drag; one that cannot move turns the view.
+      if (start == OccurrenceDragStart::Refuse &&
+          navigationAction(m_navigation, NavigationInput::LeftButton, keys) != NavigationAction::None) {
+        start = OccurrenceDragStart::Select;
+      }
       if (start != OccurrenceDragStart::Select) {
         m_dragItem = item;
         m_dragGrab = *grabbed;
@@ -14181,6 +14195,11 @@ void OcctViewer::mousePressEvent(QMouseEvent* event) {
         return;
       }
     }
+    // The press is the view's: a plain drag may orbit from here (MiHAD).
+    m_leftNavigation = !m_cubePress && !m_cubeClick && !(keys & (Qt::ShiftModifier | Qt::ControlModifier |
+                                                                 Qt::AltModifier | Qt::MetaModifier)) &&
+                       event->buttons() == Qt::LeftButton &&
+                       navigationAction(m_navigation, NavigationInput::LeftButton, keys) != NavigationAction::None;
   }
   if (middleHome == MiddleHomeClick::Step::Hold) {
     return;
@@ -14603,7 +14622,7 @@ void OcctViewer::mouseReleaseEvent(QMouseEvent* event) {
   }
   // Where the view has the release: after an orbit past the edge of the
   // screen, as far from the press as the whole drag went.
-  const QPointF released = orbitPosition(event);
+  QPointF released = orbitPosition(event);
   // The release belongs to the press: its keys, not the ones held now
   // (mitcad#1571); the live keys count again once every button is up.
   const Qt::KeyboardModifiers keys = pressKeys(event->modifiers());
@@ -14712,8 +14731,19 @@ void OcctViewer::mouseReleaseEvent(QMouseEvent* event) {
   if (event->button() == Qt::LeftButton) {
     // How far it went: an orbit past the edge can end where it began.
     const QPointF moved = released - m_pressPosition;
-    m_windowPick = std::hypot(moved.x(), moved.y()) > kDragPixels;
-    if (m_windowPick) {
+    // A plain left drag that orbited (MiHAD) selects nothing, also when it
+    // came back to its press; one that stayed there is a click at the press.
+    const bool navigated =
+        m_leftNavigation && (m_leftNavigationMoved || std::hypot(moved.x(), moved.y()) > kDragPixels);
+    if (m_leftNavigation && !navigated) {
+      released = m_pressPosition;
+    }
+    m_leftNavigation = false;
+    m_leftNavigationMoved = false;
+    m_windowPick = !navigated && std::hypot(moved.x(), moved.y()) > kDragPixels;
+    if (navigated) {
+      m_cubeClick = false;
+    } else if (m_windowPick) {
       m_cubeClick = false;
       // Dragged to the left, a window also takes what it crosses.
       m_context->MainSelector()->AllowOverlapDetection(moved.x() < 0 && !cube);
@@ -14934,6 +14964,15 @@ void OcctViewer::mouseMoveEvent(QMouseEvent* event) {
     if (std::hypot(moved.x(), moved.y()) > kDragPixels) {
       m_middleClickAt.reset(); // a drag, not a preset's middle click (mitcad#3138)
     }
+  }
+  // A plain left press that orbits (MiHAD) is a click until it has moved
+  // farther than one; the orbit then goes from where the press was.
+  if (m_leftNavigation && !m_leftNavigationMoved) {
+    const QPointF moved = event->position() - m_pressPosition;
+    if (event->buttons() == Qt::LeftButton && std::hypot(moved.x(), moved.y()) <= kDragPixels) {
+      return;
+    }
+    m_leftNavigationMoved = true;
   }
   const QPointF at = orbitPosition(event);
   bool moved = UpdateMousePosition(toDevicePixels(at), viewButtons(event->buttons()),
