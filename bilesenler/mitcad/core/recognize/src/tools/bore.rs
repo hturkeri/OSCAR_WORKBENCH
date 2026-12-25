@@ -320,9 +320,12 @@ impl ToolKind for Bore {
         seat: &Seat,
         shared: &mut Vec<String>,
     ) -> Result<Seeds, String> {
-        let (a, angle) = super::hole::first_angle(b, seat, self.line.angle)?;
+        let lead = self
+            .line
+            .lead(self.line.at(self.entry + self.inward * self.datum));
+        let (a, angle) = super::hole::first_angle(b, seat, self.line.angle + lead)?;
         let line = Hole {
-            angle: a,
+            angle: a - lead,
             ..self.line
         };
         let name = seat.name;
@@ -340,8 +343,7 @@ impl ToolKind for Bore {
                 });
             }
         }
-        let offset = (!shared[2].is_empty()).then(|| shared[2].clone());
-        let (uid, plane) = b.hole_plane(name, seat.frame, &line, &angle, offset)?;
+        let (uid, plane) = b.hole_plane(name, seat.frame, &line, &angle, shared)?;
         let place = line.plane(seat.frame);
         let of = |p: P2| -> P2 {
             let q =
@@ -360,7 +362,7 @@ impl ToolKind for Bore {
         }
         let mut p = vec![Ex::named(&shared[0], values[0].3)];
         for (k, v) in values.iter().enumerate().skip(1) {
-            p.push(Ex::named(&shared[3 + k], v.3));
+            p.push(Ex::named(&shared[6 + k], v.3));
         }
         let outline = self.outline(&p);
         let axial = line.dir[1].abs() < crate::geom::ANGULAR;
@@ -690,6 +692,11 @@ impl Recogniser for Bores {
         let (Some(first), Some(last)) = (crossed.first().copied(), crossed.last().copied()) else {
             return Ok(None);
         };
+        let hole = Hole {
+            slanted: first.1.max(last.1) > 0.05
+                && super::hole::along_axis(&others, &bench.frame.axis),
+            ..hole
+        };
         // A cone that comes to its point on the line ends the bore there.
         let apex = |w: &Wall| -> Option<f64> {
             let k = w.slope();
@@ -952,6 +959,7 @@ mod tests {
                 dir: [0.0, 1.0],
                 from: 59.0,
                 to: 64.0,
+                slanted: false,
             },
             entry: 63.0,
             inward: -1.0,

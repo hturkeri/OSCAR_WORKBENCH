@@ -33,9 +33,36 @@ pub struct Hole {
     /// Its ends, along the direction from the foot.
     pub from: f64,
     pub to: f64,
+    /// At a slant through a wall that is along the axis: its angles are
+    /// named from the wall (`_Incline`, `_Swing`).
+    pub slanted: bool,
 }
 
 impl Hole {
+    /// The angle between the line and the wall along the axis at a point
+    /// of the line (in its plane's coordinates), and how far the line is
+    /// swung about the wall's normal there, from the axis' direction.
+    pub fn slant(&self, at: P2) -> (f64, f64) {
+        let radius = at[1].hypot(self.offset);
+        let (along, out) = (self.dir[0], self.dir[1]);
+        if self.offset.abs() <= LINEAR {
+            // In a plane through the axis: leaning back is past 90 degrees.
+            return (out.atan2(along), 0.0);
+        }
+        (
+            (out * at[1] / radius).asin(),
+            (-out * self.offset / radius).atan2(along),
+        )
+    }
+    /// How far round the axis the point of the line is from the line's
+    /// plane, where the angle of a slanted hole is that of its point.
+    pub fn lead(&self, at: P2) -> f64 {
+        if self.slanted && self.offset.abs() > LINEAR {
+            self.offset.atan2(at[1])
+        } else {
+            0.0
+        }
+    }
     pub fn at(&self, t: f64) -> P2 {
         [
             self.foot[0] + self.dir[0] * t,
@@ -88,6 +115,7 @@ impl Hole {
                 dir: [1.0, 0.0],
                 from,
                 to,
+                slanted: false,
             };
         }
         let mut dir = line.dir;
@@ -108,6 +136,7 @@ impl Hole {
             dir: [dot(dir, a.dir), k],
             from,
             to,
+            slanted: false,
         }
     }
     /// How far along the axis the other is from this one, where it is the
@@ -257,6 +286,16 @@ pub fn through(
     (last.0 - first.0 > LINEAR).then_some(((first.0, radius * first.1), (last.0, radius * last.1)))
 }
 
+/// Whether the faces that are not flat are all cylinders about the axis:
+/// walls along it.
+pub fn along_axis(faces: &[&Face], axis: &Axis) -> bool {
+    faces.iter().all(|f| match f.surface {
+        Surface::Plane { .. } => true,
+        Surface::Cylinder { axis: own, .. } => axis.same_line(own.origin, own.dir),
+        _ => false,
+    })
+}
+
 /// The angle of a run's first place, as a value and its parameter.
 pub fn first_angle(b: &mut Builder, seat: &Seat, own: f64) -> Result<(f64, String), String> {
     let a = positive_angle(own + seat.first);
@@ -311,13 +350,6 @@ impl Recogniser for Holes {
                     .flat_map(|&i| face_samples(shape, &shape.faces[i]))
                     .collect();
                 let hole = Hole::new(line, *radius, &points, &bench.frame);
-                let longer = |a: f64, b: f64| {
-                    Tool::Hole(Hole {
-                        from: hole.from - a,
-                        to: hole.to + b,
-                        ..hole
-                    })
-                };
                 // Past the wall where there is room, else as deep as it is.
                 let m = hole.diameter.max(0.2 * (hole.to - hole.from)) * 0.5;
                 let s = 0.05 * hole.diameter;
@@ -330,17 +362,37 @@ impl Recogniser for Holes {
                     .filter(|f| !own.contains(&f.index))
                     .collect();
                 let dir = hole.line(&bench.frame);
-                if let Some((a, b)) = through(&walls, &dir, *radius, (hole.from, hole.to)) {
+                let crossed = through(&walls, &dir, *radius, (hole.from, hole.to));
+                let hole = Hole {
+                    slanted: crossed.is_some_and(|(a, b)| a.1.min(b.1) > 0.05 * radius)
+                        && along_axis(&walls, &bench.frame.axis),
+                    ..hole
+                };
+                let longer = |a: f64, b: f64| {
+                    Tool::Hole(Hole {
+                        from: hole.from - a,
+                        to: hole.to + b,
+                        ..hole
+                    })
+                };
+                if let Some((a, b)) = crossed {
                     crate::convert::trace(&format!(
                         "    hole D {:.4}: ends {:.4} to {:.4}, through the walls {:.4} (+{:.4}) to {:.4} (+{:.4})",
                         hole.diameter, hole.from, hole.to, a.0, a.1, b.0, b.1
                     ));
+                    // A slanted hole is named at the point of its line half
+                    // way through the wall's thickness: the tool's middle.
+                    let off = |t: f64| (hole.dir[1] * t).hypot(hole.offset);
+                    let half = 0.5 * (off(a.0) + off(b.0));
+                    let middle = (hole.slanted && half > hole.offset.abs())
+                        .then(|| (half * half - hole.offset * hole.offset).sqrt() / hole.dir[1]);
                     let reach = |ka: f64, kb: f64, more: f64| {
-                        Tool::Hole(Hole {
-                            from: a.0 - ka * a.1 - more,
-                            to: b.0 + kb * b.1 + more,
-                            ..hole
-                        })
+                        let (mut from, mut to) = (a.0 - ka * a.1 - more, b.0 + kb * b.1 + more);
+                        if let Some(m) = middle.filter(|m| *m > from && *m < to) {
+                            let longer = (m - from).max(to - m);
+                            (from, to) = (m - longer, m + longer);
+                        }
+                        Tool::Hole(Hole { from, to, ..hole })
                     };
                     if a.1.max(b.1) > s {
                         variants.push(reach(1.5, 1.5, m));
@@ -436,8 +488,12 @@ impl ToolKind for Hole {
         seat: &Seat,
         shared: &mut Vec<String>,
     ) -> Result<Seeds, String> {
-        let (a, angle) = first_angle(b, seat, self.angle)?;
-        let hole = Hole { angle: a, ..*self };
+        let lead = self.lead(self.at(0.5 * (self.from + self.to)));
+        let (a, angle) = first_angle(b, seat, self.angle + lead)?;
+        let hole = Hole {
+            angle: a - lead,
+            ..*self
+        };
         Ok(Seeds {
             uids: b.hole(seat.name, seat.frame, &hole, shared, &angle, seat.adds)?,
             bodies: false,
@@ -454,7 +510,9 @@ impl Builder<'_, '_> {
     /// The values the runs of a row of holes share: the diameter, where
     /// the line is (`_R` off the axis for one along it, else `_X` along
     /// the axis at the point given), `_Offset` beside the axis and `_Tilt`
-    /// from square to it; the last two empty where there is none.
+    /// from square to it; then for a slanted hole `_Incline` and `_Swing`,
+    /// which the two before follow, and how far off the axis the point is
+    /// in the line's plane. Seven, empty where there is none.
     pub fn line_values(
         &mut self,
         name: &str,
@@ -474,6 +532,47 @@ impl Builder<'_, '_> {
                 "position along the axis at the wall",
             )?);
         }
+        if h.slanted && !axial {
+            let (incline, swing) = h.slant(at);
+            let i = self.angle(
+                &format!("{name}_Incline"),
+                incline,
+                "between the hole and the wall",
+            )?;
+            if h.offset.abs() > LINEAR {
+                let s = self.angle(
+                    &format!("{name}_Swing"),
+                    swing,
+                    "of the hole about the wall's normal, from the axis' direction",
+                )?;
+                let radius = tidy(at[1].hypot(h.offset));
+                let root = format!(
+                    "sqrt(sin({i}) * sin({i}) + cos({i}) * sin({s}) * cos({i}) * sin({s}))"
+                );
+                shared.push(self.parameter(
+                    &format!("{name}_Offset"),
+                    format!("-{radius} mm * cos({i}) * sin({s}) / {root}"),
+                    "beside the axis: follows the incline and the swing",
+                )?);
+                shared.push(self.parameter(
+                    &format!("{name}_Tilt"),
+                    format!("atan2(cos({i}) * cos({s}), {root})"),
+                    "from square to the axis: follows the incline and the swing",
+                )?);
+                shared.push(i.clone());
+                shared.push(s);
+                shared.push(format!("{radius} mm * sin({i}) / {root}"));
+            } else {
+                shared.push(String::new());
+                shared.push(self.parameter(
+                    &format!("{name}_Tilt"),
+                    format!("90 deg - {i}"),
+                    "from square to the axis: follows the incline",
+                )?);
+                shared.extend([i, String::new(), String::new()]);
+            }
+            return Ok(());
+        }
         if h.offset.abs() > LINEAR {
             shared.push(self.length(&format!("{name}_Offset"), h.offset, "beside the axis")?);
         } else {
@@ -485,6 +584,7 @@ impl Builder<'_, '_> {
         } else {
             shared.push(String::new());
         }
+        shared.extend([String::new(), String::new(), String::new()]);
         Ok(())
     }
 
@@ -496,10 +596,18 @@ impl Builder<'_, '_> {
         frame: &Frame,
         h: &Hole,
         angle: &str,
-        offset: Option<String>,
+        shared: &[String],
     ) -> Result<(String, Plane), String> {
+        let offset = (!shared[2].is_empty()).then(|| shared[2].clone());
+        // A swung hole's angle is its point's: the plane is further round.
+        let angle = if shared[5].is_empty() {
+            angle.to_owned()
+        } else {
+            let (i, s) = (&shared[4], &shared[5]);
+            format!("{angle} + atan2(cos({i}) * sin({s}), sin({i}))")
+        };
         // The plane's normal is the frame's axis × side: minus the side.
-        let (uid, plane) = self.turned_plane(name, frame, angle, None)?;
+        let (uid, plane) = self.turned_plane(name, frame, &angle, None)?;
         Ok(match offset {
             None => (uid, plane),
             Some(o) => {
@@ -536,8 +644,7 @@ impl Builder<'_, '_> {
         if shared.is_empty() {
             self.line_values(name, h, middle, shared, h.diameter)?;
         }
-        let offset = (!shared[2].is_empty()).then(|| shared[2].clone());
-        let (uid, plane) = self.hole_plane(name, frame, h, angle, offset)?;
+        let (uid, plane) = self.hole_plane(name, frame, h, angle, shared)?;
         let place = h.plane(frame);
         let of = |p: P2| -> P2 {
             let q =
@@ -565,10 +672,17 @@ impl Builder<'_, '_> {
             for (p, q) in [("p2", a), ("p3", b)] {
                 let along = if shared[3].is_empty() {
                     x.clone()
-                } else {
+                } else if shared[6].is_empty() {
                     format!(
                         "{x} + ({}) * tan({})",
                         mm(q[1] - zero[1] - middle[1]),
+                        shared[3]
+                    )
+                } else {
+                    format!(
+                        "{x} + ({} - {}) * tan({})",
+                        mm(q[1] - zero[1]),
+                        shared[6],
                         shared[3]
                     )
                 };
@@ -597,6 +711,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_slanted_hole_has_its_angles_from_the_wall() {
+        // 30 degrees to the wall, swung 45 degrees, through the point 60.75
+        // off the axis: the corpus' compound hole.
+        let (i, s) = (30f64.to_radians(), 45f64.to_radians());
+        let frame = Frame::new(Axis {
+            origin: [0.0; 3],
+            dir: [1.0, 0.0, 0.0],
+        });
+        let dir = [i.cos() * s.cos(), i.sin(), i.cos() * s.sin()];
+        let p = [30.0, 60.75, 0.0];
+        let ends = [sub(p, mul(dir, 1.5)), add(p, mul(dir, 1.5))];
+        let mut h = Hole::new(&Axis::new(p, dir), 0.6, &ends, &frame);
+        h.slanted = true;
+        let at = h.at(0.5 * (h.from + h.to));
+        let (incline, swing) = h.slant(at);
+        assert!((incline - i).abs() < 1e-9 && (swing.abs() - s).abs() < 1e-9);
+        // What the parameters' expressions give is the hole's own.
+        let root = (incline.sin().powi(2) + (incline.cos() * swing.sin()).powi(2)).sqrt();
+        let radius = at[1].hypot(h.offset);
+        assert!((-radius * incline.cos() * swing.sin() / root - h.offset).abs() < 1e-9);
+        let tilt = (incline.cos() * swing.cos()).atan2(root);
+        assert!((tilt - h.dir[0].atan2(h.dir[1])).abs() < 1e-9);
+        assert!((radius * incline.sin() / root - at[1]).abs() < 1e-9);
+        let turn = (incline.cos() * swing.sin()).atan2(incline.sin());
+        assert!((h.lead(at) + turn).abs() < 1e-9);
+        // In a plane through the axis the incline alone tells the tilt.
+        let flat = Hole {
+            offset: 0.0,
+            dir: [i.cos(), i.sin()],
+            ..h
+        };
+        let (incline, swing) = flat.slant(at);
+        assert!((incline - i).abs() < 1e-12 && swing == 0.0);
+        assert!(
+            (std::f64::consts::FRAC_PI_2 - incline - flat.dir[0].atan2(flat.dir[1])).abs() < 1e-12
+        );
+    }
+
+    #[test]
     fn a_hole_takes_in_the_same_hole_at_another_angle() {
         let hole = Hole {
             diameter: 3.0,
@@ -606,6 +759,7 @@ mod tests {
             dir: [0.0, 1.0],
             from: 59.0,
             to: 61.0,
+            slanted: false,
         };
         let tool = Tool::Hole(hole);
         // The wall's other side, further round.
