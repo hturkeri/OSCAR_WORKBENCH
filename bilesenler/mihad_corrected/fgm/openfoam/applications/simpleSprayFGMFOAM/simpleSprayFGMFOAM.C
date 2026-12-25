@@ -14,6 +14,9 @@
 #include "SLGThermo.H"
 #include "fgmSprayCloud.H"
 #include "radiationModel.H"
+#ifdef FGM_RHO_THERMO
+#include "pressureControl.H"
+#endif
 #include "FGMIgnition.H"
 #include "FGMProgressSource.H"
 // FGMEqns.H is also used by CHT solvers, which do not enable this feature.

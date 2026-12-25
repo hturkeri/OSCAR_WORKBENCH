@@ -8,13 +8,13 @@ namespace Foam
 // Native spray physics with conservative projections onto FGM coordinates.
 class fgmSprayCloud : public basicSprayCloud
 {
-    const FGMSprayThermo& fgmThermo_;
+    const FGMCarrier& fgmThermo_;
 public:
     volScalarField massSource, ZSource, CSource, formationSource, varianceSource;
     // Positive source is power absorbed by droplets [W/m3].
     volScalarField parcelRadiationSource, parcelRadiationCorrection;
     fgmSprayCloud(const word&,const volScalarField&,const volVectorField&,
-                  const dimensionedVector&,const SLGThermo&,const FGMSprayThermo&,bool transient=false);
+                  const dimensionedVector&,const SLGThermo&,const FGMCarrier&,bool transient=false);
     void updateFGMSources(const volScalarField& Z);
     void evolve();
     void correctRadiationCoupling();

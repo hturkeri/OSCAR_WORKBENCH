@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from ..core import fgmlink
 from ..core.fgmtable import FGMTable, pressures_match
-from ..core.model import FGM_SOLVERS, FGM_SOLVER_INFO, FGMModel
+from ..core.model import SIMPLE_SPRAY_SOLVERS, FGM_SOLVERS, FGM_SOLVER_INFO, FGMModel
 from ..core.runner import FoamJob
 from .dialogs.fgm_dialogs import (SpeciesModelDialog, DiscretePhaseDialog, InjectionsDialog,
                                   SparkIgnitionDialog,
@@ -253,8 +253,8 @@ class FGMActions:
                 return
             m.models.ignition = dlg.result()
             ig = m.models.ignition
-            if ig.enabled and self.writer().solver != "simpleSprayFGMFOAM":
-                self.console.warn("Spark ignition is applied by simpleSprayFGMFOAM only "
+            if ig.enabled and self.writer().solver not in SIMPLE_SPRAY_SOLVERS:
+                self.console.warn("Spark ignition is applied by the steady single-region FGM solvers only "
                                   "(select Steady time / simpleSprayFGMFOAM).")
             if ig.enabled:
                 self.console.write(f"Spark ignition: {ig.shape} kernel, t = {ig.start_time:g} "

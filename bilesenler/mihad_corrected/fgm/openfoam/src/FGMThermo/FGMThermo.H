@@ -2,12 +2,21 @@
 #ifndef FGMThermo_H
 #define FGMThermo_H
 #include "psiThermo.H"
+#include "rhoThermo.H"
 #include "FGMCombustion.H"
 namespace Foam
 {
-// psiThermo-compatible, absolute-enthalpy table thermo for reactingFGMFoam.
-class FGMThermo : public psiThermo
+// Absolute-enthalpy table thermo. Base selects only how density is stored:
+// psiThermo returns psi*p, rhoThermo keeps rho_ and corrects it by psi*d(p).
+template<class Base>
+class FGMTableThermo : public Base
 {
+    using Base::p_;
+    using Base::T_;
+    using Base::psi_;
+    using Base::mu_;
+    using Base::alpha_;
+    void updateStoredDensity();
     FGMCombustion& chemistry_;
     volScalarField& ha_;
     scalar referencePressure_, pressureTolerance_;
@@ -15,8 +24,7 @@ class FGMThermo : public psiThermo
     tmp<scalarField> samples(const string&,const scalarField&,const labelList&) const;
     tmp<scalarField> samples(const string&,const scalarField&,label) const;
 public:
-    TypeName("FGMThermo");
-    FGMThermo(const fvMesh&,FGMCombustion&,volScalarField&);
+    FGMTableThermo(const fvMesh&,FGMCombustion&,volScalarField&);
     virtual void correct();
     //- Single-pressure table check only (no table lookup); correct() also runs it
     void checkPressure() const;
@@ -57,6 +65,18 @@ public:
     virtual tmp<volScalarField> kappaEff(const volScalarField& at) const {return kappa()+Cp()*at;}
     virtual tmp<scalarField> kappaEff(const scalarField& at,label p) const
         {return kappa(p)+chemistry_.property("cp_J_kg_K").boundaryField()[p]*at;}
+};
+class FGMThermo : public FGMTableThermo<psiThermo>
+{
+public:
+    TypeName("FGMThermo");
+    using FGMTableThermo<psiThermo>::FGMTableThermo;
+};
+class FGMRhoThermo : public FGMTableThermo<rhoThermo>
+{
+public:
+    TypeName("FGMRhoThermo");
+    using FGMTableThermo<rhoThermo>::FGMTableThermo;
 };
 }
 #endif

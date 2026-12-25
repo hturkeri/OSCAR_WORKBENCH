@@ -15,7 +15,12 @@ tablePath.expand();
 if(!tablePath.isAbsolute())tablePath=runTime.globalPath()/tablePath;
 FGMCombustion reaction(mesh,Zmean,Zvar,C,ha,tablePath);
 IOdictionary carrier(IOobject("fgmCarrierThermo",runTime.constant(),mesh,IOobject::MUST_READ,IOobject::NO_WRITE));
+#ifdef FGM_RHO_THERMO
+FGMRhoSprayThermo thermo(mesh,reaction,ha,carrier);
+Info<<"FGM density storage: rhoThermo (correctRho by psi*d(p))"<<nl;
+#else
 FGMSprayThermo thermo(mesh,reaction,ha,carrier);
+#endif
 volScalarField rho(IOobject("rho",runTime.timeName(),mesh,IOobject::NO_READ,IOobject::AUTO_WRITE),thermo.rho());
 // SIMPLE stores the previous iteration of the registered density. Restore
 // the relaxed checkpoint before creating phi or entering simple.loop().
@@ -111,6 +116,14 @@ const volScalarField& psi=thermo.psi();
 #include "compressibleCreatePhi.H"
 const dimensionedScalar rhoMax("rhoMax",dimDensity,GREAT,simple.dict());
 const dimensionedScalar rhoMin("rhoMin",dimDensity,Zero,simple.dict());
+#ifdef FGM_RHO_THERMO
+// Optional absolute-pressure limits, as in simpleReactingParcelFoam: active
+// only with pMin/pMax in SIMPLE. rhoMin/rhoMax must not be converted to them.
+dictionary pressureSettings(simple.dict());
+pressureSettings.remove("rhoMin");
+pressureSettings.remove("rhoMax");
+pressureControl pressureControl(p,rho,pressureSettings,false);
+#endif
 mesh.setFluxRequired(p.name());
 autoPtr<compressible::turbulenceModel> turbulence(compressible::turbulenceModel::New(rho,U,phi,thermo));
 

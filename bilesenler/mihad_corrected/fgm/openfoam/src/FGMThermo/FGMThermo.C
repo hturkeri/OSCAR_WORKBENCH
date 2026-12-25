@@ -6,10 +6,19 @@
 namespace Foam
 {
 defineTypeNameAndDebug(FGMThermo,0);
-FGMThermo::FGMThermo(const fvMesh& mesh,FGMCombustion& chemistry,volScalarField& ha)
-: psiThermo(mesh,word::null),chemistry_(chemistry),ha_(ha),
-  referencePressure_(get<scalar>("referencePressure")),
-  pressureTolerance_(getOrDefault<scalar>("relativePressureTolerance",.05))
+defineTypeNameAndDebug(FGMRhoThermo,0);
+template<> void FGMTableThermo<psiThermo>::updateStoredDensity() {}
+template<> void FGMTableThermo<rhoThermo>::updateStoredDensity()
+{
+    // Single-pressure table: psi = rhoTable/pRef. The solver owns its own
+    // relaxed rho field; this is the thermodynamic density only.
+    this->rho_ == psi_*p_;
+}
+template<class Base>
+FGMTableThermo<Base>::FGMTableThermo(const fvMesh& mesh,FGMCombustion& chemistry,volScalarField& ha)
+: Base(mesh,word::null),chemistry_(chemistry),ha_(ha),
+  referencePressure_(this->template get<scalar>("referencePressure")),
+  pressureTolerance_(this->template getOrDefault<scalar>("relativePressureTolerance",.05))
 {
     if (!std::isfinite(referencePressure_) || referencePressure_ <= 0
         || !std::isfinite(pressureTolerance_) || pressureTolerance_ < 0)
@@ -22,7 +31,8 @@ FGMThermo::FGMThermo(const fvMesh& mesh,FGMCombustion& chemistry,volScalarField&
     correct();
     psi_.oldTime();
 }
-void FGMThermo::correct()
+template<class Base>
+void FGMTableThermo<Base>::correct()
 {
     // Fixed T supplies the energy Dirichlet value through the table inversion.
     // A solved ha equation needs fixedValue coefficients; calculated alone
@@ -53,13 +63,15 @@ void FGMThermo::correct()
     mu_==chemistry_.property("mu_Pa_s");
     alpha_==chemistry_.property("lambda_W_m_K")/chemistry_.property("cp_J_kg_K");
     checkPressure();
+    updateStoredDensity();
 }
-void FGMThermo::checkPressure() const
+template<class Base>
+void FGMTableThermo<Base>::checkPressure() const
 {
     // The table tolerance concerns static absolute pressure, not oscillations.
     // Always reject nonphysical pressure. The optional stop uses inclusive
     // bounds in Pa, so exact endpoints do not suffer cancellation in p/pRef-1.
-    const bool enforce = getOrDefault<Switch>("enforcePressureTolerance", false);
+    const bool enforce = this->template getOrDefault<Switch>("enforcePressureTolerance", false);
     const scalar span = referencePressure_*pressureTolerance_;
     const scalar low = referencePressure_ - span;
     const scalar high = referencePressure_ + span;
@@ -130,7 +142,8 @@ void FGMThermo::checkPressure() const
             << outside/referencePressure_ << " (enforcePressureTolerance yes)"
             << exit(FatalError);
 }
-scalar FGMThermo::sample(const string& name,scalar t,label i,label patch) const
+template<class Base>
+scalar FGMTableThermo<Base>::sample(const string& name,scalar t,label i,label patch) const
 {
     auto at=[&](const volScalarField& f){return patch<0?f[i]:f.boundaryField()[patch][i];};
     const auto& tab=chemistry_.table();
@@ -140,23 +153,28 @@ scalar FGMThermo::sample(const string& name,scalar t,label i,label patch) const
     auto q=tab.coordinates(z,v,C,h);
     return tab.lookup(tab.field(name),q.z,q.g,q.c,q.eta);
 }
-tmp<scalarField> FGMThermo::samples(const string& n,const scalarField& t,const labelList& cells) const
+template<class Base>
+tmp<scalarField> FGMTableThermo<Base>::samples(const string& n,const scalarField& t,const labelList& cells) const
 {
     tmp<scalarField> r(new scalarField(t.size()));
     forAll(t,i)r.ref()[i]=sample(n,t[i],cells[i]);
     return r;
 }
-tmp<scalarField> FGMThermo::samples(const string& n,const scalarField& t,label patch) const
+template<class Base>
+tmp<scalarField> FGMTableThermo<Base>::samples(const string& n,const scalarField& t,label patch) const
 {
     tmp<scalarField> r(new scalarField(t.size()));
     forAll(t,i)r.ref()[i]=sample(n,t[i],i,patch);
     return r;
 }
-tmp<scalarField> FGMThermo::he(const scalarField&,const scalarField& t,const labelList& c) const
+template<class Base>
+tmp<scalarField> FGMTableThermo<Base>::he(const scalarField&,const scalarField& t,const labelList& c) const
 {return samples("h_J_kg",t,c);}
-tmp<scalarField> FGMThermo::he(const scalarField&,const scalarField& t,label p) const
+template<class Base>
+tmp<scalarField> FGMTableThermo<Base>::he(const scalarField&,const scalarField& t,label p) const
 {return samples("h_J_kg",t,p);}
-tmp<volScalarField> FGMThermo::he(const volScalarField&,const volScalarField& t) const
+template<class Base>
+tmp<volScalarField> FGMTableThermo<Base>::he(const volScalarField&,const volScalarField& t) const
 {
     tmp<volScalarField> r(new volScalarField(IOobject("FGM_hOfT",t.time().timeName(),t.mesh(),
         IOobject::NO_READ,IOobject::NO_WRITE,false),ha_));
@@ -165,7 +183,8 @@ tmp<volScalarField> FGMThermo::he(const volScalarField&,const volScalarField& t)
         r.ref().boundaryFieldRef()[p][i]=sample("h_J_kg",t.boundaryField()[p][i],i,p);
     return r;
 }
-tmp<scalarField> FGMThermo::THE(const scalarField& h,const scalarField&,const scalarField&,const labelList& cells) const
+template<class Base>
+tmp<scalarField> FGMTableThermo<Base>::THE(const scalarField& h,const scalarField&,const scalarField&,const labelList& cells) const
 {
     tmp<scalarField> t(new scalarField(h.size()));
     const auto& tab=chemistry_.table();
@@ -176,7 +195,8 @@ tmp<scalarField> FGMThermo::THE(const scalarField& h,const scalarField&,const sc
     }
     return t;
 }
-tmp<scalarField> FGMThermo::THE(const scalarField& h,const scalarField&,const scalarField&,label p) const
+template<class Base>
+tmp<scalarField> FGMTableThermo<Base>::THE(const scalarField& h,const scalarField&,const scalarField&,label p) const
 {
     tmp<scalarField> t(new scalarField(h.size()));
     const auto& tab=chemistry_.table();
@@ -188,13 +208,17 @@ tmp<scalarField> FGMThermo::THE(const scalarField& h,const scalarField&,const sc
     }
     return t;
 }
-tmp<scalarField> FGMThermo::rhoEoS(const scalarField& p,const scalarField& t,const labelList& c) const
+template<class Base>
+tmp<scalarField> FGMTableThermo<Base>::rhoEoS(const scalarField& p,const scalarField& t,const labelList& c) const
 {
     auto r=samples("rho_kg_m3",t,c);r.ref()*=p/referencePressure_;return r;
 }
-tmp<volScalarField> FGMThermo::W() const
+template<class Base>
+tmp<volScalarField> FGMTableThermo<Base>::W() const
 {
     return dimensionedScalar("Ru",dimEnergy/dimMoles/dimTemperature,8314.46261815324)
         /chemistry_.property("R_J_kg_K");
 }
+template class FGMTableThermo<psiThermo>;
+template class FGMTableThermo<rhoThermo>;
 }

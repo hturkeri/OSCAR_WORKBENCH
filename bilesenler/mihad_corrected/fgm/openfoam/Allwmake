@@ -31,6 +31,7 @@ for lib in FGMTable FGMCombustion FGMThermo fgmLagrangian fgmThermalCoupling fgm
 done
 wmake applications/reactingFGMFoam
 wmake applications/simpleSprayFGMFOAM
+wmake applications/rhoSimpleSprayFGMFOAM
 wmake applications/sprayFGMFoam
 wmake applications/chtMultiRegionSimpleSprayFGMFoam
 wmake applications/chtMultiRegionReactingFGMFoam
