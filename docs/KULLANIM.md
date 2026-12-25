@@ -591,6 +591,26 @@ oturduktan sonra (doğrulama vakasında yaklaşık 200 ms) alın.
 Sınırlar: Energy, FGM, damlacık, çok bölgeli (CHT) ağ ve yoğunluk tabanlı çözücüyle birlikte kullanılamaz. Buharlaşma, faz
 değişimi ve sıkıştırılabilirlik yoktur. `interFoam.exe` kurulumun `openfoam\bin` klasöründe yoksa Calculate bunu bildirir.
 
+## 5i. Gaz ışınımı (WSGG)
+
+MiHAD penceresinde **Setup > Models > Radiation > WSGG, CO2 + H2O (P1)** alev gazının ışınımla ısı kaybını hesaplar. Yalnız
+MiHAD Corrected'dadır ve FGM tablosu ister; çözücü `simpleSprayFGMFOAM` ya da `sprayFGMFoam` olmalıdır.
+
+1. **Models > Radiation**: *Minimum Absorption Coefficient* CO2 ve H2O bulunmayan havada denklemi çözülebilir tutar
+   (0,001 1/m bırakın). İkinci seçenek gazın net kaybını (W) her iterasyonda çözücü günlüğüne yazar.
+2. **Boundary Conditions > Radiation**: her yüzeyin iç yayıcılığı (*Internal Emissivity*, varsayılan 1). Giriş ve çıkışta ayrıca
+   açıklıktan görünen ortamın sıcaklığı (*Radiation Temperature*); 0 bırakılırsa *Thermal* sekmesindeki sıcaklık kullanılır.
+3. Duvarlara sıcaklık verin. Isı akısı 0 olan duvar yanındaki gazın sıcaklığında yayar ve aldığı net ışınımı geri vermez, yani
+   gaz bu duvardan ısı kaybeder. Hiç ısı kaybetmeyen duvar için yayıcılığı 0 yapın. *Check Case* bu duvarları listeler.
+4. **Results**: *Radiation > Incident Radiation*, *Absorption Coefficient* ve *Wall Fluxes > Radiation Heat Flux*. Residual
+   grafiğindeki `p1`, dört ışınım denkleminin en büyüğüdür.
+
+Işınım koşunun ortasında açılabilir: Calculate son sonuca `G` alanını ekler. Sonuç işlemcilere bölünmüşse önce **Results >
+Reconstruct Case** gerekir. Kurulumda `libfgmRadiation.dll` yoksa Check Case ve Calculate bunu bildirir.
+
+Sınırlar: katı bölgeli (CHT) ağ, `reactingFGMFoam` ve FGM'siz vakalarda kullanılamaz. İs, CO, yakıt buharı ve damlacıklar ışınıma
+katılmaz. Doğrulama ve hata payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmRadiation/README.md`.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.

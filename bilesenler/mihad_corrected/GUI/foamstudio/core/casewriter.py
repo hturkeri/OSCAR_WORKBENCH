@@ -35,6 +35,7 @@ from . import polymesh
 from . import decomposition
 from . import debugmode
 from . import wallthermal
+from . import radiation
 from . import vof
 from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
@@ -77,6 +78,8 @@ class CaseWriter:
         # Kurulumda liboscarLive varsa çağıran True yapar (inst.has_lib("oscarLive")); yoksa controlDict'e
         # canlı alan fonksiyon objesi yazılmaz.
         self.live_lib = False
+        # libfgmRadiation in the installation: True / False, None = not known
+        self.radiation_lib: bool | None = None
         self._table: FGMTable | None = None
         self._table_loaded = False
         self._table_error = ""
@@ -114,6 +117,12 @@ class CaseWriter:
     @property
     def vof_on(self) -> bool:
         return self.m.models.vof_on and not self.fgm
+
+    @property
+    def radiation_on(self) -> bool:
+        """The solver computes radiation (see radiation.blockers for the other cases)."""
+        return self.m.models.radiation == radiation.WSGG and self.fgm and \
+            not self.multi_region and self.solver in radiation.SOLVERS
 
     def fgm_solver(self) -> str:
         s = self.m.general.fgm_solver
@@ -264,6 +273,8 @@ class CaseWriter:
             f = ["U", "p", "T", "Zmean", "Zvar", "C", "ha"] + self.turbulence_fields() + ["alphat"]
             if self.spray:
                 f.append("Ydefault.carrier")
+            if self.radiation_on:
+                f.append(radiation.FIELD)
             return f
         if self.vof_on:
             return ["U", "p", "p_rgh", vof.ALPHA] + self.turbulence_fields()
@@ -510,9 +521,11 @@ class CaseWriter:
             if missing:
                 msgs.append(("warning", "Boundary conditions for zones not in mesh: "
                              + ", ".join(missing)))
-        if m.models.radiation != "off":
-            msgs.append(("warning", "Radiation models are not written by this version and will "
-                                    "be ignored."))
+        if m.models.radiation == radiation.WSGG:
+            msgs += radiation.check(self)
+        elif m.models.radiation != "off":
+            msgs.append(("warning", f"Unknown radiation model '{m.models.radiation}': radiation "
+                                    "is off."))
         if self.fgm:
             if m.models.vof_on:
                 msgs.append(("error", "VOF cannot be combined with the FGM species model."))
@@ -827,7 +840,10 @@ class CaseWriter:
                               "varianceDissipation": fnum(f.variance_dissipation),
                               **({"coupledProgressSource": "yes"} if f.coupled_progress_source else {})},
                         location=loc, version=ver)
-        self.write_radiation_off()
+        if self.radiation_on:
+            radiation.write_constant(self)
+        else:
+            self.write_radiation_off()
         if not self.region:
             self.write_gravity()
         if self.spray:
@@ -1137,6 +1153,7 @@ class CaseWriter:
         from dataclasses import asdict
         data = asdict(self.m)
         models = data["models"]
+        models.pop("wsgg")                  # radiationProperties only, no field
         dpm = models.pop("dpm")
         # Injection rate, position, cone, size and timing affect NEW parcels only.
         # A liquid change also changes the meaning of already stored parcels.
@@ -1194,7 +1211,8 @@ class CaseWriter:
         # Carrier fractions are rebuilt from the FGM table (NO_WRITE).
         parts = self.region_writers() or [self]
         # A laminar FGM run reads alphat at the start only and never writes it.
-        skip = {"Ydefault.carrier"}
+        # G may be missing when radiation was switched on later (radiation.missing_in_processors).
+        skip = {"Ydefault.carrier", radiation.FIELD}
         if self.fgm and self.m.models.viscous.model == "laminar":
             skip.add("alphat")
         required = [Path(w.region) / f for w in parts for f in w.field_names()
@@ -1333,6 +1351,8 @@ class CaseWriter:
             libs.append(self.lib_name("twoPhaseProperties"))      # contact angle patches
         if self.ewt:
             libs.append(self.lib_name("fgmEnhancedWallTreatment"))
+        if self.radiation_on:
+            libs.append(self.lib_name(radiation.LIBRARY))
         if self.windows and self.m.run.cores > 1 and self.decomposition_method == "scotch":
             # Windows derlemesinde decomposePar scotchDecomp'u kendiliğinden yüklemez ("Unknown decompositionMethod
             # type scotch"); controlDict libs'i decomposePar / redistributePar da okur.
@@ -1571,6 +1591,8 @@ class CaseWriter:
             '"rho.*"': {"solver": "diagonal"},
             "Phi": {"solver": "GAMG", "smoother": "DIC", "tolerance": "1e-06", "relTol": "0.01"},
         }
+        if self.radiation_on:
+            solvers[radiation.FIELD] = dict(radiation.FV_SOLVER)
         if not self.steady:
             pfin = dict(p_solver)
             pfin["relTol"] = 0
@@ -1752,6 +1774,7 @@ class CaseWriter:
         "C": ("volScalarField", "[0 0 0 0 0 0 0]"),
         "ha": ("volScalarField", "[0 2 -2 0 0 0 0]"),
         "Ydefault.carrier": ("volScalarField", "[0 0 0 0 0 0 0]"),
+        radiation.FIELD: ("volScalarField", "[1 0 -3 0 0 0 0]"),
     }
 
     # ---- FGM state helpers ------------------------------------------------
@@ -1794,6 +1817,7 @@ class CaseWriter:
             "nut": 0.0,
             "nuTilda": max(i.nutilda, 0.0),
             "alphat": 0.0,
+            radiation.FIELD: radiation.incident(i.temperature),
         }[f]
 
     def dimensions(self, f: str) -> str:
@@ -1838,11 +1862,14 @@ class CaseWriter:
         d = self.case / time_dir / self.region
         d.mkdir(parents=True, exist_ok=True)
         wanted = set(self.field_names())
+        if self.radiation_on:
+            radiation.drop_segregation(d)
         for f in self.field_names():
             (d / f).write_text(self.field_text(f), encoding="utf-8", newline="\n")
         # remove stale fields of models that were switched off
         for stale in ("p_rgh", "T", "k", "epsilon", "omega", "nut", "nuTilda", "alphat",
-                      "Zmean", "Zvar", "C", "ha", "Ydefault.carrier", vof.ALPHA):
+                      "Zmean", "Zvar", "C", "ha", "Ydefault.carrier", vof.ALPHA,
+                      radiation.FIELD, "qr"):
             if stale not in wanted and (d / stale).exists():
                 (d / stale).unlink()
 
@@ -1859,6 +1886,8 @@ class CaseWriter:
         d = self.case / time_dir / self.region
         d.mkdir(parents=True, exist_ok=True)
         changed = []
+        if self.radiation_on:
+            radiation.drop_segregation(d)
         for f in self.field_names():
             path = d / f
             if not path.exists():
@@ -1902,6 +1931,8 @@ class CaseWriter:
 
         if self.vof_on and (entry := vof.boundary_entry(self, f, bc)) is not None:
             return entry
+        if f == radiation.FIELD:
+            return radiation.boundary_entry(self, bc)
         tv = self.turbulence_values(bc) if (bc.is_inlet or bc.is_outlet) else {}
         T_in = bc.temperature
         if self.fgm and f in ("T", "Zmean", "Zvar", "C", "ha", "Ydefault.carrier"):

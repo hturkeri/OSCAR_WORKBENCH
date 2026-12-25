@@ -6,6 +6,8 @@ Model ayrı bir kütüphanededir (`libfgmRadiation`); çözücülerin yeniden de
 
 ## Ayar
 
+MiHAD penceresinde **Models > Radiation > WSGG** bu dosyaların hepsini yazar (`docs/KULLANIM.md` 5i). Elle kurulum:
+
 `system/controlDict`, üst düzey `libs` listesine ekleyin (dosyada tek `libs` olmalı, ikincisi ilkini siler):
 
 ```
@@ -35,8 +37,8 @@ transmissivityModel     none;
 kendi türünü korur. Tür adı değiştirmek gerekmez: `fgm_Y_CO2` ve `fgm_Y_H2O` alanları okunur,
 yoksa termofizik modelin CO2 ve H2O türleri kullanılır.
 
-MiHAD arayüzü `radiationProperties` ve `controlDict` dosyalarını yeniden yazar ve ışınımı kapatır.
-Arayüz vakayı yazdıktan sonra bu ayarları yeniden girin.
+MiHAD arayüzü bu dosyaları her yazışta yeniden üretir; elle yapılan değişiklik kalmaz. Yaymanın 0 olduğu yüzeyde
+`G` için `zeroGradient` kullanın.
 
 ## Denklemler
 

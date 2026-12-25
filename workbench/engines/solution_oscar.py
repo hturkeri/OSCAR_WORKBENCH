@@ -639,6 +639,9 @@ class OscarSolutionEngine(CellEngine):
         if not on_hpc:
             if not inst.has_app(solver):
                 raise EngineError(f"Çözücü bulunamadı: {inst.exe(solver)}")
+            if getattr(w, "radiation_on", False) and not inst.has_lib("fgmRadiation"):
+                raise EngineError(f"Işınım açık ama {w.lib_name('fgmRadiation')} kurulumda yok: {inst.bin_dir}. "
+                                  "Kütüphaneyi kurun ya da Models > Radiation ayarını kapatın.")
             if nprocs > 1 and not inst.parallel_available:
                 raise EngineError("Çok çekirdekli çalıştırma için MS-MPI'li MiHAD CFD kurulumu gerekli.")
         env = inst.environment() if inst is not None else None

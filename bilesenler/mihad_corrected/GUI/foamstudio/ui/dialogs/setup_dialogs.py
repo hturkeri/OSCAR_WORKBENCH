@@ -545,10 +545,10 @@ class BoundaryDialog(FluentDialog):
     def __init__(self, bc: BoundaryCondition, energy: bool, viscous: Viscous, parent=None,
                  fgm: bool = False, table=None, dpm=None, solid: bool = False,
                  adjacent: str = "", shadow: str = "", solids=None, edit_solid=None,
-                 vof=None):
+                 vof=None, radiation: bool = False):
         """`adjacent`: cell zone of the boundary; `shadow`: other side of a two-sided wall;
         `solids()`: {name: Material} for the wall material; `edit_solid(name)` edits one;
-        `vof`: VOFModel when the multiphase model is on."""
+        `vof`: VOFModel when the multiphase model is on; `radiation`: the gas radiates."""
         super().__init__(_title(bc.zone_type), parent, buttons=("Apply", "Close"),
                          help_text=BC_HELP)
         self.bc = copy.deepcopy(bc)
@@ -559,6 +559,7 @@ class BoundaryDialog(FluentDialog):
         self.dpm = dpm
         self.solid = solid
         self.vof = None if solid else vof
+        self.radiation = radiation
         self.solids = solids or (lambda: {})
         self.edit_solid = edit_solid
         f = QFormLayout()
@@ -578,6 +579,9 @@ class BoundaryDialog(FluentDialog):
             self.tabs.setCurrentIndex(1)
         tabs = ("Radiation", "Species", "DPM", "Multiphase", "UDS")
         for t in tabs:
+            if t == "Radiation" and self.radiation:
+                self._build_radiation()
+                continue
             if t == "Species" and self.fgm:
                 self._build_species()
                 continue
@@ -884,6 +888,35 @@ class BoundaryDialog(FluentDialog):
         self.tabs.addTab(w, "Multiphase")
 
     # ---------------------------------------------------------------- #
+    def _build_radiation(self):
+        """Emissivity of the zone and the temperature seen through an opening."""
+        b = self.bc
+        w = QWidget()
+        v = QVBoxLayout(w)
+        f = QFormLayout()
+        f.setLabelAlignment(Qt.AlignLeft)
+        v.addLayout(f)
+        if b.is_constraint:
+            v.addWidget(QLabel("No radiation inputs for this boundary type."))
+        else:
+            self.remis = NumEdit(b.internal_emissivity, minimum=0)
+            f.addRow("Internal Emissivity", self.remis)
+            if b.is_wall:
+                text = ("1 = black, 0 = reflects everything. The wall emits at its own "
+                        "temperature; a wall with zero heat flux emits at the temperature of the "
+                        "gas next to it and keeps the net radiation.")
+            else:
+                self.rtemp = NumEdit(b.radiation_temperature, minimum=0)
+                f.addRow("Radiation Temperature (0 = flow)", with_unit(self.rtemp, "K"))
+                text = ("Temperature of the surroundings seen through the opening. 0 uses the "
+                        "temperature of the Thermal tab.")
+            note = QLabel(text)
+            note.setWordWrap(True)
+            v.addWidget(note)
+        v.addStretch(1)
+        self.tabs.addTab(w, "Radiation")
+
+    # ---------------------------------------------------------------- #
     def _build_species(self):
         """MSH 'Species' tab of a partially premixed (FGM) case."""
         b = self.bc
@@ -1020,6 +1053,10 @@ class BoundaryDialog(FluentDialog):
             b.nutilda_value = self.nv.value()
         if hasattr(self, "tin"):
             b.temperature = self.tin.value()
+        if hasattr(self, "remis"):
+            b.internal_emissivity = min(max(self.remis.value(), 0.0), 1.0)
+        if hasattr(self, "rtemp"):
+            b.radiation_temperature = max(self.rtemp.value(), 0.0)
         if hasattr(self, "vfrac"):
             value = min(max(self.vfrac.value(), 0.0), 1.0)
             if b.is_inlet:

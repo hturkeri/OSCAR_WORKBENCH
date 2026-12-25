@@ -64,6 +64,7 @@ Python 3.12 x64, kilitli paketler ve Inno Setup 6 gereklidir. Proje kökünde ö
 | Energy açık | `rhoSimpleFoam` / `rhoPimpleFoam` (heRhoThermo, mutlak p) |
 | Energy + Gravity | `buoyantSimpleFoam` / `buoyantPimpleFoam` (p_rgh) |
 | Density-Based | `rhoCentralFoam` (hePsiThermo, ideal gaz) |
+| Radiation > WSGG (P1) | çözücü değişmez; `radiationProperties` (`wsggP1`), `G` ve `libfgmRadiation` yazılır (`core/radiation.py`, ayrıntı `docs/KULLANIM.md` 5i) |
 | Multiphase > Volume of Fluid | `interFoam` (zamana bağlı, sıvı + gaz, p_rgh; `core/vof.py`, ayrıntı `docs/KULLANIM.md` 5h) |
 
 Yoğunluk: constant → `rhoConst`, ideal-gas → `perfectGas`, incompressible-ideal-gas →
@@ -258,8 +259,8 @@ yapıldı (paketin kendi doğrulaması gibi). **Yerel Windows 11 üzerinde çal�
 
 ## 8. Bilinen sınırlar (bu sürüm)
 
-* Radiation, Multiphase (VOF), CHT (çok bölgeli katı-akışkan; FGM CHT solverları dahil), MRF,
-  porous zone, dinamik ağ arayüzde yok (ağaçta "Off" ve gri görünür). Yanma yalnız FGM ile;
+* Radiation yalnız FGM ile, `simpleSprayFGMFOAM` ve `sprayFGMFoam` çözücülerindedir (CO2 + H2O).
+* MRF, porous zone, dinamik ağ arayüzde yok (ağaçta "Off" ve gri görünür). Yanma yalnız FGM ile;
   species transport / non-premixed / premixed modelleri yok.
 * FGM: tek basınçlı tablo (±%5), sıfırdan farklı ısı akısı/convection duvarı yok, sprey tek bileşenli
   sıvı ve yalnız cone enjeksiyonu; spark ignition yalnız simpleSprayFGMFOAM'da. Steady FGM'de sıcak
