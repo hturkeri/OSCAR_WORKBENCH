@@ -53,6 +53,28 @@ BREAKUP_COEFFS = {
     "TAB": TAB_COEFFS,
     "PilchErdman": {"solveOscillationEq": "no", "B1": 0.375, "B2": 0.2274},
 }
+# Published coefficient sets offered in the Discrete Phase dialog: model -> {label: changes
+# from BREAKUP_COEFFS}. Both were compared with the ECN Spray G experiment (gasoline
+# direct injection, 200 bar, 6 bar gas); they are not general defaults.
+BREAKUP_PRESETS = {
+    "ReitzDiwakar": {"Literature, GDI spray (SAE 2018-01-0281)":
+                     {"Cbag": 12, "Cb": 1.0, "Cstrip": 0.5, "Cs": 4.1}},
+    "ReitzKHRT": {"Literature, GDI spray, B1 = 5 (10.3389/fmech.2022.880635)": {"B1": 5}},
+}
+
+
+def breakup_coefficients(model: str, overrides: dict | None = None) -> dict:
+    """Coefficients of a breakup model: the defaults with the user's changes applied."""
+    coeffs = dict(BREAKUP_COEFFS[model])
+    for key, value in (overrides or {}).items():
+        if key not in coeffs or isinstance(coeffs[key], str):
+            raise ValueError(f"Unknown {model} breakup coefficient: {key}")
+        value = float(value)
+        may_be_zero = key in ("y0", "yDot0")        # initial state, not a model constant
+        if not math.isfinite(value) or value < 0 or (value == 0 and not may_be_zero):
+            raise ValueError(f"{model} breakup coefficient {key} must be a positive number")
+        coeffs[key] = value
+    return coeffs
 OPENFOAM_LIQUIDS = ("C7H16", "C12H26", "C10H22", "C8H18", "IC8H18", "C6H14", "C9H20", "C13H28",
                     "C14H30", "C16H34", "CH3OH", "C2H5OH", "C3H8", "C2H6", "C6H6", "C7H8",
                     "C8H10", "H2O", "NH3", "nC3H8O", "iC3H8O", "C4H10O", "C3H6O", "C2H6O",
@@ -950,7 +972,8 @@ class CaseWriter:
             sub.pop("standardWallInteractionCoeffs")
             sub["localInteractionCoeffs"] = {"patches": Raw("(\n" + "\n".join(patches) + "\n)")}
         if d.breakup in BREAKUP_COEFFS:
-            sub[f"{d.breakup}Coeffs"] = dict(BREAKUP_COEFFS[d.breakup])
+            sub[f"{d.breakup}Coeffs"] = breakup_coefficients(d.breakup,
+                                                             d.breakup_coeffs.get(d.breakup))
             if BREAKUP_COEFFS[d.breakup]["solveOscillationEq"] == "yes":
                 sub["TABCoeffs"] = dict(TAB_COEFFS)
         return {"solution": sol,
