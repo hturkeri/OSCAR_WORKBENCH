@@ -415,9 +415,95 @@ pub fn extruded_shares(
     Ok(out)
 }
 
+/// A block with its sides along the axes, for tests.
+#[cfg(test)]
+pub(crate) fn block(lo: Vec3, hi: Vec3) -> Shape {
+    use crate::geom::Edge;
+    let corner =
+        |k: usize| -> Vec3 { std::array::from_fn(|i| if k >> i & 1 == 0 { lo[i] } else { hi[i] }) };
+    let mut shape = Shape::default();
+    // Twelve edges: two corners that differ in one coordinate.
+    let mut ends = Vec::new();
+    for a in 0..8usize {
+        for i in 0..3 {
+            let b = a | 1 << i;
+            if b != a {
+                ends.push((a, b));
+                let (p, q) = (corner(a), corner(b));
+                shape.edges.push(Edge {
+                    name: String::new(),
+                    line: true,
+                    circle: None,
+                    start: p,
+                    end: q,
+                    min: p,
+                    max: q,
+                    length: norm(sub(q, p)),
+                    faces: Vec::new(),
+                    free: None,
+                });
+            }
+        }
+    }
+    for i in 0..3 {
+        for side in 0..2usize {
+            let mut normal = [0.0; 3];
+            normal[i] = if side == 0 { -1.0 } else { 1.0 };
+            let edges: Vec<usize> = (0..ends.len())
+                .filter(|&e| ends[e].0 >> i & 1 == side && ends[e].1 >> i & 1 == side)
+                .collect();
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            let index = shape.faces.len();
+            shape.faces.push(Face {
+                index,
+                name: String::new(),
+                surface: Surface::Plane {
+                    origin: if side == 0 { lo } else { hi },
+                    normal,
+                },
+                area: (hi[j] - lo[j]) * (hi[k] - lo[k]),
+                min: lo,
+                max: hi,
+                edges,
+            });
+        }
+    }
+    shape
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plate_is_pushed_along_any_of_its_sides() {
+        // Every face of a block is an end across a side or a wall along it.
+        let d = directions(&block([0.0; 3], [10.0, 8.0, 1.0]));
+        assert_eq!(d.len(), 3);
+        assert!(d.iter().all(|x| (x.1 - 1.0).abs() < 1e-12));
+    }
+
+    #[test]
+    fn a_block_s_shadow_along_a_side_is_a_rectangle() {
+        let shape = block([0.0; 3], [10.0, 8.0, 1.0]);
+        let (frame, curves, known, (from, to)) =
+            extruded_frame(&shape, [0.0, 0.0, 1.0]).expect("a block has walls");
+        assert!(known.is_empty());
+        assert!((to - from - 1.0).abs() < 1e-9);
+        assert!(frame.axis.parallel([0.0, 0.0, 1.0]));
+        let a = Arrangement::closed(curves, 1.0);
+        assert_eq!(a.areas.iter().filter(|x| x.area > 0.0).count(), 1);
+        let area = a.areas.iter().map(|x| x.area).fold(0.0, f64::max);
+        assert!((area - 80.0).abs() < 1e-6);
+        // The ends are the base's, the walls lie on its outline.
+        let base = Base::Extruded {
+            frame,
+            profile: Profile::of(&a, &[0], &[]),
+            from,
+            to,
+        };
+        assert!(shape.faces.iter().all(|f| base.explains(&shape, f)));
+    }
 
     #[test]
     fn an_arc_is_what_the_widest_gap_leaves() {

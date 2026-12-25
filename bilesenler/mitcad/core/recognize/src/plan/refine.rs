@@ -395,6 +395,42 @@ mod tests {
         assert!(!on_surface([3.0, 1.2, 7.0], &p));
     }
 
+    fn lump(lo: Vec3, hi: Vec3) -> Lump {
+        Lump {
+            uid: String::new(),
+            volume: (0..3).map(|i| hi[i] - lo[i]).product(),
+            area: 0.0,
+            center: std::array::from_fn(|i| 0.5 * (lo[i] + hi[i])),
+            shape: super::super::base::block(lo, hi),
+        }
+    }
+
+    #[test]
+    fn mirrored_lumps_are_two_kinds_and_turned_ones_one() {
+        let axis = Axis::new([0.0; 3], [1.0, 0.0, 0.0]);
+        // The two flanges of a half casing, and one a quarter turn on.
+        let a = lump([0.0, 0.0, -118.0], [80.0, 5.0, -103.0]);
+        let mirrored = lump([0.0, 0.0, 103.0], [80.0, 5.0, 118.0]);
+        let turned = lump([0.0, 103.0, 0.0], [80.0, 118.0, 5.0]);
+        assert!(!true_turn(&a, &mirrored, &axis));
+        assert!(true_turn(&a, &turned, &axis));
+        let k = kinds(vec![a, mirrored, turned], &axis);
+        assert_eq!(k.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 1]);
+    }
+
+    #[test]
+    fn a_face_lies_on_a_patch_only_within_its_reach() {
+        let tool = super::super::base::block([0.0; 3], [10.0, 10.0, 10.0]);
+        let on = super::super::base::block([2.0, 2.0, 10.0], [4.0, 4.0, 12.0]);
+        let past = super::super::base::block([12.0, 2.0, 0.0], [14.0, 4.0, 10.0]);
+        let p = patches(&tool);
+        // The lower end of a block that stands on the tool.
+        assert!(lies_on(&on, &on.faces[4], &p));
+        assert!(!lies_on(&on, &on.faces[5], &p));
+        // In the plane of the tool's top and beside it.
+        assert!(!lies_on(&past, &past.faces[5], &p));
+    }
+
     #[test]
     fn a_turned_prism_keeps_its_origin() {
         let p = Prism {
