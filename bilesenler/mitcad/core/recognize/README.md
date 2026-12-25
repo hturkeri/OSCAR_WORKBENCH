@@ -75,6 +75,29 @@ named after its form (Liner, Swirler, Diffuser, Deflector, …). In a
 sketch `…_X1`, `…_R1` and so on are its distances along and off the axis;
 equal ones share a parameter.
 
+## Free-form vanes and tubes
+
+A lump with a free-form face that sits in a row (`tools/freeform.rs`) is
+tried in this order; the first whose body is the lump's (volume, area
+and centre within 1e-3, or what the bench leaves) is taken.
+
+| tier | made as | parameters | file |
+|---|---|---|---|
+| section | the lump's cross-section, held as drawn, extruded along the axis, a radius or its own direction and cut to the passage | count, angle, position, height, stagger about the stacking line, lean | `sweep.rs` |
+| section | the meridian section swept as a helix | count, angle, pitch, turn | `helix.rs` |
+| approximate | a loft through sections along the radius, only where it is within 5e-5 of the body | count, angle, the stations' radii (chord and stagger of each in the comments) | `loft.rs` |
+| frozen | the lump's own solid stored once and patterned: the count is a parameter, the shape is not | count, angle | `frozen.rs` |
+
+The report's `tier` of a feature says which. The section's splines are
+fixed points, not dimensions: chord and thickness are measured
+(`curves::chord`, `curves::thickness`) and told, not driven. A single
+free-form lump (a weld bead) stays a plain leftover.
+
+A body without a turned base whose faces are cylinders and tori of one
+radius (`tools/tube.rs`) is a pipe along a 3D sketch of legs with
+rounded corners: diameter, wall thickness and bend radius are
+parameters, the corners are held where they are.
+
 ## What it does not make
 
 - Free-form walls (twisted or aerofoil vanes) and bodies without a turned
