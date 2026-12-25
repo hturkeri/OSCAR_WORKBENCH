@@ -23,10 +23,13 @@ pub struct Alive {
     /// How many lumps like it there are at its place along and off the
     /// axis: the row it is the seed of.
     pub equal: usize,
+    /// The volume of the whole body.
+    pub whole: f64,
 }
 
 /// Makes the lumps of the bench again and finds the one asked for.
 pub fn revive(bench: &Bench, lab: &mut Lab, lump: &Lump) -> Result<Alive, String> {
+    let whole = lab.volumes(&bench.body)?;
     let lumps = if bench.adds {
         difference(lab, &bench.body, &bench.base)?
     } else {
@@ -48,7 +51,7 @@ pub fn revive(bench: &Bench, lab: &mut Lab, lump: &Lump) -> Result<Alive, String
         .filter(|l| norm(sub(l.center, lump.center)) < 5.0 * LINEAR)
         .map(|l| l.uid.clone())
         .ok_or("the lump did not come again")?;
-    Ok(Alive { uid, equal })
+    Ok(Alive { uid, equal, whole })
 }
 
 /// What a plane cuts of a body where that is one closed outline.
@@ -204,6 +207,7 @@ impl Recogniser for FreeForms {
         let found = revive(bench, lab, lump).ok().and_then(|alive| {
             super::sweep::strut(bench, lab, lump, own, &alive)
                 .or_else(|| super::helix::helix(bench, lab, lump, &alive))
+                .or_else(|| super::loft::loft(bench, lab, lump, &alive))
                 .or_else(|| frozen(bench, lab, lump, &alive))
         });
         lab.back(mark)?;
