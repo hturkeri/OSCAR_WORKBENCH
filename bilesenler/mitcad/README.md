@@ -14,7 +14,8 @@ is the [MIT license](LICENSE).
 - **Many CAD formats.** FreeCAD, `.f3d`, SolidCraft and `.ipt` files open
   with their history. IFC and `.rvt` building models open with their
   storeys and elements. DWG drawings open with their 3D solids and
-  blocks, `.3dm` models with their polysurfaces, meshes and blocks.
+  blocks, `.3dm` models with their polysurfaces, meshes and blocks, SpaceClaim
+  documents with their bodies, components and named selections.
   MitCad imports and exports STEP, IGES, BRep, STL, OBJ, DXF and
   3MF, imports SVG, and exports USDZ, web pages and drawings (PDF, SVG,
   DXF, DWG).
@@ -197,6 +198,7 @@ corpus setup: [docs/development.md](docs/development.md#the-check-script).
 | `core/ipt` | `.ipt` reader: compound file, property sets, segments, the bodies |
 | `core/solidcraft` | `.sc` and `.solidcraft` reader: the JSON design or its container, upgraded to one format; a `.sc` file only by its format key |
 | `core/3dm` | `.3dm` reader: the archive's chunks, layers, blocks and objects, and their conversion to the neutral B-rep model |
+| `core/scdoc`, `core/xt` | SpaceClaim document reader: the package, its components and named selections; its bodies through `core/asm` (`.scdoc`) and the Parasolid XT reader in `core/xt` (`.scdocx`) |
 | `core/dxf`, `core/3mf`, `core/usdz` | DXF, 3MF and USDZ |
 | `core/vcs`, `core/update` | Version history in git; automatic updates |
 | `core/ffi`, `core/cpp` | CXX bridges between Rust and C++ |

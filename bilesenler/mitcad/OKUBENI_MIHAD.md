@@ -43,6 +43,18 @@ MitCad, kaydedilmemiş değişiklik yokken Kaydet'i kapatır ("no unsaved change
 yazar (Workbench dosyayı izler). Kod: `app/files/MainWindowFiles.cpp` (`workbenchSave`, `runs.saveEnabled`).
 Windows derlemesi gerektirir; eski derlemede Workbench yine de açılan tasarımı canlı bağlantıyla alır (aşağıda).
 
+### 4. SpaceClaim belgesi açma (.scdoc, .scdocx, .dsco)
+
+Dosya > Aç / İçe Aktar ve `import_file` komutu SpaceClaim belgesini SpaceClaim kurulu olmadan okur. Gövdeler
+(adları, gövde ve yüz renkleriyle), bileşenler (kopya yerleşimleriyle) ve adlandırılmış seçimler gelir; yüz
+seçimleri MitCad seçim kümesi olur, böylece `inlet`, `outlet` gibi adlar STEP'e de yazılır (1. madde). SpaceClaim
+dosyasında işlem geçmişi yoktur; gövdeler MitCad'de ölçüsüz (temel gövde) gelir. Eskizler, kirişler, ölçüler,
+montaj koşulları, malzemeler ve gizlilik durumu okunmaz; "lightweight" belgelerin gövdeleri dosyada tam olmadığı
+için uyarıyla atlanır.
+
+Kod: `core/scdoc` (paket), `core/xt` (.scdocx gövdeleri), `core/asm` (.scdoc gövdeleri),
+`core/ffi/src/kernel/scdoc.rs`, `core/model/src/exchange/design_import.rs`. Biçim notları: `core/scdoc/README.md`.
+
 ## Workbench ve polyMesher
 
 Workbench **Geometri (MitCad)** hücresinde çift tık MitCad'i hücrenin `geometri.mitcad` belgesiyle açar. Workbench

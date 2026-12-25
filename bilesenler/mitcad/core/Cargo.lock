@@ -2359,6 +2359,7 @@ dependencies = [
  "mitcad-model-diff",
  "mitcad-preview",
  "mitcad-rvt",
+ "mitcad-scdoc",
  "mitcad-serp",
  "mitcad-update",
  "mitcad-vcs",
@@ -3161,6 +3162,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitcad-scdoc"
+version = "0.86.0"
+dependencies = [
+ "mitcad-asm",
+ "mitcad-xt",
+ "mitcad-zip",
+ "roxmltree 0.20.0",
+]
+
+[[package]]
 name = "mitcad-serp"
 version = "0.86.0"
 dependencies = [
@@ -3285,6 +3296,13 @@ dependencies = [
 [[package]]
 name = "mitcad-vec3"
 version = "0.86.0"
+
+[[package]]
+name = "mitcad-xt"
+version = "0.86.0"
+dependencies = [
+ "mitcad-asm",
+]
 
 [[package]]
 name = "mitcad-zip"

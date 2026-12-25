@@ -82,6 +82,9 @@ mod face_colors;
 pub(crate) use face_colors::{color_key, imported_color_look};
 // Faces of face selection sets written with the sets' names to STEP.
 mod face_names;
+
+// Documents of other CAD programs with named groups (SpaceClaim).
+mod design_import;
 // A sketch's curves in an IGES file as wire geometry (mitcad#3540).
 mod sketch_iges;
 
@@ -89,8 +92,9 @@ mod sketch_iges;
 pub use mitcad_model_base::exchange::{
     BodyKind, BodyPlacement, ExportBody, ExportDefinition, ExportFormat, ExportInstance,
     ExportOptions, ExportTree, FaceColor, FaceLabel, FaceMeshes, FacedTriangleMesh, FileRead,
-    ImportAssembly, ImportBody, ImportInstance, ImportPart, LengthUnit, MeshTolerance, ReadOptions,
-    Refinement, RefinementPreset, StepSchema, TriangleMesh,
+    ImportAssembly, ImportBody, ImportDesign, ImportGroup, ImportInstance, ImportMember,
+    ImportPart, LengthUnit, MeshTolerance, ReadOptions, Refinement, RefinementPreset, StepSchema,
+    TriangleMesh,
 };
 
 /// Where exported bodies are (mitcad#17, mitcad#19).

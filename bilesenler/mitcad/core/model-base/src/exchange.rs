@@ -77,6 +77,39 @@ pub struct FaceLabel {
 pub enum FileRead<S> {
     Bodies(Vec<ImportBody<S>>),
     Assembly(ImportAssembly<S>),
+    Design(ImportDesign<S>),
+}
+
+/// A document of another CAD program (a SpaceClaim document): bodies of its
+/// own beside the components, and named groups of bodies and faces.
+#[derive(Debug, Clone)]
+pub struct ImportDesign<S> {
+    /// The document's own bodies, in no component.
+    pub bodies: Vec<ImportBody<S>>,
+    pub assembly: ImportAssembly<S>,
+    pub groups: Vec<ImportGroup>,
+    /// What was not read, in words.
+    pub warnings: Vec<String>,
+}
+
+/// A named group of bodies and faces: the import makes a selection set of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportGroup {
+    pub name: String,
+    pub members: Vec<ImportMember>,
+}
+
+/// A body or a face of an [`ImportDesign`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportMember {
+    /// Index in the assembly's parts; `None` for the document's own bodies.
+    pub part: Option<usize>,
+    /// Index in the bodies of the part or the document.
+    pub body: usize,
+    /// The face's index in the body's shape (as [`FaceColor::face`]);
+    /// `None` for the body itself.
+    pub face: Option<usize>,
 }
 
 /// The assembly structure of a file (mitcad#1274): each distinct part and

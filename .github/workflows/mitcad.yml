@@ -43,8 +43,9 @@ jobs:
             bilesenler/mitcad/core/target
           key: mitcad-${{ runner.os }}-${{ hashFiles('bilesenler/mitcad/core/Cargo.lock', 'bilesenler/mitcad/rust-toolchain.toml') }}
 
-      - name: Model testleri (seçim kümeleri, dışa aktarım, yapı)
+      - name: Model testleri (seçim kümeleri, dışa aktarım, yapı) ve SpaceClaim okuyucusu
         working-directory: bilesenler/mitcad/core
         run: >
           cargo test -p mitcad-model-tests-assembly -p mitcad-model-tests-files-exchange
           -p mitcad-model-tests-features-construction
+          -p mitcad-asm -p mitcad-xt -p mitcad-scdoc

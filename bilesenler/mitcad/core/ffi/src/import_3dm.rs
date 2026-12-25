@@ -248,6 +248,7 @@ impl Builder<'_> {
             degenerate_edges: c.degenerate_edges,
             tidied: c.tidied,
             check,
+            face_records: Vec::new(),
             stored_blends: Vec::new(),
         };
         let source = Source {
