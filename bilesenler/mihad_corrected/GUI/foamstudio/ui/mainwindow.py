@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QSplitter, QStackedWidget, 
                                QInputDialog, QCheckBox, QApplication, QStatusBar)
 
 from .. import __version__, APP_TITLE
-from ..core import cht, polymesh, solidprops, vof
+from ..core import cht, polymesh, radiation, solidprops, vof
 from ..core.casewriter import CaseWriter, STOP_FILE
 from ..core.decomposition import transfer_environment
 from ..core.meshreplace import install_mesh, result_paths
@@ -429,6 +429,7 @@ class MainWindow(FGMActions, QMainWindow):
                        windows=self.inst.windows_binaries if self.inst else True,
                        patch_area=self._patch_area)
         w.live_lib = bool(self.inst and self.inst.has_lib("oscarLive"))
+        w.radiation_lib = self.inst.has_lib(radiation.LIBRARY) if self.inst else None
         return w
 
     def _patch_area(self, name):
@@ -889,6 +890,11 @@ class MainWindow(FGMActions, QMainWindow):
             add("constant/fgmProperties", "fgmProperties",
                 {"table": Raw('"constant/fgmTable"'), "Sct": f.sct,
                  "varianceDissipation": f.variance_dissipation}, loc="constant")
+            if w.radiation_on:
+                add("constant/radiationProperties", "radiationProperties",
+                    radiation.properties(self.model), loc="constant")
+                add("constant/boundaryRadiationProperties", "boundaryRadiationProperties",
+                    radiation.boundary_properties(w), loc="constant")
             if w.spray:
                 add("constant/sprayCloudProperties", "sprayCloudProperties",
                     w.spray_cloud_properties(), loc="constant")
@@ -1511,6 +1517,8 @@ class MainWindow(FGMActions, QMainWindow):
             self.edit_dpm()
         elif key == "multiphase":
             self.edit_multiphase()
+        elif key == "radiation":
+            self.edit_radiation()
         elif key == "ignition":
             self.edit_ignition()
         elif key == "viscous":
@@ -1524,8 +1532,23 @@ class MainWindow(FGMActions, QMainWindow):
                 self.refresh_all()
         else:
             QMessageBox.information(self, "Models", f"The {key} model is not available in this "
-                                                    "version of FoamStudio.\nRadiation is "
-                                                    "planned.")
+                                                    "version of FoamStudio.")
+
+    def edit_radiation(self):
+        from .dialogs.radiation_dialog import RadiationDialog
+        w = self.writer()
+        dlg = RadiationDialog(w, self)
+        if not dlg.exec():
+            return
+        mm = self.model.models
+        mm.radiation, mm.wsgg = dlg.result()
+        self.console.write(f"Radiation: {'WSGG, CO2 + H2O (P1)' if mm.radiation_on else 'off'}")
+        if mm.radiation_on:
+            for level, text in radiation.check(w):
+                (self.console.error if level == "error" else self.console.warn
+                 if level == "warning" else self.console.write)(text)
+        self.set_dirty()
+        self.refresh_all()
 
     def edit_multiphase(self):
         from .dialogs.multiphase_dialog import MultiphaseDialog
@@ -1717,7 +1740,8 @@ class MainWindow(FGMActions, QMainWindow):
                              edit_solid=self.edit_solid_material,
                              fgm=self.model.models.fgm_on and not solid, table=self.fgm_table(),
                              dpm=None if solid else self.model.models.dpm, solid=solid,
-                             vof=self.model.models.vof if self.model.models.vof_on else None)
+                             vof=self.model.models.vof if self.model.models.vof_on else None,
+                             radiation=self.model.models.radiation_on and not solid)
         if dlg.exec():
             idx = self.model.boundaries.index(b)
             self.model.boundaries[idx] = new = dlg.result()
@@ -2056,6 +2080,7 @@ class MainWindow(FGMActions, QMainWindow):
         boundary_changed = self.bc_changed_since_run
         if baseline is not None:
             boundary_changed = w.restart_field_signature() != baseline
+        boundary_changed = boundary_changed or radiation.missing_in_processors(w)
         if w.restart_time is not None and boundary_changed:
             root_writer = self.writer()
             if root_writer.latest_time() >= float(w.restart_time):
@@ -2096,6 +2121,8 @@ class MainWindow(FGMActions, QMainWindow):
             elif w.restart_time is None and self.bc_changed_since_run:
                 w.apply_patch_types()
                 w.update_boundary_conditions(tdir)
+            if w.restart_time is None and radiation.ensure_field(w, tdir):
+                self.console.write(f"Radiation: start field G created in time {tdir}.")
             restored = w.ensure_carrier_restart_templates()
             if restored:
                 self.console.write(f"Restored {len(restored)} missing carrier initialization templates; restart fields preserved.")

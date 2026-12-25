@@ -181,7 +181,7 @@ class ModelsPage(TaskPage):
         for key, label in (("multiphase", f"Multiphase - {'Volume of Fluid' if m.vof_on else 'Off'}"),
                            ("energy", f"Energy - {'On' if m.energy else 'Off'}"),
                            ("viscous", f"Viscous - {m.viscous.label()}"),
-                           ("radiation", "Radiation - Off"),
+                           ("radiation", f"Radiation - {'WSGG (P1)' if m.radiation_on else 'Off'}"),
                            ("heat-exchanger", "Heat Exchanger - Off"),
                            ("species", f"Species - {sp}"),
                            ("ignition", f"Spark Ignition - {ign}"),
@@ -192,10 +192,11 @@ class ModelsPage(TaskPage):
                            ("potential", "Electric Potential - Off")):
             it = QListWidgetItem(label)
             it.setData(Qt.UserRole, key)
-            if key not in ("multiphase", "energy", "viscous", "species", "dpm", "ignition"):
+            if key not in ("multiphase", "energy", "viscous", "radiation", "species", "dpm",
+                           "ignition"):
                 it.setForeground(Qt.gray)
                 it.setToolTip("Not available in this version")
-            if key in ("dpm", "ignition") and not m.fgm_on:
+            if key in ("radiation", "dpm", "ignition") and not m.fgm_on:
                 it.setForeground(Qt.gray)
                 it.setToolTip("Needs Species > Partially Premixed Combustion (FGM)")
             self.list.addItem(it)
