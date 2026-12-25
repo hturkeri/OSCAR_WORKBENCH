@@ -86,6 +86,7 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
     })?;
     report.phases = lab.take_phases();
     let engine = engine_axis(&shapes);
+    let engine = engine.map(|e| arranged_axis(&all, &shapes, &e).unwrap_or(e));
     let mut names = Names::new(&mut lab);
     let groups = match &engine {
         Some(axis) => equal_bodies(&all, &shapes, axis),
@@ -93,7 +94,8 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
     };
     let mut labels: Vec<String> = Vec::new();
     let mut converted = Vec::new();
-    for group in groups {
+    let mut groups: std::collections::VecDeque<Vec<(usize, f64)>> = groups.into();
+    while let Some(group) = groups.pop_front() {
         let info = &all[group[0].0];
         let mark = lab.mark();
         let body_started = Instant::now();
@@ -119,11 +121,15 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
                 r.body = body;
                 if group.len() > 1
                     && let Some(axis) = &engine
-                    && let Err(e) = copies(&mut lab, &r, &group, axis)
+                    && let Err(e) = copies(&mut lab, &r, &group, &all, axis)
                 {
                     r.notes.push(format!("the copies were not made: {e}"));
-                    // The others stay as imported.
+                    // The others are converted one by one.
+                    r.copies = 1;
                     converted.push(info.uid.clone());
+                    for g in group[1..].iter().rev() {
+                        groups.push_front(vec![(g.0, 0.0)]);
+                    }
                 } else if r.difference > 1e-4 {
                     // Nothing of the file is lost.
                     r.notes
@@ -265,10 +271,15 @@ pub fn equal_bodies(all: &[BodyInfo], shapes: &[Shape], axis: &Axis) -> Vec<Vec<
     groups
 }
 
+/// The copies of a converted body at the places of the bodies equal to
+/// it: one pattern round the axis for each run of equal pitch, the seed of
+/// a run that does not start at the body a copy of it turned there. Each
+/// copy is measured against the imported body at its place.
 pub fn copies(
     lab: &mut Lab,
     r: &BodyReport,
     group: &[(usize, f64)],
+    all: &[BodyInfo],
     axis: &Axis,
 ) -> Result<(), String> {
     let mark = lab.mark();
@@ -276,24 +287,99 @@ pub fn copies(
     let line = json!({"origin": axis.origin, "direction": axis.dir});
     let result = (|| {
         let runs = runs(&angles);
-        if runs.len() > 1 {
-            return Err("not at one pitch round the axis".to_owned());
+        let mut made: Vec<String> = Vec::new();
+        for (k, (first, n)) in runs.iter().enumerate() {
+            let tag = if runs.len() == 1 {
+                String::new()
+            } else {
+                format!("{}", k + 1)
+            };
+            let seed = if crate::plan::rows::near(*first, 0.0) {
+                r.body.clone()
+            } else {
+                let a = format!("{}_Angle{tag}", r.name);
+                lab.run(json!({"cmd": "add_parameter", "name": a,
+                    "expression": format!("{} deg", plan::tidy(first.rem_euclid(std::f64::consts::TAU).to_degrees())),
+                    "group": r.name, "comment": "where a run of the bodies starts"}))?;
+                let uid = lab.feature(
+                    &format!("{} place{tag}", r.name),
+                    json!({"type": "circular_pattern", "objects": {"type": "bodies", "bodies": [r.body]},
+                           "axis": line, "quantity": 2, "angle": a}),
+                )?;
+                let copy = lab.made(&uid)?;
+                let one = copy.first().cloned().ok_or("no copy was made")?;
+                made.push(one.clone());
+                one
+            };
+            if *n > 1 {
+                let count = format!("{}_Count{tag}", r.name);
+                lab.run(
+                    json!({"cmd": "add_parameter", "name": count, "expression": format!("{n}"),
+                           "group": r.name, "comment": "bodies round the axis"}),
+                )?;
+                let uid = lab.feature(
+                    &format!("{} row{tag}", r.name),
+                    json!({"type": "circular_pattern", "objects": {"type": "bodies", "bodies": [seed]},
+                           "axis": line, "quantity": count, "angle": "360 deg"}),
+                )?;
+                made.extend(lab.made(&uid)?);
+            }
         }
-        let n = format!("{}_Count", r.name);
-        lab.run(
-            json!({"cmd": "add_parameter", "name": n, "expression": format!("{}", runs[0].1),
-                       "group": r.name, "comment": "bodies round the axis"}),
-        )?;
-        lab.feature(
-            &format!("{} row", r.name),
-            json!({"type": "circular_pattern", "objects": {"type": "bodies", "bodies": [r.body]},
-                   "axis": line, "quantity": n, "angle": "360 deg"}),
-        )
+        // Equal in volume, area and place is not yet the body turned:
+        // each copy lies in the imported one.
+        let list = lab.bodies()?;
+        let mut left: Vec<&BodyInfo> = group[1..].iter().map(|g| &all[g.0]).collect();
+        for m in &made {
+            let Some(copy) = list.iter().find(|b| &b.uid == m) else {
+                return Err("a copy has no body".to_owned());
+            };
+            let size = copy.volume.cbrt();
+            let at = left
+                .iter()
+                .position(|b| norm(sub(b.center, copy.center)) < 1e-4 * size)
+                .ok_or("a copy is at no imported body's place")?;
+            let shared = lab.overlap(m, &left[at].uid)?;
+            if (shared - copy.volume).abs() > 1e-4 * copy.volume {
+                return Err("a copy is not the imported body at its place".to_owned());
+            }
+            left.remove(at);
+        }
+        if !left.is_empty() {
+            return Err("not every equal body has a copy".to_owned());
+        }
+        Ok(())
     })();
     if result.is_err() {
         lab.back(mark)?;
     }
-    result.map(|_| ())
+    result
+}
+
+/// The line the bodies are arranged about, where that is no body's own
+/// axis (bolts round an engine that is not in the file): along what their
+/// own axes share, through the middle of their places. Taken when more
+/// bodies are one another turned about it than about `axis`.
+pub fn arranged_axis(all: &[BodyInfo], shapes: &[Shape], axis: &Axis) -> Option<Axis> {
+    if all.len() < 3 {
+        return None;
+    }
+    let dir = axis.dir;
+    let parallel = shapes
+        .iter()
+        .all(|s| turned::axes(s).first().is_none_or(|(a, _)| a.parallel(dir)));
+    if !parallel {
+        return None;
+    }
+    let n = all.len() as f64;
+    let middle = all.iter().fold([0.0; 3], |m, b| {
+        crate::geom::add(m, crate::geom::mul(b.center, 1.0 / n))
+    });
+    let other = Axis::new(middle, dir);
+    if other.same_line(axis.origin, axis.dir) {
+        return None;
+    }
+    let groups = |a: &Axis| equal_bodies(all, shapes, a).len();
+    (groups(&other) < groups(axis)).then_some(other)
 }
 
 /// What a body is made of: the best plan over its bases. The axes its
