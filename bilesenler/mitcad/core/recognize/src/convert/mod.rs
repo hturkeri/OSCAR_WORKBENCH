@@ -349,7 +349,11 @@ pub fn one(
             Err(e) => reason = e,
         }
     }
-    let plan = best.ok_or(reason)?;
+    let Some(plan) = best else {
+        // No turned base: a tube along a path is made whole.
+        let label = names::given_name(&info.name).unwrap_or_else(|| "Tube".to_owned());
+        return crate::tools::tube::body(lab, names, labels, &label, info, shape, r).ok_or(reason);
+    };
     if plan.unrecognised() > 0.5 * plan.volume {
         return Err("most of its material is no turned body, hole or vane".to_owned());
     }

@@ -14,6 +14,7 @@ pub mod hole;
 pub mod loft;
 pub mod prism;
 pub mod sweep;
+pub mod tube;
 pub mod turned;
 
 use crate::arrangement::P2;
