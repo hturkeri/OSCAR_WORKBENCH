@@ -533,7 +533,7 @@ class CaseModel:
         return self.material()
 
     @property
-    def regions(self) -> list[CellZone]:
+    def mesh_regions(self) -> list[CellZone]:
         """Regions of a multi-region (conjugate heat transfer) case, fluids first."""
         return sorted((z for z in self.cell_zones if z.region), key=lambda z: z.is_solid)
 

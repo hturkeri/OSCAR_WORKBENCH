@@ -217,7 +217,7 @@ def _place_layers(w: CaseWriter, writers: list[CaseWriter]) -> None:
 def region_writers(w: CaseWriter) -> list[CaseWriter]:
     infos = {r.name: r.info for r in w.mesh.regions} if w.mesh is not None else {}
     out = []
-    for zone in w.m.regions:
+    for zone in w.m.mesh_regions:
         names = {b.patch_name: b.name for b in w.m.boundaries if b.region == zone.region}
         area = w.patch_area
         cls = SolidWriter if zone.is_solid else type(w)
@@ -322,7 +322,7 @@ class SolidWriter(CaseWriter):
 def write_constant(w: CaseWriter) -> None:
     c = w.case / "constant"
     c.mkdir(parents=True, exist_ok=True)
-    regions = w.m.regions
+    regions = w.m.mesh_regions
     names = {kind: " ".join(z.region for z in regions if z.kind == kind) for kind in ("fluid", "solid")}
     write_foam_file(c / "regionProperties", "regionProperties", location="constant", version=w.version,
                     body={"regions": Raw(f"( fluid ({names['fluid']}) solid ({names['solid']}) )")})
@@ -521,7 +521,7 @@ def check(w: CaseWriter) -> list[tuple[str, str]]:
 def _case_temperatures(m: CaseModel) -> list[float]:
     """Temperatures entered in the case: the range in which the solid properties are needed."""
     out = [m.init.temperature]
-    for z in m.regions:
+    for z in m.mesh_regions:
         if z.is_solid:
             out += [z.initial_temperature] if z.initial_temperature > 0 else []
             out += [z.fixed_temperature] if z.fixed_values and z.fixed_temperature > 0 else []
