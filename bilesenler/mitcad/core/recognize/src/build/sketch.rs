@@ -631,10 +631,32 @@ impl Builder<'_, '_> {
         }
         // Arcs of one radius are rounded with one value.
         let mut radii: Vec<(f64, String)> = Vec::new();
-        for (cid, _, radius, i, j) in arcs {
+        for (cid, center, radius, i, j) in arcs {
             let chord = dist(points[i].1, points[j].1);
             let whole = i == j;
             if !whole && (chord - 2.0 * radius).abs() <= 1e-3 * radius {
+                // A half circle: its ends give the radius, but the centre
+                // is free along the line square to them unless it is held
+                // between them. Its point is the one made just before the
+                // arc (`profile::entities`).
+                let centre = cid[1..]
+                    .parse::<usize>()
+                    .ok()
+                    .map(|n| format!("p{}", n.saturating_sub(1)))
+                    .filter(|c| {
+                        points
+                            .iter()
+                            .any(|(p, q)| p == c && dist(*q, center) < MERGE)
+                    });
+                if let (Some(centre), None) = (centre, tilt) {
+                    let (p, q) = (points[i].1, points[j].1);
+                    for (axis, kind) in [(0, "vertical_points"), (1, "horizontal_points")] {
+                        if tidy(p[axis]) == tidy(q[axis]) {
+                            constraints.push(json!({"id": id(), "type": kind,
+                                                    "a": points[i].0, "b": centre}));
+                        }
+                    }
+                }
                 continue;
             }
             let p = match radii.iter().find(|r| r.0 == tidy(radius)) {
