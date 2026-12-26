@@ -95,6 +95,7 @@ Eksendeki is hacim oranı, ppm:
 - Eksen sıcaklığı 1 atm'de 150-425 mm arasında ölçümden en çok 90 K, 3 atm'de (m = 0,4) 100-250 mm arasında en çok 150 K
   farklıdır.
 - Tam oksitlenme (`oxidationScale 1`) 1 atm'de tepe isi 0,0015 ppm'e, ölçümün yaklaşık yüzde birine indirir.
+- 27.846 hücreli ağda 1 atm tepe isi 0,190 ppm (14.080 hücrede 0,196 ppm).
 - Işınım kapalıyken 1 atm alevinin eksen sıcaklığı 350 mm'de 140 K fazla, tepe is 0,57 ppm olur. İs hesabında ışınımı açık tutun.
 
 Kod denetimi: hız terimleri, tablodan ve `pdf_table.beta_weights`ten bağımsız bir betikle yeniden hesaplandı, en büyük
