@@ -39,18 +39,11 @@ impl Bench {
             None => lab.volumes(t)?,
             Some(w) => lab.overlaps(t, std::slice::from_ref(w))?,
         };
-        // A tool that makes its lump has nothing of the body where it
-        // takes away, and nothing of the base where it adds.
-        Ok(if self.adds {
-            let in_body = lab.overlaps(t, &self.body)?;
-            (whole, in_body, lab.clear_of_all(t, &self.base)?)
-        } else {
-            (
-                whole,
-                lab.clear_of_all(t, &self.body)?,
-                lab.overlaps(t, &self.base)?,
-            )
-        })
+        Ok((
+            whole,
+            lab.overlaps(t, &self.body)?,
+            lab.overlaps(t, &self.base)?,
+        ))
     }
     /// The same for a tool whose faces keep off those of the others.
     pub fn apart(&self, lab: &mut Lab, t: &[String]) -> Result<(f64, f64, f64), String> {
