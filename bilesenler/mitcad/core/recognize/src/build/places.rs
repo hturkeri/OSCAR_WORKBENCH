@@ -45,8 +45,14 @@ impl Builder<'_, '_> {
             } => return self.grid(name, frame, row, *u, *v, *nu, *nv, missing),
         };
         let runs = placed(angles);
+        // A ring and single places beside it: the ring is the row and has
+        // its name, the single ones are told from it.
+        let lead = led(&runs);
+        // The ring's angle and count, and its places that are left out
+        // and no single place was told from yet.
+        let mut ring: Option<(String, String, f64, usize, Vec<usize>)> = None;
         for (k, span) in runs.iter().enumerate() {
-            let label = if runs.len() == 1 {
+            let label = if runs.len() == 1 || lead && k == 0 {
                 name.to_owned()
             } else {
                 format!("{name}_{}", (b'a' + k as u8 % 26) as char)
@@ -71,6 +77,23 @@ impl Builder<'_, '_> {
                 uids: seeds,
                 bodies,
             } = row.tool.kind().build(self, &seat, &mut shared)?;
+            // A single place near one the ring leaves out is that one
+            // moved: its angle is the ring's place and how far it is off.
+            if let (Some((angle, n, start, places, left)), Some(own)) =
+                (&mut ring, self.angle_of(&label, from).filter(|_| k > 0))
+                && let Some((at, shift)) = moved(first - *start, *places, left)
+            {
+                left.retain(|m| *m != at);
+                let shift = self.angle(
+                    &format!("{label}_Shift"),
+                    shift,
+                    &format!(
+                        "how far it is moved from place {at} of the ring, which is left out there"
+                    ),
+                )?;
+                self.lab.run(json!({"cmd": "set_parameter", "name": own,
+                    "expression": format!("{angle} + {at} * 360 deg / {n} + {shift}")}))?;
+            }
             let mut pattern = None;
             if count > 1 {
                 let n = if whole {
@@ -103,6 +126,16 @@ impl Builder<'_, '_> {
                 match span {
                     Span::Turn { missing, .. } if !missing.is_empty() => {
                         def["suppressed_elements"] = json!(missing);
+                        let list: Vec<String> = missing.iter().map(|m| format!("{m}")).collect();
+                        self.lab.run(json!({"cmd": "set_parameter", "name": n,
+                            "comment": format!("how many round the axis; of these places (the first is 0) \
+                                none is at {}: the pattern's suppressed elements", list.join(", "))}))?;
+                        if lead
+                            && k == 0
+                            && let Some(angle) = self.angle_of(&label, from)
+                        {
+                            ring = Some((angle, n.clone(), first, count, missing.clone()));
+                        }
                     }
                     Span::Arc { pitch, .. } => {
                         let step = self.angle(
@@ -676,6 +709,27 @@ pub fn spans(angles: &[f64]) -> Vec<Span> {
     out
 }
 
+/// Whether the spans are one ring of several places and beside it only
+/// single places.
+pub fn led(spans: &[Span]) -> bool {
+    let single = |s: &Span| matches!(s, Span::Turn { count: 1, .. });
+    spans.len() > 1
+        && matches!(&spans[0], Span::Turn { count, .. } if *count > 1)
+        && spans[1..].iter().all(single)
+}
+
+/// The place a ring leaves out that a single place is moved from: `a`
+/// is the single place's angle from the ring's first, `count` the
+/// ring's places and `left` those it leaves out. The place and how far
+/// the single one is off it, where that is less than half a step.
+pub fn moved(a: f64, count: usize, left: &[usize]) -> Option<(usize, f64)> {
+    let step = TAU / count as f64;
+    left.iter()
+        .map(|k| (*k, super::positive_angle(a - step * *k as f64)))
+        .filter(|(_, d)| d.abs() < 0.5 * step - 1e-6)
+        .min_by(|x, y| x.1.abs().total_cmp(&y.1.abs()))
+}
+
 /// The angles as the spans a row is built of: those of [`spans`], but
 /// each place on its own, in rising order, where the spans tell less
 /// than the angles do: more than half as many spans as places are equal
@@ -801,6 +855,15 @@ mod tests {
         assert!(matches!(each[2], Span::Turn { first, .. } if (first - deg(70.0)).abs() < 1e-12));
         // The bolt circle stays one ring and the moved one; a whole ring one.
         assert_eq!(placed(&bolts).len(), 2);
+        // The ring leads, and the single hole is its place 6 moved by 5
+        // degrees; place 3 is only left out.
+        assert!(led(&placed(&bolts)) && !led(&each) && !led(&placed(&full)));
+        let (at, shift) = moved(deg(185.0), 12, &[3, 6]).unwrap();
+        assert_eq!(at, 6);
+        assert!((shift - deg(5.0)).abs() < 1e-12);
+        assert!(moved(deg(185.0), 12, &[3]).is_none());
+        assert_eq!(moved(deg(-10.0), 12, &[3, 11]).map(|m| m.0), None);
+        assert_eq!(moved(deg(-25.0), 12, &[3, 11]).map(|m| m.0), Some(11));
         assert_eq!(placed(&full).len(), 1);
         // Nothing regular: each on its own.
         let odd: Vec<f64> = [0.0, 25.0, 70.0, 110.0, 180.0, 200.0, 275.0, 330.0]
