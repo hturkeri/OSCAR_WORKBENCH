@@ -108,6 +108,9 @@ Aerojet Tur 16 sektörü, 1 mm delikli gömlekler, kubbe ve döndürücüyle bir
 4 çekirdek): 1 453 532 gaz ve 324 624 metal hücresi, dört ortak yamadaki 162 184 yüzün hepsi bire bir, 452 s.
 Non-orthogonality en çok gazda 70,0, metalde 65,1 derece; skewness 3,90 ve 3,94. Gazda 39 hücrenin determinantı 0,001'in,
 68 yüzün ağırlığı 0,05'in altında kaldı ("some cells exceed the quality limits").
+Bu ağ `chtMultiRegionSimpleSprayFGMFoam` ile 4 süreçte koşuldu (150 soğuk + 300 yanmalı iterasyon, sprey, çelik varsayımı):
+hatasız ilerledi, ateşleme kapandıktan sonra alev sürdü, metal 471-1049 K arasında ısındı. Yakınsamış sonuç değildir.
+Ateşleme bölgesi metale değerse metal FGM tablosunun havadaki üst sınırını (bu tabloda 1470 K) aşar ve çözücü durur.
 
 Delikli gömlek parçası (biri eğik üç delik, 4 katman): 15 574 gaz ve 2 197 metal hücresi, 1 748 ortak yüz bire bir.
 
