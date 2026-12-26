@@ -10,7 +10,6 @@ use crate::arrangement::{MERGE, P2, dist};
 use crate::curves;
 use crate::geom::{LINEAR, Shape, Surface, Vec3, norm, sub};
 use crate::lab::Lab;
-use crate::plan::base::Base;
 use crate::plan::bench::Bench;
 use crate::plan::lumps::{Lump, difference};
 use crate::plan::profile::{Plane, Profile};
@@ -202,7 +201,7 @@ pub fn section_for(
         .free
         .iter()
         .any(|f| matches!(f.shape, curves::Shape::Spline { .. }));
-    if !splined || !matches!(bench.form, Base::Turned { .. }) {
+    if !splined {
         return None;
     }
     let mark = lab.mark();
@@ -230,7 +229,7 @@ impl Recogniser for FreeForms {
             .any(|&i| lump.shape.faces[i].surface == Surface::Other);
         // Sections, pitches and the row's count are read about the axis of
         // a turned base: on a pushed base the lump stays as it is.
-        if partial || !free || !matches!(bench.form, Base::Turned { .. }) {
+        if partial || !free {
             return Ok(None);
         }
         let mark = lab.mark();

@@ -42,6 +42,9 @@ pub struct Strut {
     /// across them.
     pub chord: (P2, P2),
     pub thickness: f64,
+    /// On a base that is not turned: nothing of it is told about the
+    /// base's axis, it stands where the model's axes say.
+    pub free: bool,
 }
 
 /// How far (mm) a strut that is added reaches into the walls it ends on.
@@ -125,7 +128,7 @@ impl Strut {
         let (x, y) = (turn(self.plane.x, a, by), turn(self.plane.y, a, by));
         let d = cross(x, y);
         let out = sub(at, axis.at(axis.sr(at)[0]));
-        let stack = if norm(out) < 10.0 * LINEAR {
+        let stack = if self.free || norm(out) < 10.0 * LINEAR {
             Stack::Fixed
         } else if axis.parallel(d) && dot(d, a) > 0.0 {
             Stack::Axial
@@ -400,6 +403,7 @@ pub fn strut(
                 clip: kept.clone().filter(|_| clip),
                 chord,
                 thickness: curves::thickness(&ring, chord),
+                free: !matches!(bench.form, crate::plan::base::Base::Turned { .. }),
             }))
         };
         let mut variants = Vec::new();
@@ -451,8 +455,8 @@ impl ToolKind for Strut {
     }
     fn cost(&self) -> usize {
         // Its section is one thing to draw, however many curves the plane
-        // cut it into.
-        4
+        // cut it into; and no more than the prism of the same outline.
+        self.profile.len().min(4)
     }
     fn trial(&self, lab: &mut Lab, frame: &Frame) -> Result<Vec<String>, String> {
         Ok(vec![self.body(lab, frame)?])
@@ -612,10 +616,27 @@ impl Strut {
             )?;
         }
         if drawn.stack == Stack::Fixed {
+            // Turned as its plane lies, then taken to its place by three
+            // lengths along the model's axes.
             let p = drawn.plane;
             b.feature(
                 &format!("{name} place"),
-                placed::put(&tool, at, p.x, p.y, p.normal()),
+                placed::put(&tool, [0.0; 3], p.x, p.y, p.normal()),
+            )?;
+            let to: Vec<String> = ["X", "Y", "Z"]
+                .iter()
+                .zip(at)
+                .map(|(k, v)| {
+                    b.length(
+                        &format!("{name}_At_{k}"),
+                        v,
+                        &format!("where its section's centre is along the model's {k}"),
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+            b.feature(
+                &format!("{name} position"),
+                placed::shift(&tool, false, &to[0], &to[1], &to[2]),
             )?;
         } else {
             // Its stacking line's place: along the axis for a radial

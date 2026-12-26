@@ -2382,6 +2382,75 @@ def _reverse_flow(sector):
     return bodies, params
 
 
+def _pin_plate(n, pitch, chord, stag, h, t):
+    plate = cq.Solid.makeBox(60, 24, t, V(0, 0, 0))
+    f = naca(chord, 0.2, 0.03).translate(V(-chord / 2, 0, 0))
+    f = f.rotate(O, V(0, 0, 1), stag)
+    pin = cq.Solid.extrudeLinear(f.outerWire(), [], V(0, 0, h + 1))
+    pins = [pin.translate(V(8 + pitch * i, 12, t - 1)) for i in range(n)]
+    return fuse(plate, pins).translate(V(15, -40, 25))
+
+
+@case("M")
+def plate_aerofoil_pins():
+    n, pitch, chord, stag, h, t = 5, 11.0, 8.0, 25.0, 5.0, 8.0
+    s = _pin_plate(n, pitch, chord, stag, h, t)
+    return dict(bodies=[("Plate", s)],
+                params=dict(n=n, pitch=pitch, section="NACA 3420, blunt "
+                            "trailing edge", chord=chord, stagger_deg=stag,
+                            pin_height=h, plate=[60, 24, t],
+                            placed_at=[15, -40, 25]),
+                expect="no turned base: extrude of a rectangle + aerofoil "
+                       "pin: spline section extruded 5, row of 5 at pitch 11",
+                note="free-form on a pushed base")
+
+
+@case("M")
+def plate_aerofoil_pins_tall():
+    n, pitch, chord, stag, h, t = 5, 11.0, 8.0, 25.0, 6.0, 4.0
+    s = _pin_plate(n, pitch, chord, stag, h, t)
+    return dict(bodies=[("Plate", s)],
+                params=dict(n=n, pitch=pitch, section="NACA 3420, blunt "
+                            "trailing edge", chord=chord, stagger_deg=stag,
+                            pin_height=h, plate=[60, 24, t],
+                            placed_at=[15, -40, 25]),
+                expect="no turned base: extrude of a rectangle + aerofoil "
+                       "pin: spline section extruded 6, row of 5 at pitch 11",
+                note="free-form on a pushed base; the pins are taller than "
+                     "the plate is thick")
+
+
+@case("M")
+def blade_single_twisted():
+    radii, stag, chords = [0.0, 20.0, 40.0], [10.0, 25.0, 40.0], [20, 17, 14]
+    s = _twisted_vane(radii, stag, chords).translate(V(30, 10, -5))
+    return dict(bodies=[("Blade", s)],
+                params=dict(section="NACA 4412, blunt trailing edge",
+                            section_heights=radii, stagger_deg=stag,
+                            chords=chords, placed_at=[30, 10, -5]),
+                expect="no base: one loft through three aerofoil sections, "
+                       "turned and scaled along the height",
+                note="free-form, one solid")
+
+
+@case("M")
+def transition_round_to_rect():
+    def duct(r, w, h, c):
+        a = cq.Wire.assembleEdges([cq.Edge.makeCircle(r, O, V(0, 0, 1))])
+        b = W("XY").workplane(offset=40).rect(w, h).val()
+        b = b.fillet2D(c, b.Vertices())
+        return cq.Solid.makeLoft([a, b])
+    s = cut(duct(20, 50, 30, 6), duct(18, 46, 26, 4))
+    s = s.rotate(O, V(0, 1, 0), 90).translate(V(12, 0, 30))
+    return dict(bodies=[("Duct", s)],
+                params=dict(round_r=[18, 20], rect_outer=[50, 30],
+                            rect_corner_r=[4, 6], wall=2, length=40,
+                            placed_at=[12, 0, 30]),
+                expect="no turned base: loft from a circle to a rounded "
+                       "rectangle, hollow with a wall of 2",
+                note="free-form, one solid")
+
+
 @case("Z")
 def assy_reverse_flow_sector_45():
     bodies, params = _reverse_flow(True)
