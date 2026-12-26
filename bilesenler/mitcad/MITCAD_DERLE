@@ -1,0 +1,3 @@
+MitCad Windows derlemesini tetikler (mitcad-windows.yml).
+Derleme: 2026-12-14 (Workbench Kaydet hep etkin, PR 34)
+Devam: 2026-12-15 bagimliliklar 340 dk siniri asti; vcpkg ikili onbellegi kaydedildi, kaldigi yerden
