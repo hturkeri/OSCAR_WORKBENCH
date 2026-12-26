@@ -79,6 +79,10 @@ pub struct Loft {
     pub off: f64,
     /// The sections are one outline turned and scaled.
     pub twisted: Option<Twisted>,
+    /// The volume (mm3) a trial's loft must have before it is kept to
+    /// its ring, which only takes away: the lump's, less what a loft may
+    /// be beside it. 0 where the loft is not a trial of a lump.
+    pub least: f64,
 }
 
 /// One section and where its copies stand: a twisted vane as a designer
@@ -628,6 +632,7 @@ fn skinned(
                 exact: true,
                 off: f64::INFINITY,
                 twisted,
+                least: 0.9 * lump.volume,
             };
             let what = if made.twisted.is_some() {
                 "one section turned and scaled"
@@ -760,6 +765,7 @@ pub fn solid(
             exact: true,
             off: f64::INFINITY,
             twisted: Some(twisted),
+            least: 0.0,
         };
         match made.off_by(lab, &frame, &skins.patches, (from, to)) {
             Ok(off) => {
@@ -951,6 +957,7 @@ pub fn loft(bench: &Bench, lab: &mut Lab, lump: &Lump, alive: &Alive) -> Option<
             exact: false,
             off: f64::INFINITY,
             twisted: None,
+            least: 0.9 * lump.volume,
         };
         let tool = Tool::Loft(Box::new(made.clone()));
         let near = beside(lab, &tool, bench, lump);
@@ -1138,6 +1145,18 @@ impl ToolKind for Loft {
         let (body, put) = self.raw(lab, frame)?;
         if let Some((o, x, y, z)) = put {
             lab.feature("", placed::put(&body, o, x, y, z))?;
+        }
+        // A loft through cuts that do not follow one another is smaller
+        // than the lump, or no solid at all: the boolean that keeps it
+        // to the ring has nothing to find then, and the kernel's did not
+        // return from one such (`flowvol_swirler_dome_rounded`).
+        if self.least > 0.0 {
+            let volume = lab.volume(&body)?;
+            if volume < self.least {
+                return Err(format!(
+                    "the loft holds {volume:.4} mm3 before it is kept to its ring, less than the lump"
+                ));
+            }
         }
         let ring = turned_body(lab, frame, &self.clip, None)?;
         lab.feature(
