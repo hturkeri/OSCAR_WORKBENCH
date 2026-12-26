@@ -152,7 +152,7 @@ pub fn fillets(
             continue;
         }
         // Fillets of a large body can take minutes each.
-        if started.elapsed() > budget {
+        if started.elapsed() > budget || lab.out_of_time() {
             r.notes.push(format!(
                 "roundings of {radius:.3} mm: not tried, the others took too long"
             ));
@@ -244,7 +244,7 @@ pub fn fillets(
         let mut count = 0;
         if rows.len() > 1 {
             for (n, (_, row)) in rows.iter().enumerate() {
-                if started.elapsed() > budget {
+                if started.elapsed() > budget || lab.out_of_time() {
                     why = ": the others took too long".to_owned();
                     break;
                 }
@@ -296,7 +296,7 @@ pub fn fillets(
         let mut why = String::new();
         let mut last = None;
         for _ in 0..6 {
-            if started.elapsed() > budget {
+            if started.elapsed() > budget || lab.out_of_time() {
                 why = ": the others took too long".to_owned();
                 break;
             }

@@ -45703,6 +45703,8 @@ on the new path and up to date; `link: false` refused).
 {"cmd": "import_parametric", "path": "/work/combustor.step"}
 {"cmd": "make_parametric", "bodies": ["F1.b0", "F1.b3"], "keep_reference": true,
  "report_path": "/work/report.json"}
+{"cmd": "import_parametric", "path": "/work/combustor.step", "seconds": 600, "body_seconds": 120,
+ "jobs": 4}
 ```
 
 A STEP file holds faces, not how they were made. These commands make its
@@ -45729,6 +45731,18 @@ design as it was.
   added as a plain solid (its new body differs by more than 1e-4).
 - **Checked:** `difference` is the volume that is in only one of the two
   bodies, over the body's volume.
+- **Time:** `seconds` is the time the conversion may take and
+  `body_seconds` one body (0 or left out: no limit); each body gets its
+  share of what is left, by its faces. When a body's time is over it is
+  ended with what was recognized, the rest as plain solids, or stays as
+  imported; bodies the time does not reach stay as imported; a command of
+  the conversion that runs past the time is given up. The report says so
+  for each body (`out_of_time`, `budget`, `fallbacks`, `reason`). Under a
+  job the conversion shows the body and the phase it is at in the job's
+  progress, and the job's cancel ends it with the design as it was
+  ([Progress and cancellation](commands-2.md#progress-and-cancellation)). `jobs`
+  (`import_parametric` into a new design): that many documents import the
+  file and plan its bodies side by side; the features are made in this one.
 
 Result: `text` (the report to read) and `report`, also written to
 `report_path`:
@@ -45743,7 +45757,10 @@ Result: `text` (the report to read) and `report`, also written to
 
 `result` is `parametric`, `mixed` (features and plain solids, or a
 difference above 1e-4) or `plain`. `notes` say what was tried and left,
-such as roundings that stay sharp.
+such as roundings that stay sharp. All fields of the report (`version` 2:
+a feature's `tier`, a body's `base`, `fallbacks`, `dressups`, `seconds`,
+`phases`, `budget`, `out_of_time`, the report's `imported`, `jobs`) are
+listed in `core/recognize/README.md`, "The report".
 
 Not made: twisted and aerofoil vanes and other free-form walls, bodies
 without a turned base (brackets), and relations between values (a wall

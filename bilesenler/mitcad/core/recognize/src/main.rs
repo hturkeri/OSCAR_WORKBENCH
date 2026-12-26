@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! `mitcad-recognize <file.step> [--out <file.mitcad>] [--cli <mitcad-cli>]
-//! [--report <report.json>]`: the conversion as a client of a headless
+//! [--report <report.json>] [--seconds <s>] [--body-seconds <s>]
+//! [--jobs <n>] [--quiet]`: the conversion as a client of a headless
 //! MitCad MCP server. Works with a MitCad that has no such command itself.
+//!
+//! `--seconds` is the time the conversion may take, `--body-seconds` one
+//! body: when it is over a body is ended with what was recognised, and
+//! the report says so. `--jobs` servers plan the bodies side by side (of
+//! use for a file of several bodies); the first builds the features.
+//! Where the conversion is goes to the error output; `--quiet` leaves it.
 //!
 //! `--section ox,oy,oz,xx,xy,xz,yx,yy,yz [--body <uid>]` converts nothing:
 //! it prints what that plane cuts of the body (the first solid), as JSON.
@@ -9,8 +16,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
-use mitcad_recognize::{Cad, Options, convert};
+use mitcad_recognize::{Cad, Event, Options, Planned, Progress, convert_planned, plan_ahead};
 use serde_json::{Value, json};
 
 struct Server {
@@ -24,8 +32,14 @@ struct Server {
 }
 
 impl Server {
-    fn start(cli: &str, folder: &Path) -> Result<Self, String> {
-        let mut child = Command::new(cli)
+    /// `limit`: the seconds after which the server gives up a call of its
+    /// geometry kernel that may not return (its own choice when `None`).
+    fn start(cli: &str, folder: &Path, limit: Option<f64>) -> Result<Self, String> {
+        let mut command = Command::new(cli);
+        if let Some(limit) = limit {
+            command.env("MITCAD_KERNEL_TIME_LIMIT", format!("{limit:.0}"));
+        }
+        let mut child = command
             .args(["mcp", "--workspace"])
             .arg(folder)
             .stdin(Stdio::piped())
@@ -144,7 +158,11 @@ impl Cad for Server {
     }
     fn brep(&mut self, body: &str) -> Result<Vec<u8>, String> {
         let document = self.document.clone();
-        let name = format!("mitcad-recognize-{}.brep", std::process::id());
+        let name = format!(
+            "mitcad-recognize-{}-{}.brep",
+            std::process::id(),
+            self.child.id()
+        );
         let file = self.folder.join(&name);
         let made = self.tool(
             "model_export",
@@ -156,14 +174,113 @@ impl Cad for Server {
     }
 }
 
+/// Starts a server on the folder and opens the design in it.
+fn open(cli: &str, folder: &Path, name: &str, limit: Option<f64>) -> Result<Server, String> {
+    let mut server = Server::start(cli, folder, limit)?;
+    let opened = server.tool("document_open", json!({"path": name}))?;
+    server.document = opened["document"]
+        .as_str()
+        .or(opened["handle"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    Ok(server)
+}
+
+/// Prints where the conversion is when the body or the phase changed:
+/// the phases of a body in one line.
+fn printer() -> Progress {
+    let last = Mutex::new((String::new(), String::new()));
+    Progress(Arc::new(move |e: &Event| {
+        let phase = e.phase.split('.').next().unwrap_or_default();
+        let mut last = last.lock().unwrap_or_else(|p| p.into_inner());
+        if last.0 != e.body || last.1 != phase {
+            let of = if e.budget > 0.0 {
+                format!(" of {:.0}", e.budget)
+            } else {
+                String::new()
+            };
+            let body = if e.body.is_empty() {
+                String::new()
+            } else {
+                format!(" body {} of {}, {}:", e.index, e.of, e.body)
+            };
+            let phase = if phase.is_empty() { "begins" } else { phase };
+            eprintln!("[{:7.1} s{of}]{body} {phase}", e.seconds);
+            *last = (e.body.clone(), phase.to_owned());
+        }
+        true
+    }))
+}
+
+/// The plans of the bodies, made by `jobs` servers side by side: this
+/// one and others that open the same design.
+fn plan_side_by_side(
+    first: &mut Server,
+    cli: &str,
+    name: &str,
+    limit: Option<f64>,
+    jobs: usize,
+    options: &Options,
+) -> Vec<Option<Planned>> {
+    // The bodies that wait: numbers, filled when the first asks.
+    let queue: Mutex<Option<Vec<usize>>> = Mutex::new(None);
+    let take = |count: usize| -> Option<usize> {
+        let mut queue = queue.lock().unwrap_or_else(|p| p.into_inner());
+        queue
+            .get_or_insert_with(|| (0..count).rev().collect())
+            .pop()
+    };
+    let folder = first.folder.clone();
+    let mut planned: Vec<Option<Planned>> = Vec::new();
+    let mut keep = |list: Vec<(usize, Planned)>| {
+        for (k, p) in list {
+            if planned.len() <= k {
+                planned.resize_with(k + 1, || None);
+            }
+            planned[k] = Some(p);
+        }
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..jobs)
+            .map(|_| {
+                scope.spawn(|| -> Result<Vec<(usize, Planned)>, String> {
+                    let mut server = open(cli, &folder, name, limit)?;
+                    plan_ahead(&mut server, options, &mut |count| take(count))
+                })
+            })
+            .collect();
+        // A server that fails plans nothing: its bodies are planned where
+        // they are built.
+        match plan_ahead(first, options, &mut |count| take(count)) {
+            Ok(list) => keep(list),
+            Err(e) => eprintln!("mitcad-recognize: planning ahead: {e}"),
+        }
+        for o in others {
+            match o.join() {
+                Ok(Ok(list)) => keep(list),
+                Ok(Err(e)) => eprintln!("mitcad-recognize: planning ahead: {e}"),
+                Err(_) => eprintln!("mitcad-recognize: a planning server failed"),
+            }
+        }
+    });
+    planned
+}
+
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let (mut step, mut out, mut report) = (None, None, None);
     let (mut section, mut body) = (None, String::new());
     let mut cli = "mitcad-cli".to_owned();
     let mut options = Options::default();
+    let (mut jobs, mut quiet) = (1, false);
     while let Some(a) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{a} needs a value"));
+        let number = |v: String| -> Result<f64, String> {
+            v.parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite() && *x >= 0.0)
+                .ok_or_else(|| format!("{v} is not a number of seconds"))
+        };
         match a.as_str() {
             "--out" => out = Some(PathBuf::from(value()?)),
             "--cli" => cli = value()?,
@@ -171,13 +288,26 @@ fn run() -> Result<(), String> {
             "--keep-reference" => options.keep_reference = true,
             "--section" => section = Some(value()?),
             "--body" => body = value()?,
+            "--seconds" => options.seconds = number(value()?)?,
+            "--body-seconds" => options.body_seconds = number(value()?)?,
+            "--jobs" => {
+                jobs = value()?
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=64).contains(n))
+                    .ok_or("--jobs needs a number from 1 to 64")?;
+            }
+            "--quiet" => quiet = true,
             _ => step = Some(PathBuf::from(&a)),
         }
     }
-    let step = step.ok_or("usage: mitcad-recognize <file.step> [--out <file.mitcad>] [--cli <mitcad-cli>] [--report <report.json>] [--keep-reference]")?;
+    let step = step.ok_or("usage: mitcad-recognize <file.step> [--out <file.mitcad>] [--cli <mitcad-cli>] [--report <report.json>] [--keep-reference] [--seconds <s>] [--body-seconds <s>] [--jobs <n>] [--quiet]")?;
     let out = out.unwrap_or_else(|| step.with_extension("mitcad"));
     let folder = std::path::absolute(&out).map_err(|e| e.to_string())?;
     let folder = folder.parent().unwrap().to_owned();
+    if !quiet {
+        options.progress = Some(printer());
+    }
     // The server imports no files: mitcad-cli does, into the design.
     let imported = Command::new(&cli)
         .arg("import")
@@ -189,14 +319,18 @@ fn run() -> Result<(), String> {
     if !imported.status.success() {
         return Err(String::from_utf8_lossy(&imported.stderr).into_owned());
     }
-    let mut server = Server::start(&cli, &folder)?;
+    // The server cannot be told to stop a call. Its kernel gives up the
+    // calls that may not return (fillets, faces taken off) after a time
+    // set when it starts: a body's time, or an eighth of the conversion's.
+    let limit = if options.body_seconds > 0.0 {
+        Some(options.body_seconds.max(5.0))
+    } else if options.seconds > 0.0 {
+        Some((options.seconds / 8.0).clamp(5.0, 120.0))
+    } else {
+        None
+    };
     let name = out.file_name().unwrap().to_string_lossy().into_owned();
-    let opened = server.tool("document_open", json!({"path": name}))?;
-    server.document = opened["document"]
-        .as_str()
-        .or(opened["handle"].as_str())
-        .unwrap_or_default()
-        .to_owned();
+    let mut server = open(&cli, &folder, &name, limit)?;
     if let Some(plane) = section {
         let v: Vec<f64> = plane
             .split(',')
@@ -215,7 +349,22 @@ fn run() -> Result<(), String> {
         println!("{cut:#}");
         return Ok(());
     }
-    let result = convert(&mut server, &options)?;
+    let started = std::time::Instant::now();
+    let planned = if jobs > 1 {
+        plan_side_by_side(&mut server, &cli, &name, limit, jobs, &options)
+    } else {
+        Vec::new()
+    };
+    // The time the plans took is gone.
+    let ahead = started.elapsed().as_secs_f64();
+    if options.seconds > 0.0 && jobs > 1 {
+        options.seconds = (options.seconds - ahead).max(1.0);
+    }
+    let mut result = convert_planned(&mut server, &options, planned)?;
+    if jobs > 1 {
+        result.seconds += ahead;
+        result.jobs = jobs;
+    }
     let document = server.document.clone();
     server.tool(
         "document_save",

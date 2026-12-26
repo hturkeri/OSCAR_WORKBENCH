@@ -5,7 +5,9 @@
 //! found against the base with the tool on it.
 
 use crate::arrangement::Arrangement;
-use crate::geom::{ANGULAR, Axis, Face, LINEAR, Shape, Surface, Vec3, dot, norm, sub, turn};
+use crate::geom::{
+    ANGULAR, Axis, Face, LINEAR, Shape, Surface, Vec3, cross, dot, norm, sub, turn,
+};
 use crate::lab::Lab;
 use crate::tools::{Prism, Tool};
 use crate::turned::face_samples;
@@ -162,6 +164,11 @@ const SAME: f64 = 1e-3;
 /// places is the other: all it is bounded by lies on the other's faces.
 /// Mirrored lumps are equal in volume, area and place, and no turn.
 pub fn true_turn(a: &Lump, b: &Lump, axis: &Axis) -> bool {
+    // Faces that were not read ([`super::lumps::read`]): the first of
+    // their group is its own mirror image, so equal ones are its turns.
+    if a.shape.faces.is_empty() || b.shape.faces.is_empty() {
+        return true;
+    }
     let zero = crate::geom::any_normal(axis.dir);
     let angle = axis.angle(b.center, zero) - axis.angle(a.center, zero);
     a.shape.faces.iter().all(|f| {
@@ -172,12 +179,31 @@ pub fn true_turn(a: &Lump, b: &Lump, axis: &Axis) -> bool {
     })
 }
 
+/// Whether a lump is its own mirror image in the plane through the axis
+/// and its centre: all it is bounded by lies on its own faces again. A
+/// lump equal to it in volume, area and place is then a turn of it.
+pub fn own_mirror(a: &Lump, axis: &Axis) -> bool {
+    let out = sub(a.center, axis.origin);
+    let out = sub(out, crate::geom::mul(axis.dir, dot(out, axis.dir)));
+    if norm(out) < LINEAR {
+        // On the axis: no plane of its own.
+        return false;
+    }
+    let n = crate::geom::unit(cross(axis.dir, out));
+    a.shape.faces.iter().all(|f| {
+        face_samples(&a.shape, f).iter().all(|p| {
+            let q = sub(*p, crate::geom::mul(n, 2.0 * dot(sub(*p, axis.origin), n)));
+            a.shape.faces.iter().any(|g| on_surface(q, &g.surface))
+        })
+    })
+}
+
 /// Lumps in kinds: two that are equal in volume and distance from the
 /// axis and no turn of one another are in different ones.
 pub fn kinds(lumps: Vec<Lump>, axis: &Axis) -> Vec<Vec<Lump>> {
     let alike = |a: &Lump, b: &Lump| {
         (a.volume - b.volume).abs() < 2e-4 * a.volume
-            && a.shape.faces.len() == b.shape.faces.len()
+            && a.faces == b.faces
             && crate::arrangement::dist(axis.sr(a.center), axis.sr(b.center)) < 5.0 * LINEAR
     };
     let mut kinds: Vec<Vec<Lump>> = Vec::new();
@@ -279,6 +305,10 @@ impl Bench {
             return None;
         }
         let shape = &lump.shape;
+        if shape.faces.is_empty() {
+            // Not read: an equal lump was, and is asked.
+            return None;
+        }
         let (lo, hi) = shape.bounds();
         let size = norm(sub(hi, lo));
         let points: Vec<Vec3> = shape
@@ -410,7 +440,9 @@ mod tests {
             volume: (0..3).map(|i| hi[i] - lo[i]).product(),
             area: 0.0,
             center: std::array::from_fn(|i| 0.5 * (lo[i] + hi[i])),
+            faces: 6,
             shape: super::super::base::block(lo, hi),
+            cut: false,
         }
     }
 

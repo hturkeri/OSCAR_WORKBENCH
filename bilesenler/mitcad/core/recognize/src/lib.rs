@@ -14,8 +14,11 @@ mod tools;
 mod turned;
 
 pub use convert::set_fillet_seconds;
-pub use convert::{BodyReport, Dressup, Fallback, Feature, Options, Report, convert};
-pub use lab::{Cad, Phase};
+pub use convert::{
+    BodyReport, Dressup, Fallback, Feature, Options, Planned, Report, convert, convert_planned,
+    plan_ahead,
+};
+pub use lab::{CANCELLED, Cad, Event, Phase, Progress};
 
 /// A diagnostic: what the plane through `origin` with the axes `x` and `y`
 /// cuts of a body (`Lab::section`), as counts of its curves and the areas

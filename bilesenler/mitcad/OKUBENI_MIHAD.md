@@ -70,7 +70,15 @@ kanatlı diffuser, gövde, dönüş kanalı; tam halka ya da sektör; kenar yuva
 - Kod: `core/recognize` (yöntem README'sinde), `core/ffi/src/parametric.rs`, `app/files/MainWindowParametric.cpp`.
   `combine` özelliğine `tool_features` eklendi: birleştirme bir desenin bütün kopyalarını izler, kanat adedi
   sonradan değiştirilebilir.
-- Tek başına araç `mitcad-recognize`, aynı işi `mitcad-cli mcp` üzerinden yapar.
+- Süre: dönüştürme model işçisinde iş olarak koşar; ilerleme penceresi gövdeyi, aşamayı ve geçen süreyi gösterir
+  (`Liner_Outer: looking for its features, 42 of 600 s (3 of 12)`), İptal tasarımı olduğu gibi bırakır. Pencerede
+  süre sınırı 600 s'dir (`MITCAD_MAKE_PARAMETRIC_SECONDS` ile değişir, 0 sınırsız); komut satırında `--seconds <s>`
+  (tüm dönüştürme) ve `--body-seconds <s>` (tek gövde), model komutunda `seconds`, `body_seconds`. Süre dolunca
+  gövde o ana dek tanınanla bitirilir (kalanı düz katı) ya da içe aktarıldığı gibi kalır; rapor bunu gövde gövde
+  yazar (`out_of_time`, `budget`, `fallbacks`). `--jobs <n>` (model komutunda `jobs`) çok gövdeli dosyada gövdeleri
+  n belgede yan yana planlar; özellikler tek belgede kurulur.
+- Tek başına araç `mitcad-recognize`, aynı işi `mitcad-cli mcp` üzerinden yapar (aynı `--seconds`,
+  `--body-seconds`, `--jobs`; ilerlemeyi hata çıkışına yazar, `--quiet` susturur).
 - Sınama: `core.recognize`, `cli.parametric`.
 
 ## Workbench ve polyMesher

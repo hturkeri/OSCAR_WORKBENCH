@@ -458,7 +458,7 @@ pub fn take_off(
         off = found.clone();
     } else if groups.len() > 1 {
         for class in classes(shape, &axis, groups) {
-            if started.elapsed() > OFF {
+            if started.elapsed() > OFF || lab.out_of_time() {
                 break;
             }
             let all: Vec<(usize, f64)> = class.iter().flatten().copied().collect();
@@ -466,7 +466,7 @@ pub fn take_off(
                 off.extend(all);
             } else if class.len() > 1 {
                 for group in &class {
-                    if started.elapsed() > OFF {
+                    if started.elapsed() > OFF || lab.out_of_time() {
                         break;
                     }
                     if delete(lab, group) {

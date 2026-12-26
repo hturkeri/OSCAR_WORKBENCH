@@ -81,6 +81,9 @@ impl Bench {
     pub fn first(&self, lab: &mut Lab, variants: Vec<Tool>, volume: f64) -> Option<(Tool, f64)> {
         let mut best: Option<(Tool, f64)> = None;
         for v in variants {
+            if lab.out_of_time() {
+                break;
+            }
             let Ok(miss) = self.miss(lab, &v, volume) else {
                 continue;
             };
@@ -155,6 +158,12 @@ pub fn shares(
 ) -> Result<Vec<f64>, String> {
     let mut out = Vec::new();
     for (i, area) in arrangement.areas.iter().enumerate() {
+        if lab.out_of_time() {
+            return Err(format!(
+                "its areas were not measured: {}",
+                lab.time_message()
+            ));
+        }
         if area.inside[1] < 0.0 || area.area <= 0.0 {
             out.push(0.0);
             continue;

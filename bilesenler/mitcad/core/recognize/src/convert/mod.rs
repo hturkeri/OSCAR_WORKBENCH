@@ -3,6 +3,7 @@
 //! equal bodies made once, the check against the imported ones and what
 //! happens to the material no feature was found for.
 
+mod ahead;
 mod dressup;
 mod loose;
 mod names;
@@ -15,7 +16,7 @@ use serde_json::json;
 use crate::arrangement::dist;
 use crate::build::{Builder, Made, Names, runs};
 use crate::geom::{Axis, LINEAR, Shape, norm, sub};
-use crate::lab::{BodyInfo, Cad, Lab};
+use crate::lab::{BodyInfo, CANCELLED, Cad, Lab, Progress};
 use crate::plan::{self, Plan};
 use crate::turned::{self, Frame};
 
@@ -23,6 +24,7 @@ use dressup::fillets;
 use loose::loose;
 use names::{body_label, row_labels};
 
+pub use ahead::{Planned, plan_ahead};
 pub use dressup::set_fillet_seconds;
 pub use report::{BodyReport, Dressup, Fallback, Feature, Report};
 
@@ -32,6 +34,15 @@ pub struct Options {
     pub keep_reference: bool,
     /// Only these bodies; all solids of the design when empty.
     pub bodies: Vec<String>,
+    /// Seconds the whole conversion may take, 0: as long as it needs.
+    /// Each body gets its share of what is left, by its faces; when that
+    /// is over the body is ended with what was recognised (the rest as
+    /// plain solids) or stays as imported, and the report says so.
+    pub seconds: f64,
+    /// Seconds one body may take at most, 0: its share of `seconds`.
+    pub body_seconds: f64,
+    /// Told where the conversion is; may stop it.
+    pub progress: Option<Progress>,
 }
 
 /// Material in only one of two bodies. Bodies whose volumes, areas and
@@ -66,12 +77,27 @@ pub fn trace(text: &str) {
 }
 
 pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
+    convert_planned(cad, options, Vec::new())
+}
+
+/// The conversion with the plans of some bodies made ahead in other
+/// documents of the same design ([`plan_ahead`]): `planned[k]` is that
+/// of the k-th body, equal bodies counted once.
+pub fn convert_planned(
+    cad: &mut dyn Cad,
+    options: &Options,
+    mut planned: Vec<Option<Planned>>,
+) -> Result<Report, String> {
     let started = Instant::now();
     let mut lab = Lab::new(cad);
+    lab.watch(options.seconds, options.progress.clone());
     let mut report = Report {
         version: report::VERSION,
+        budget: options.seconds.max(0.0),
+        jobs: 1,
         ..Report::default()
     };
+    let start = lab.mark();
     let all: Vec<BodyInfo> = lab
         .bodies()?
         .into_iter()
@@ -95,11 +121,37 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
     };
     let mut labels: Vec<String> = Vec::new();
     let mut converted = Vec::new();
-    let mut groups: std::collections::VecDeque<Vec<(usize, f64)>> = groups.into();
-    while let Some(group) = groups.pop_front() {
+    // A body's share of the time left: by its faces among those to come.
+    let weight = |g: &Vec<(usize, f64)>| 50.0 + shapes[g[0].0].faces.len() as f64;
+    let mut waiting: f64 = groups.iter().map(weight).sum();
+    // Each with the number it had when plans were made ahead; bodies whose
+    // copies could not be made come back alone, without one.
+    let mut groups: std::collections::VecDeque<(Option<usize>, Vec<(usize, f64)>)> = groups
+        .into_iter()
+        .enumerate()
+        .map(|(k, g)| (Some(k), g))
+        .collect();
+    let mut number = 0;
+    while let Some((k, group)) = groups.pop_front() {
+        let group = &group;
+        number += 1;
+        let total = number + groups.len();
         let info = &all[group[0].0];
         let mark = lab.mark();
         let body_started = Instant::now();
+        let share = weight(group) / waiting;
+        waiting -= weight(group);
+        let seconds = match lab.run_left() {
+            Some(left) if options.body_seconds > 0.0 => (left * share).min(options.body_seconds),
+            Some(left) => left * share,
+            None => options.body_seconds,
+        };
+        let late = lab.run_over();
+        lab.body(&info.name, number, total, seconds.max(0.0));
+        if lab.cancelled() {
+            lab.back(start)?;
+            return Err(CANCELLED.to_owned());
+        }
         let mut r = BodyReport {
             source: info.uid.clone(),
             source_name: info.name.clone(),
@@ -109,27 +161,44 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
             base: "none",
             ..BodyReport::default()
         };
-        match body(
-            &mut lab,
-            &mut names,
-            &mut labels,
-            info,
-            &shapes[group[0].0],
-            engine.as_ref(),
-            &mut r,
-        ) {
+        let ahead = k
+            .and_then(|k| planned.get_mut(k))
+            .and_then(Option::take);
+        let (ahead, ahead_seconds, ahead_phases) = match ahead {
+            Some(p) => (Some(p.plan), p.seconds, p.phases),
+            None => (None, 0.0, Vec::new()),
+        };
+        let made = if late {
+            Err(format!("not tried: {}", lab.time_message()))
+        } else {
+            body(
+                &mut lab,
+                &mut names,
+                &mut labels,
+                info,
+                &shapes[group[0].0],
+                engine.as_ref(),
+                &mut r,
+                ahead,
+            )
+        };
+        r.budget = seconds.max(0.0);
+        r.out_of_time = late || lab.out_of_time();
+        match made {
             Ok(body) => {
                 r.body = body;
                 if group.len() > 1
                     && let Some(axis) = &engine
-                    && let Err(e) = copies(&mut lab, &r, &group, &all, axis)
+                    && let Err(e) = copies(&mut lab, &r, group, &all, axis)
                 {
                     r.notes.push(format!("the copies were not made: {e}"));
                     // The others are converted one by one.
                     r.copies = 1;
                     converted.push(info.uid.clone());
                     for g in group[1..].iter().rev() {
-                        groups.push_front(vec![(g.0, 0.0)]);
+                        let alone = vec![(g.0, 0.0)];
+                        waiting += weight(&alone);
+                        groups.push_front((None, alone));
                     }
                 } else if r.difference > 1e-4 {
                     // Nothing of the file is lost.
@@ -141,16 +210,30 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
             }
             Err(e) => {
                 lab.back(mark)?;
+                if lab.cancelled() {
+                    lab.back(start)?;
+                    return Err(CANCELLED.to_owned());
+                }
                 r.result = "plain".to_owned();
                 r.name = info.name.clone();
                 r.body = info.uid.clone();
-                r.reason = e;
+                // What went wrong may be only that commands were given up.
+                let time = lab.time_message();
+                r.reason = if r.out_of_time && !late && !e.contains(&time) {
+                    format!("{e} ({time})")
+                } else {
+                    e
+                };
                 r.features.clear();
                 r.loose.clear();
                 r.dressups.clear();
                 r.fallbacks.clear();
                 r.base = "none";
+                lab.take_shortfalls();
             }
+        }
+        for (what, to, why) in lab.take_shortfalls() {
+            r.fallbacks.push(Fallback { what, to, why });
         }
         let lost: f64 = r.loose.iter().map(|l| l.volume).sum();
         r.parametric_share = if r.result == "plain" || info.volume <= 0.0 {
@@ -158,8 +241,9 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
         } else {
             (1.0 - lost / info.volume).max(0.0)
         };
-        r.seconds = body_started.elapsed().as_secs_f64();
-        r.phases = lab.take_phases();
+        r.seconds = ahead_seconds + body_started.elapsed().as_secs_f64();
+        r.phases = ahead_phases;
+        r.phases.extend(lab.take_phases());
         if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
             trace(&format!("{}: {:.2} s", info.name, r.seconds));
             for p in &r.phases {
@@ -171,9 +255,21 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
         }
         report.bodies.push(r);
     }
-    if !options.keep_reference && !converted.is_empty() {
-        lab.phase("retire", |lab| retire(lab, &converted))?;
-    }
+    lab.bodies_done();
+    report.imported = if options.keep_reference || converted.is_empty() {
+        "kept"
+    } else {
+        // What the bodies' features took to make, they take again.
+        let again: f64 = report
+            .bodies
+            .iter()
+            .filter(|r| r.result != "plain")
+            .flat_map(|r| &r.phases)
+            .filter(|p| ["build", "loose", "fillets"].contains(&p.name.as_str()))
+            .map(|p| p.seconds)
+            .sum();
+        lab.phase("retire", |lab| retire(lab, &converted, again))?
+    };
     // Only now: the imported bodies had the names.
     for r in report.bodies.iter().filter(|r| r.result != "plain") {
         for name in [r.name.clone(), format!("{}_Features", r.name)] {
@@ -200,8 +296,13 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
 }
 
 /// Takes the converted bodies out: their base feature when nothing else of
-/// it stays, else the bodies one by one.
-pub fn retire(lab: &mut Lab, converted: &[String]) -> Result<(), String> {
+/// it stays, else the bodies one by one. Deleting the feature computes all
+/// that follows it again, about `again` seconds: when the conversion has
+/// not that much time left (or the delete is given up) the bodies are
+/// removed at the end of the timeline instead, which computes nothing
+/// again but keeps the file's data in the design. Tells which:
+/// `"deleted"` or `"removed"`.
+pub fn retire(lab: &mut Lab, converted: &[String], again: f64) -> Result<&'static str, String> {
     let mut features: Vec<&str> = converted
         .iter()
         .filter_map(|b| b.split('.').next())
@@ -213,17 +314,19 @@ pub fn retire(lab: &mut Lab, converted: &[String]) -> Result<(), String> {
     for f in features {
         let own = |b: &str| b.split('.').next() == Some(f);
         let stays = left.iter().any(|b| own(b) && !converted.contains(b));
-        if stays || lab.run(json!({"cmd": "delete_feature", "uid": f})).is_err() {
+        let short = lab.run_over() || lab.time_left().is_some_and(|left| left < again);
+        if stays || short || lab.run(json!({"cmd": "delete_feature", "uid": f})).is_err() {
             remove.extend(converted.iter().filter(|b| own(b)));
         }
     }
-    if !remove.is_empty() {
-        lab.feature(
-            "Imported bodies out",
-            json!({"type": "remove_body", "bodies": remove}),
-        )?;
+    if remove.is_empty() {
+        return Ok("deleted");
     }
-    Ok(())
+    lab.feature(
+        "Imported bodies out",
+        json!({"type": "remove_body", "bodies": remove}),
+    )?;
+    Ok("removed")
 }
 
 /// The axis most of the turned area of all bodies is about.
@@ -446,13 +549,16 @@ pub fn best_plan(
                     if best.as_ref().is_none_or(|b| p.better(b)) {
                         best = Some(p);
                     }
-                    if good {
+                    if good || lab.out_of_time() {
                         break;
                     }
                 }
                 Err(e) => {
                     if best.is_none() {
                         reason = e;
+                    }
+                    if lab.out_of_time() {
+                        break;
                     }
                 }
             }
@@ -557,6 +663,8 @@ pub fn body(
     shape: &Shape,
     engine: Option<&Axis>,
     r: &mut BodyReport,
+    // The plan made ahead ([`plan_ahead`]), or why there is none.
+    ahead: Option<Result<Plan, String>>,
 ) -> Result<String, String> {
     let fresh = r.clone();
     let mark = lab.mark();
@@ -566,7 +674,10 @@ pub fn body(
     // explains the body, a pipe that measures as the body is taken
     // (a bracket is no chain of cylinders and bends, so it is no tube; a
     // bent tube is not left as a poor pushed base).
-    let first = best_plan(lab, info, shape, engine, false);
+    let first = match ahead {
+        Some(plan) => plan,
+        None => best_plan(lab, info, shape, engine, false),
+    };
     if first
         .as_ref()
         .map_or(true, |p| p.unrecognised() > 1e-4 * p.volume)
@@ -581,7 +692,10 @@ pub fn body(
     let clean = made.is_ok() && r.result == "parametric";
     // A second reading costs as much as the first: not for a body that
     // took long.
-    if clean || first.roundings.is_empty() || started.elapsed().as_secs_f64() > AGAIN {
+    // Nor where the body's time would not cover it.
+    let took = started.elapsed().as_secs_f64();
+    let short = lab.out_of_time() || lab.time_left().is_some_and(|left| left < 1.5 * took);
+    if clean || first.roundings.is_empty() || took > AGAIN || short {
         return made;
     }
     // Cheap to ask: only a plan that explains all of the body is built.
@@ -701,8 +815,24 @@ pub fn one(
     lab.phase("fillets", |lab| fillets(lab, &body, info, plan, &label, r))?;
     // Every face explained: what is left are the tolerances of free forms.
     let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty();
+    let checking = Instant::now();
     let mut off = lab.phase("check", |lab| unlike(lab, &body, &info.uid, known))?;
-    if off > if known { 1e-4 } else { 2e-5 } * info.volume {
+    // The leftovers take several booleans of the two whole bodies, of
+    // which the check was one or two.
+    let needed = 4.0 * checking.elapsed().as_secs_f64();
+    if off > if known { 1e-4 } else { 2e-5 } * info.volume
+        && lab.time_left().is_some_and(|left| left < needed)
+    {
+        // No time for them: the imported body stays for what is missing.
+        lab.shortfall(
+            format!("{off:.4} mm3 that differ from the imported body"),
+            "left out",
+        );
+        r.notes.push(format!(
+            "what differs was not kept as plain solids: {}",
+            lab.time_message()
+        ));
+    } else if off > if known { 1e-4 } else { 2e-5 } * info.volume {
         let mark = lab.mark();
         match lab.phase("loose", |lab| {
             loose(lab, std::slice::from_ref(&body), info, &label, r)
