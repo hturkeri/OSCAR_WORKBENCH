@@ -27,7 +27,7 @@ use crate::tools::Tool;
 use crate::turned::{self, Frame, meridian, sector};
 
 use base::turned_body;
-use bench::{Bench, CLEAR, shares};
+use bench::{Bench, CLEAR, certain, shares};
 use lumps::{Lump, difference, sort_lumps};
 use rows::whole_turn;
 
@@ -166,8 +166,17 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis, keep: bool) -> Result<P
         })
         .map(|f| f.map(&|p| axis.sr(p)))
         .collect();
+    let mut rings = Vec::new();
     let shares = lab.phase("plan.shares", |lab| {
-        shares(lab, body, &turned_frame, angle, &arrangement, &known)
+        shares(
+            lab,
+            body,
+            &turned_frame,
+            angle,
+            &arrangement,
+            &known,
+            &mut rings,
+        )
     })?;
     for (a, share) in arrangement.areas.iter().zip(&shares) {
         crate::convert::trace(&format!(
@@ -214,6 +223,7 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis, keep: bool) -> Result<P
                 &filled,
                 &mixed,
                 size,
+                certain(&shares, &rings, &filled),
             )
         };
         // A plan that explains the whole body is there: another base is
@@ -276,6 +286,8 @@ pub fn attempt(
     filled: &[usize],
     mixed: &[usize],
     size: f64,
+    // What is known of the body beside this base ([`certain`]).
+    sure: [f64; 2],
 ) -> Result<Plan, String> {
     let base = Profile::of(arrangement, filled, known);
     let mut plan = Plan {
@@ -342,7 +354,7 @@ pub fn attempt(
         planes,
         span,
     };
-    lumps_to_rows(lab, &stage, &ring, &mut plan)?;
+    lumps_beside(lab, &stage, &ring, &mut plan, sure)?;
     Ok(plan)
 }
 
@@ -370,6 +382,22 @@ pub fn lumps_to_rows(
     ring: &dyn Fn(bool) -> Profile,
     plan: &mut Plan,
 ) -> Result<(), String> {
+    lumps_beside(lab, stage, ring, plan, [0.0; 2])
+}
+
+/// [`lumps_to_rows`] where some is known of what the body has beside
+/// the base. `sure`: the least volume the body has outside the larger
+/// base, and the least the smaller base has that the body has not
+/// ([`bench::certain`]). Either is only asked whether there is any: where
+/// that is certain the boolean of the base and the whole body that would
+/// measure it is left out.
+fn lumps_beside(
+    lab: &mut Lab,
+    stage: &Stage,
+    ring: &dyn Fn(bool) -> Profile,
+    plan: &mut Plan,
+    sure: [f64; 2],
+) -> Result<(), String> {
     let Stage {
         body,
         base: base_body,
@@ -384,6 +412,12 @@ pub fn lumps_to_rows(
     let whole = lab.volume(body)?;
     let mut beside = [f64::INFINITY; 2];
     for (k, b) in clear.iter().enumerate() {
+        // A hundred times what counts as none: no rounding of a volume
+        // makes that nothing.
+        if sure[k] > 1e-5 * whole {
+            beside[k] = sure[k];
+            continue;
+        }
         if let Some(b) = b {
             let own = if k == 0 { whole } else { lab.volumes(b)? };
             if let Ok(shared) = lab.interference(b, body) {
