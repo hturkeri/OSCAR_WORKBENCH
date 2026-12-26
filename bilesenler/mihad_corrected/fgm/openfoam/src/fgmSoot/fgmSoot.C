@@ -62,6 +62,15 @@ void locate(const scalarField& axis, const scalar x, label& left, scalar& t)
     left = low;
     t = min(max((x - axis[low])/(axis[low+1] - axis[low]), scalar(0)), scalar(1));
 }
+
+//- Field of the mesh registry, created if it is not there yet
+template<class Field, class... Args>
+Field& registered(const IOobject& io, const Args&... args)
+{
+    const auto& mesh = refCast<const fvMesh>(io.db());
+    if (auto* old = mesh.getObjectPtr<Field>(io.name())) return *old;
+    return regIOobject::store(new Field(io, mesh, args...));
+}
 }
 
 wordList fgmSoot::patchTypes() const
@@ -76,9 +85,9 @@ wordList fgmSoot::patchTypes() const
     return types;
 }
 
-#define SOOT_FIELD(name, r, dims, ...) \
+#define SOOT_FIELD(name, r, dims, ...) registered<volScalarField>( \
     IOobject(name, mesh_.time().timeName(), mesh_, IOobject::r, IOobject::AUTO_WRITE), \
-    mesh_, dimensionedScalar(dims, Zero), ##__VA_ARGS__
+    dimensionedScalar(dims, Zero), ##__VA_ARGS__)
 
 fgmSoot::fgmSoot(const word& name, const Time& runTime, const dictionary& dict)
 :
@@ -92,11 +101,11 @@ fgmSoot::fgmSoot(const word& name, const Time& runTime, const dictionary& dict)
     cellRates_.setSize(nRates);
     forAll(cellRates_, i)
     {
-        cellRates_.set(i, new volScalarField::Internal
+        cellRates_.set(i, &registered<volScalarField::Internal>
         (
             IOobject(names[i], mesh_.time().timeName(), mesh_,
                 IOobject::NO_READ, IOobject::NO_WRITE),
-            mesh_, dimensionedScalar(dimless, Zero)
+            dimensionedScalar(dimless, Zero)
         ));
     }
     read(dict);
