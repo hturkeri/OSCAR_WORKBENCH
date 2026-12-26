@@ -384,35 +384,69 @@ pub fn extruded_shares(
     arrangement: &Arrangement,
     known: &[Free<P2>],
 ) -> Result<Vec<f64>, String> {
-    let plane = frame.cross_plane();
     let mut out = Vec::new();
     for (i, area) in arrangement.areas.iter().enumerate() {
         if area.area <= 0.0 {
             out.push(0.0);
             continue;
         }
-        let mark = lab.mark();
-        // A little inside the area and its ends: no faces on the body's.
-        let clear = Profile::of(arrangement, &[i], &[]).grown(-CLEAR);
-        let share = clear
-            .ok_or_else(|| "too narrow".to_owned())
-            .and_then(|p| extruded_body(lab, &plane, &p, from + CLEAR, to - CLEAR))
-            .and_then(|t| Ok((lab.volumes(&t)?, lab.interference(&t, body)?)))
-            .map(|(whole, shared)| shared / whole);
-        lab.back(mark)?;
-        let share = share.or_else(|_| {
-            let mark = lab.mark();
-            let profile = Profile::of(arrangement, &[i], known);
-            let share = extruded_body(lab, &plane, &profile, from, to).and_then(|t| {
-                let whole = lab.volumes(&t)?;
-                Ok(lab.overlaps(&t, &[body.to_owned()])? / whole)
-            });
-            lab.back(mark)?;
-            share
-        });
-        out.push(share.unwrap_or(0.0));
+        out.push(extruded_share(
+            lab,
+            body,
+            frame,
+            (from, to),
+            arrangement,
+            known,
+            i,
+        )?);
     }
     Ok(out)
+}
+
+/// The share of material in one area of a shadow pushed from `from` to
+/// `to` along the frame's axis.
+pub fn extruded_share(
+    lab: &mut Lab,
+    body: &str,
+    frame: &Frame,
+    (from, to): (f64, f64),
+    arrangement: &Arrangement,
+    known: &[Free<P2>],
+    i: usize,
+) -> Result<f64, String> {
+    let plane = frame.cross_plane();
+    let all: f64 = arrangement.areas.iter().map(|a| a.area.max(0.0)).sum();
+    let area = &arrangement.areas[i];
+    let mark = lab.mark();
+    // A little inside the area and its ends: no faces on the body's.
+    let clear = Profile::of(arrangement, &[i], &[]).grown(-CLEAR);
+    let share = clear
+        .ok_or_else(|| "too narrow".to_owned())
+        .and_then(|p| extruded_body(lab, &plane, &p, from + CLEAR, to - CLEAR))
+        .and_then(|t| {
+            let whole = lab.volumes(&t)?;
+            let mut shared = lab.interference(&t, body)?;
+            // Nothing in a large area may be the kernel finding nothing
+            // between walls a hair apart (a plate round pins of a
+            // free-form section, which the area's holes follow as chains
+            // of arcs): there the booleans tell.
+            if shared <= 0.0 && area.area > 0.05 * all {
+                shared = lab.overlaps(&t, &[body.to_owned()]).unwrap_or(0.0);
+            }
+            Ok(shared / whole)
+        });
+    lab.back(mark)?;
+    let share = share.or_else(|_| {
+        let mark = lab.mark();
+        let profile = Profile::of(arrangement, &[i], known);
+        let share = extruded_body(lab, &plane, &profile, from, to).and_then(|t| {
+            let whole = lab.volumes(&t)?;
+            Ok(lab.overlaps(&t, &[body.to_owned()])? / whole)
+        });
+        lab.back(mark)?;
+        share
+    });
+    Ok(share.unwrap_or(0.0))
 }
 
 /// A block with its sides along the axes, for tests.

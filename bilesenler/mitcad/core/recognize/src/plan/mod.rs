@@ -703,6 +703,89 @@ pub fn plan_along_inner(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Resul
     let some: Vec<usize> = (0..shares.len()).filter(|&i| shares[i] > 1e-4).collect();
     let mixed = some.iter().any(|&i| shares[i] < 1.0 - 1e-5);
     let mut best: Option<Plan> = None;
+    // The areas the body fills from end to end hold little of it (pins
+    // on a plate, seen along the pins): they are no base. The base is
+    // the whole footprint as far as its largest area is filled, from the
+    // end it is filled at, and what goes on beyond it are features.
+    let length = to - from;
+    let through: f64 = some
+        .iter()
+        .filter(|&&i| shares[i] >= 1.0 - 1e-5)
+        .map(|&i| arrangement.areas[i].area * length)
+        .sum();
+    let widest = some
+        .iter()
+        .copied()
+        .filter(|&i| shares[i] < 1.0 - 1e-5)
+        .max_by(|&a, &b| {
+            arrangement.areas[a]
+                .area
+                .total_cmp(&arrangement.areas[b].area)
+        });
+    if let Some(widest) = widest
+        && through < 0.5 * volume
+        && shares[widest] * arrangement.areas[widest].area * length > 0.5 * volume
+    {
+        // Its end is a flat face of the body square to the direction:
+        // the measured share is a little short of it.
+        let level = |at: f64| {
+            shape
+                .faces
+                .iter()
+                .filter_map(|f| match f.surface {
+                    crate::geom::Surface::Plane { origin, normal }
+                        if norm(crate::geom::cross(normal, d)) < crate::geom::ANGULAR =>
+                    {
+                        Some(crate::geom::dot(sub(origin, frame.axis.origin), d))
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()))
+                .filter(|t| (t - at).abs() < 0.01 * length)
+                .unwrap_or(at)
+        };
+        let thick = shares[widest] * length;
+        for (lo, hi) in [(from, level(from + thick)), (level(to - thick), to)] {
+            let filled = lab.phase("plan.shares", |lab| {
+                base::extruded_share(lab, body, &frame, (lo, hi), &arrangement, &known, widest)
+            })?;
+            if filled < 1.0 - 1e-4 {
+                continue;
+            }
+            let mark = lab.mark();
+            let attempt = attempt_along(
+                lab,
+                body,
+                &frame,
+                (lo, hi),
+                &arrangement,
+                &known,
+                &some,
+                size,
+            );
+            lab.back(mark)?;
+            match attempt {
+                Ok(mut plan) => {
+                    plan.volume = volume;
+                    plan.roundings = roundings.clone();
+                    crate::convert::trace(&format!(
+                        "  pushed along {d:.3?} from {lo:.3} to {hi:.3}, the whole footprint: {} rows, cost {}, {:.4} left",
+                        plan.rows.len(),
+                        plan.cost(),
+                        plan.unrecognised(),
+                    ));
+                    if plan.unrecognised() < 1e-4 * volume {
+                        return Ok(plan);
+                    }
+                    best = Some(plan);
+                }
+                Err(e) => crate::convert::trace(&format!(
+                    "  pushed along {d:.3?} from {lo:.3} to {hi:.3}: {e}"
+                )),
+            }
+            break;
+        }
+    }
     for limit in [0.5, 0.0, 1.0] {
         if limit != 0.5 && !mixed {
             break;
