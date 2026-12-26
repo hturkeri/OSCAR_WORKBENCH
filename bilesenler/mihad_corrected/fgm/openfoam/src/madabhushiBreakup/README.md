@@ -91,7 +91,7 @@ dağılım modelini `none` yazar; bu ayarla doğrulama koşusu yapılmadı.
 
 | Ağ (J10, x/d 30) | Tüm düzlem SMD [µm] | Sıvının orta yüksekliği [mm] |
 |---|---|---|
-| 0.9 mm | 17.0 | 5.9 |
+| 0.9 mm | 16.9 | 6.0 |
 | 0.6 mm | 19.9 | 6.9 |
 | 0.3 mm | 19.2 | 7.3 |
 
