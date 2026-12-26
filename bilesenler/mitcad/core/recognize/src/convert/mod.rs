@@ -65,6 +65,18 @@ pub fn unlike_sides(
     b: &str,
     known: bool,
 ) -> Result<(f64, Option<[f64; 2]>), String> {
+    unlike_whole(lab, a, b, known, true)
+}
+
+/// [`unlike_sides`]. `plain`: the plain common volume of the two is
+/// asked before the booleans of the document ([`Lab::alike`]).
+fn unlike_whole(
+    lab: &mut Lab,
+    a: &str,
+    b: &str,
+    known: bool,
+    plain: bool,
+) -> Result<(f64, Option<[f64; 2]>), String> {
     let near = if known { 1e-4 } else { 1e-5 };
     let list = lab.bodies()?;
     if let (Some(p), Some(q)) = (
@@ -80,7 +92,7 @@ pub fn unlike_sides(
         }
     }
     let (v, w) = (lab.volume(a)?, lab.volume(b)?);
-    Ok(match lab.overlap(a, b) {
+    Ok(match lab.alike(a, b, plain) {
         Ok(o) => ((v + w - 2.0 * o).abs(), Some([v - o, w - o])),
         // Where no boolean of the two works, what is left to tell them
         // apart: the largest of the differences in volume, in area and in
@@ -844,14 +856,18 @@ pub fn one(
     // A turned group is taken by volume, area and centre where no boolean
     // measures it ([`crate::plan::bench::Bench::composed`]): a body with
     // one is never known, the booleans of the whole body tell.
-    let known = plan.unrecognised() < 1e-6 * plan.volume
-        && r.notes.is_empty()
-        && !plan
-            .rows
-            .iter()
-            .any(|row| matches!(row.tool, crate::tools::Tool::Group(_)));
+    let group = plan
+        .rows
+        .iter()
+        .any(|row| matches!(row.tool, crate::tools::Tool::Group(_)));
+    let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty() && !group;
     let checking = Instant::now();
-    let (mut off, sides) = lab.phase("check", |lab| unlike_sides(lab, &body, &info.uid, known))?;
+    // A group is made of its lump's own faces, so the body with it lies
+    // on the imported one all over: the plain common volume of two such
+    // finds nothing (and takes a boolean of the two to do so).
+    let (mut off, sides) = lab.phase("check", |lab| {
+        unlike_whole(lab, &body, &info.uid, known, !group)
+    })?;
     // The leftovers take several booleans of the two whole bodies, of
     // which the check was one or two.
     let needed = 4.0 * checking.elapsed().as_secs_f64();
