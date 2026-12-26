@@ -734,7 +734,7 @@ pub fn one(
         undimensioned(&made, &mut r.fallbacks);
         r.features.push(Feature {
             name: format!("{label}_{name}"),
-            kind: row.tool.kind().stems(row.adds).0,
+            kind: names::stems(plan, row).0,
             count: row.places.count(),
             diameter: row.tool.kind().facts().diameter,
             tier: if made.undimensioned.is_empty() {

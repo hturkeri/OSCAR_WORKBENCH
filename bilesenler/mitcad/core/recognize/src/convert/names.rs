@@ -81,6 +81,51 @@ fn kind(r: &Row) -> &'static str {
     r.tool.kind().stems(r.adds).1
 }
 
+/// Whether a line from `a` to `b` of the meridian plane starts and ends
+/// in the material of a turned outline and leaves it between: what runs
+/// along it joins two regions of the outline across a gap.
+pub fn bridges(profile: &crate::plan::Profile, a: [f64; 2], b: [f64; 2]) -> bool {
+    use crate::plan::motif::in_material;
+    let at = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    if in_material(profile, a) != Some(true) || in_material(profile, b) != Some(true) {
+        return false;
+    }
+    (1..40).any(|k| in_material(profile, at(f64::from(k) / 40.0)) == Some(false))
+}
+
+/// Whether a row is a jet: the body is a flow volume and the row a hole
+/// of the wall the flow goes through. Measured, not seen: a round pin
+/// (material that adds) on a turned base whose two ends both lie in the
+/// base's material with none of it between. A pin on a solid part ends
+/// free; this one joins two turned regions (the gas path and the plenum
+/// round it) through the gap the wall leaves. Wrong for a solid part
+/// whose round spokes join two rings of one turned outline: they are
+/// named jets too.
+pub fn jet(plan: &Plan, r: &Row) -> bool {
+    let (crate::tools::Tool::Hole(h), true, Base::Turned { profile, .. }) =
+        (&r.tool, r.adds, &plan.base)
+    else {
+        return false;
+    };
+    // The line's ends as (position, radius): beside the plane through
+    // the axis by its offset.
+    let end = |t: f64| {
+        let p = h.at(t);
+        [p[0], p[1].hypot(h.offset)]
+    };
+    bridges(profile, end(h.from), end(h.to))
+}
+
+/// What a row is called in the report and the stem of its name: the
+/// tool's own, but for a jet of a flow volume.
+pub fn stems(plan: &Plan, r: &Row) -> (&'static str, &'static str) {
+    if jet(plan, r) {
+        ("jet (a hole of the wall, as fluid)", "Jet")
+    } else {
+        r.tool.kind().stems(r.adds)
+    }
+}
+
 /// What a combustor part of this form is.
 pub fn guess(plan: &Plan, engine: Option<&Axis>) -> &'static str {
     let vanes = plan
@@ -133,6 +178,7 @@ pub fn guess(plan: &Plan, engine: Option<&Axis>) -> &'static str {
 pub fn row_labels(plan: &Plan) -> Vec<String> {
     let axis = &plan.base.frame().axis;
     let place = |r: &Row| -> [f64; 2] { r.tool.kind().place(axis) };
+    let kind = |r: &Row| stems(plan, r).1;
     let mut kinds: Vec<&'static str> = Vec::new();
     for r in &plan.rows {
         if !kinds.contains(&kind(r)) {
@@ -184,6 +230,30 @@ pub fn row_labels(plan: &Plan) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_joins_two_regions_across_a_gap_is_a_jet() {
+        use crate::arrangement::Segment;
+        let ring = |x0: f64, x1: f64, r0: f64, r1: f64| {
+            let c = [[x0, r0], [x1, r0], [x1, r1], [x0, r1]];
+            (0..4).map(move |i| Segment::line(c[i], c[(i + 1) % 4]))
+        };
+        // The gas path to radius 40 and a plenum from 42 to 55.
+        let fluid = crate::plan::Profile {
+            curves: ring(0.0, 100.0, 0.0, 40.0)
+                .chain(ring(-10.0, 100.0, 42.0, 55.0))
+                .collect(),
+            free: Vec::new(),
+            inside: vec![[50.0, 20.0], [50.0, 50.0]],
+        };
+        // Through the wall's gap from one region into the other.
+        assert!(bridges(&fluid, [30.0, 39.0], [30.0, 43.0]));
+        // A pin that ends free in the gap, or beyond everything.
+        assert!(!bridges(&fluid, [30.0, 39.0], [30.0, 41.0]));
+        assert!(!bridges(&fluid, [30.0, 54.0], [30.0, 60.0]));
+        // All in one region: nothing is joined.
+        assert!(!bridges(&fluid, [30.0, 10.0], [30.0, 30.0]));
+    }
 
     #[test]
     fn names_of_systems_are_no_names() {

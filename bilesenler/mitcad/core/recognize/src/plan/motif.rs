@@ -169,6 +169,16 @@ fn material(rings: &[Vec<P2>], p: P2) -> bool {
     rings.iter().filter(|r| within(r, p)).count() % 2 == 1
 }
 
+/// Whether a point of an outline's plane is in the material the outline
+/// encloses. None where the outline is no loops of lines and arcs.
+pub fn in_material(profile: &Profile, p: P2) -> Option<bool> {
+    if !profile.free.is_empty() {
+        return None;
+    }
+    let rings: Vec<Vec<P2>> = loops(&profile.curves)?.iter().map(|r| polygon(r)).collect();
+    Some(material(&rings, p))
+}
+
 /// A point well inside a ring: the middle of the widest stretch a level
 /// line through it lies in.
 fn interior(ring: &[P2]) -> Option<P2> {
