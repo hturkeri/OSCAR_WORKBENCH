@@ -1020,8 +1020,26 @@ mod tests {
         // A solid stem, or a bore narrower than the holes' inner ends.
         assert!(!open_between(&ring(0.0, 6.0), 10.0, 2.0, 1.73));
         assert!(!open_between(&ring(1.0, 6.0), 10.0, 2.0, 1.73));
-        // Past the end of the stem's bore: its end wall is in the way.
-        assert!(!open_between(&ring(2.0, 6.0), 20.5, 2.0, 1.73));
+        // A bore that ends at 8: open at 4, solid at 10, and at 8.5 the
+        // bore's end is in the way.
+        let p = [
+            [0.0, 2.0],
+            [8.0, 2.0],
+            [8.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 6.0],
+            [0.0, 6.0],
+        ];
+        let blind = super::super::Profile {
+            curves: (0..6)
+                .map(|i| Segment::line(p[i], p[(i + 1) % 6]))
+                .collect(),
+            free: Vec::new(),
+            inside: vec![[10.0, 4.0]],
+        };
+        assert!(open_between(&blind, 4.0, 2.0, 1.73));
+        assert!(!open_between(&blind, 10.0, 2.0, 1.73));
+        assert!(!open_between(&blind, 8.5, 2.0, 1.73));
         let hole = crate::tools::Hole {
             diameter: 2.0,
             angle: 0.0,
