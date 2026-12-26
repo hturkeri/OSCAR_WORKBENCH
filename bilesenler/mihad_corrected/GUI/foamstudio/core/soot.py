@@ -17,6 +17,8 @@ NAME = "soot"
 SOLVERS = SIMPLE_SPRAY_SOLVERS + ("sprayFGMFoam", "reactingFGMFoam")
 #: table columns used by the rates
 SPECIES = ("C2H2", "OH", "O2")
+#: operating pressure [Pa] above which the default growth constants are questioned
+PRESSURE_LIMIT = 2e5
 #: (attribute of SootModel, entry of fgmSoot)
 CONSTANTS = (("inception_rate", "inceptionRate"), ("growth_rate", "growthRate"),
              ("growth_exponent", "growthExponent"),
@@ -66,6 +68,10 @@ def check(w) -> list[tuple[str, str]]:
     if w.soot_lib is False:
         msgs.append(("error", f"{w.lib_name(LIBRARY)} is not in the MiHAD CFD installation. "
                               "Install it or switch the soot model off."))
+    if w.m.general.operating_pressure > PRESSURE_LIMIT and w.m.models.soot.growth_exponent == 1:
+        msgs.append(("warning", "Soot: the default growth constants gave 5 times too much soot in a "
+                                "methane flame at 3 atm. Use growth constant 30.7 and C2H2 exponent "
+                                "0.4 at this pressure."))
     if not w.radiation_on:
         msgs.append(("info", "Soot: radiation is off, so the soot does not cool the flame."))
     msgs.append(("info", "Soot: the constants were fitted to methane flames. For other fuels use "

@@ -166,3 +166,14 @@ def test_defaults_match_the_library():
     for attribute, entry in soot.CONSTANTS:
         library = float(re.search(rf'get\("{entry}", ([\d.eE+-]+)\)', source).group(1))
         assert getattr(SootModel(), attribute) == library
+
+
+def test_pressure_warning(case):
+    m, w = case
+    warnings = lambda: [t for level, t in soot.check(w) if level == "warning"]
+    m.general.operating_pressure = 101325.0
+    assert not warnings()
+    m.general.operating_pressure = 370000.0
+    assert "30.7" in warnings()[0]
+    m.models.soot.growth_exponent = 0.4
+    assert not warnings()
