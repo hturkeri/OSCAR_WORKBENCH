@@ -23,7 +23,8 @@ class wsggP1 : public radiationModel
     PtrList<volScalarField> gasG_, gasA_, gasWeight_;
     //- Absorption floor of every gas [1/m]. P1 is singular at zero.
     scalar minAbsorption_;
-    bool report_, solved_;
+    //- soot_: add the soot of fgmSoot to the absorption
+    bool report_, soot_, solved_;
 
     void readCoeffs();
     void makeGases();

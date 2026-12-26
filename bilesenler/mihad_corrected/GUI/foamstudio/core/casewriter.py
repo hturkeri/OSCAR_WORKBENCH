@@ -36,6 +36,7 @@ from . import decomposition
 from . import debugmode
 from . import wallthermal
 from . import radiation
+from . import soot
 from . import vof
 from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
@@ -102,6 +103,8 @@ class CaseWriter:
         self.live_lib = False
         # libfgmRadiation in the installation: True / False, None = not known
         self.radiation_lib: bool | None = None
+        # libfgmSoot, likewise
+        self.soot_lib: bool | None = None
         self._table: FGMTable | None = None
         self._table_loaded = False
         self._table_error = ""
@@ -145,6 +148,11 @@ class CaseWriter:
         """The solver computes radiation (see radiation.blockers for the other cases)."""
         return self.m.models.radiation == radiation.WSGG and self.fgm and \
             not self.multi_region and self.solver in radiation.SOLVERS
+
+    @property
+    def soot_on(self) -> bool:
+        return self.m.models.soot.enabled and self.fgm and not self.multi_region and \
+            self.solver in soot.SOLVERS
 
     def fgm_solver(self) -> str:
         s = self.m.general.fgm_solver
@@ -548,6 +556,8 @@ class CaseWriter:
         elif m.models.radiation != "off":
             msgs.append(("warning", f"Unknown radiation model '{m.models.radiation}': radiation "
                                     "is off."))
+        if m.models.soot.enabled:
+            msgs += soot.check(self)
         if self.fgm:
             if m.models.vof_on:
                 msgs.append(("error", "VOF cannot be combined with the FGM species model."))
@@ -1182,6 +1192,7 @@ class CaseWriter:
         data = asdict(self.m)
         models = data["models"]
         models.pop("wsgg")                  # radiationProperties only, no field
+        models.pop("soot")                  # its fields start from zero when they are missing
         dpm = models.pop("dpm")
         # Injection rate, position, cone, size and timing affect NEW parcels only.
         # A liquid change also changes the meaning of already stored parcels.
@@ -1460,7 +1471,8 @@ class CaseWriter:
         if self._whole_multi_region:
             from . import cht
             return cht.function_objects(self)
-        fos = self.report_functions()
+        fos = {soot.NAME: soot.function_object(self)} if self.soot_on else {}
+        fos.update(self.report_functions())
         conv = self.convergence_functions()
         conv_end = conv.pop("convergenceEnd", None)
         fos.update(conv)

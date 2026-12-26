@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QSplitter, QStackedWidget, 
                                QInputDialog, QCheckBox, QApplication, QStatusBar)
 
 from .. import __version__, APP_TITLE
-from ..core import cht, polymesh, radiation, solidprops, vof
+from ..core import cht, polymesh, radiation, solidprops, soot, vof
 from ..core.casewriter import CaseWriter, STOP_FILE
 from ..core.decomposition import transfer_environment
 from ..core.meshreplace import install_mesh, result_paths
@@ -318,6 +318,7 @@ class MainWindow(FGMActions, QMainWindow):
         g.add_button("Energy...", "energy", lambda: self.edit_model("energy"))
         g.add_button("Viscous...", "viscous", lambda: self.edit_model("viscous"))
         g.add_button("Radiation...", "light", lambda: self.edit_model("radiation"))
+        g.add_button("Soot...", "models", lambda: self.edit_model("soot"))
         g.add_button("Multiphase...", "models", lambda: self.edit_model("multiphase"))
         g.add_button("Species...", "flame", lambda: self.edit_model("species"))
         g.add_button("Discrete Phase...", "spray", lambda: self.edit_model("dpm"))
@@ -430,6 +431,7 @@ class MainWindow(FGMActions, QMainWindow):
                        patch_area=self._patch_area)
         w.live_lib = bool(self.inst and self.inst.has_lib("oscarLive"))
         w.radiation_lib = self.inst.has_lib(radiation.LIBRARY) if self.inst else None
+        w.soot_lib = self.inst.has_lib(soot.LIBRARY) if self.inst else None
         return w
 
     def _patch_area(self, name):
@@ -516,7 +518,7 @@ class MainWindow(FGMActions, QMainWindow):
     def _outline_clicked(self, key: str):
         mapping = {"setup": "general", "solution": "methods", "results": "graphics",
                    "energy": "models", "viscous": "models", "multiphase": "models",
-                   "radiation": "models", "species": "models", "dpm": "models",
+                   "radiation": "models", "soot": "models", "species": "models", "dpm": "models",
                    "injections": "models",
                    "ignition": "models",
                    "materials-fluid": "materials", "materials-solid": "materials",
@@ -549,7 +551,8 @@ class MainWindow(FGMActions, QMainWindow):
         self.show_page(mapping.get(key, key))
 
     def _outline_double(self, key: str):
-        if key in ("energy", "viscous", "multiphase", "radiation", "species", "dpm", "ignition"):
+        if key in ("energy", "viscous", "multiphase", "radiation", "soot", "species", "dpm",
+                   "ignition"):
             self.edit_model(key)
         elif key == "injections":
             self.edit_injections()
@@ -1523,6 +1526,8 @@ class MainWindow(FGMActions, QMainWindow):
             self.edit_multiphase()
         elif key == "radiation":
             self.edit_radiation()
+        elif key == "soot":
+            self.edit_soot()
         elif key == "ignition":
             self.edit_ignition()
         elif key == "viscous":
@@ -1537,6 +1542,21 @@ class MainWindow(FGMActions, QMainWindow):
         else:
             QMessageBox.information(self, "Models", f"The {key} model is not available in this "
                                                     "version of FoamStudio.")
+
+    def edit_soot(self):
+        from .dialogs.soot_dialog import SootDialog
+        w = self.writer()
+        dlg = SootDialog(w, self)
+        if not dlg.exec():
+            return
+        model = self.model.models.soot = dlg.result()
+        self.console.write(f"Soot: {'Moss-Brookes' if model.enabled else 'off'}")
+        if model.enabled:
+            for level, text in soot.check(w):
+                (self.console.error if level == "error" else self.console.warn
+                 if level == "warning" else self.console.write)(text)
+        self.set_dirty()
+        self.refresh_all()
 
     def edit_radiation(self):
         from .dialogs.radiation_dialog import RadiationDialog

@@ -165,6 +165,8 @@ Kurulum, kaynak denklemleri ve kapsam için [fgmLagrangian açıklamasına](src/
 
 Gri olmayan gaz ışınımı (WSGG, `wsggP1`): [kullanım ve doğrulama](src/fgmRadiation/README.md).
 
+Moss-Brookes is modeli (`fgmSoot`): [kullanım ve doğrulama](src/fgmSoot/README.md).
+
 CHT radyasyon desteği ve benchmarklar: [CHT_RADIATION.md](CHT_RADIATION.md).
 
 İki yönlü doğrudan damlacık radyasyonu, enerji korunumu ve testler: [PARCEL_RADIATION.md](PARCEL_RADIATION.md).

@@ -61,6 +61,9 @@ class FGMProgressPdf
         const double rest = front*fraction(b, a, 1 - x)/b;
         return upper ? rest : 1 - rest;
     }
+public:
+
+    //- Share of a beta PDF between x0 and x1 (also used by fgmSoot)
     static double mass(double a, double b, double x0, double x1)
     {
         const double lower = incompleteBeta(a, b, x0, false);
@@ -68,8 +71,6 @@ class FGMProgressPdf
           ? incompleteBeta(a, b, x1, false) - lower
           : incompleteBeta(a, b, x0, true) - incompleteBeta(a, b, x1, true);
     }
-
-public:
 
     explicit FGMProgressPdf(const scalarField& axis)
     :

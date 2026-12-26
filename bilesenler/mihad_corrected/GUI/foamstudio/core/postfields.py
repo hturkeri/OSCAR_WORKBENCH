@@ -163,6 +163,10 @@ QUANTITIES = [
     ("Radiation", "incident-radiation", "Incident Radiation", "W/m2", _field("G"), ("G",)),
     ("Radiation", "absorption-coef", "Absorption Coefficient", "1/m", _field("a"), ("a", "G")),
     ("Wall Fluxes", "radiation-heat-flux", "Radiation Heat Flux", "W/m2", _field("qr"), ("qr",)),
+    ("Soot", "soot-volume-fraction", "Soot Volume Fraction", "", _field("sootFv"), ("sootFv",)),
+    ("Soot", "soot", "Mass Fraction of Soot", "", _field("Ysoot"), ("Ysoot",)),
+    ("Soot", "soot-diameter", "Mean Soot Particle Diameter", "m", _field("sootDiameter"),
+     ("sootDiameter",)),
     # FGM / partially premixed combustion (Fluent "Pdf" and "Premixed Combustion")
     ("Pdf", "fmean", "Mean Mixture Fraction", "", _field("Zmean"), ("Zmean",)),
     ("Pdf", "fvar", "Mixture Fraction Variance", "", _field("Zvar"), ("Zvar",)),
