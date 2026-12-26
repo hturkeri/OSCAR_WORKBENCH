@@ -442,6 +442,16 @@ impl Builder<'_, '_> {
 
     /// A length's parameter: the base's of that value where the sketch
     /// takes them, else a new one.
+    pub(super) fn shared_length(
+        &mut self,
+        way: usize,
+        v: f64,
+        name: &str,
+        what: &str,
+    ) -> Result<String, String> {
+        self.shared(way, v, name, what)
+    }
+
     fn shared(&mut self, way: usize, v: f64, name: &str, what: &str) -> Result<String, String> {
         if self.dress.share == Share::Take
             && let Some((_, _, p)) = self
