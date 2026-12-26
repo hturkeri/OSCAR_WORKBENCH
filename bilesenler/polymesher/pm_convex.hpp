@@ -119,6 +119,9 @@ struct Geo
     std::vector<int64_t> cs, ps; // cell -> faces, point -> faces
     std::vector<int> cf, pf;
 };
+// first item of block i of 'parts'; 64-bit product: long is 32-bit on Windows, and items x parts passes 2^31 there
+// (8.6 million faces x 352 blocks)
+inline long blockStart(long n, long i, long parts) { return long(int64_t(n) * i / parts); }
 template <class F> inline void blocks(const Options& o, long n, F&& fn)
 {
     if (o.parallel) o.parallel(n, fn);

@@ -6928,7 +6928,7 @@ static ofc::Result ofCheckReport(const PolyMesh& pm, const std::vector<PeriodicL
     auto par = [](long n, auto fn) {
         const int nt = std::max(1, std::min<int>(ompThreads(), int(n / 20000) + 1));
 #pragma omp parallel for num_threads(nt) schedule(static, 1)
-        for (int t = 0; t < nt; ++t) fn(n * t / nt, n * (t + 1) / nt);
+        for (int t = 0; t < nt; ++t) fn(long(int64_t(n) * t / nt), long(int64_t(n) * (t + 1) / nt)); // 64-bit: long is 32-bit on Windows
     };
     const ofc::Result r = ofc::check(pm.pts, long(pm.faces.size()), long(pm.nInternal()), long(pm.nCells), fv, pm.owner.data(), pm.neigh.data(),
                                      cpl, L, par, true);
@@ -6971,7 +6971,7 @@ static void ofStage(const PolyMesh& pm, const char* stage, const std::vector<cha
     auto par = [](long n, auto fn) {
         const int nt = std::max(1, std::min<int>(ompThreads(), int(n / 20000) + 1));
 #pragma omp parallel for num_threads(nt) schedule(static, 1)
-        for (int t = 0; t < nt; ++t) fn(n * t / nt, n * (t + 1) / nt);
+        for (int t = 0; t < nt; ++t) fn(long(int64_t(n) * t / nt), long(int64_t(n) * (t + 1) / nt)); // 64-bit: long is 32-bit on Windows
     };
     const ofc::Result r = ofc::check(pm.pts, long(pm.faces.size()), long(pm.nInternal()), long(pm.nCells), fv, pm.owner.data(), pm.neigh.data(),
                                      std::vector<ofc::Coupled>(), ofc::Limits(), par, true);
