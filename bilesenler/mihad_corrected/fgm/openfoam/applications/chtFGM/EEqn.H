@@ -13,7 +13,8 @@
         MRF.makeAbsolute(rotationFlux);
         EEqn += fvc::div(rotationFlux, p);
     }
-    EEqn.relax();fvOptions.constrain(EEqn);EEqn.solve();fvOptions.correct(ha);
+    EEqn.relax();fvOptions.constrain(EEqn);ignition.constrain(EEqn);
+    EEqn.solve();fvOptions.correct(ha);ignition.correct(ha);
     ha.correctBoundaryConditions();
     thermo.correct();
     radiation->correct();

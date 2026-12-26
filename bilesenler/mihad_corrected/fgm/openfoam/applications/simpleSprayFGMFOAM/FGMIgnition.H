@@ -15,6 +15,10 @@ class FGMIgnition
     bool enabled_, active_;
     scalar start_, end_, z_, variance_, C_, h_;
     scalar cNormTarget_;
+    // Optional rise of the imposed state from unburnt to the target. A transient
+    // solver needs it: the gas of the kernel expands about six times, and one
+    // time step is too short for that. Zero (default) imposes the state at once.
+    scalar ramp_, fraction_;
     labelList cells_;
     // Cells whose Zmean or progress was raised in the current iteration; only
     // these receive the ignition enthalpy.
@@ -30,7 +34,7 @@ public:
           IOobject::READ_IF_PRESENT, IOobject::NO_WRITE)),
       enabled_(dict_.getOrDefault<bool>("enabled", false)), active_(false),
       start_(0), end_(0), z_(0), variance_(0), C_(0), h_(0),
-      cNormTarget_(0), raised_(mesh.nCells(),false), adiabatic_(true),
+      cNormTarget_(0), ramp_(0), fraction_(1), raised_(mesh.nCells(),false), adiabatic_(true),
       mask_(IOobject("ignitionMask", mesh.time().timeName(), mesh,
           IOobject::NO_READ, enabled_ ? IOobject::AUTO_WRITE : IOobject::NO_WRITE),
           mesh, dimensionedScalar("zero", dimless, 0))
@@ -43,6 +47,10 @@ public:
         variance_=dict_.get<scalar>("variance");
         const scalar c=dict_.get<scalar>("normalizedProgress");
         cNormTarget_=c;
+        ramp_=dict_.getOrDefault<scalar>("rampTime",0);
+        if (!finite(ramp_) || ramp_<0 || ramp_>duration)
+            FatalErrorInFunction<<"Ignition rampTime must be between 0 and duration"
+                <<exit(FatalError);
         if (!finite(start_) || !finite(duration) || !finite(end_) || duration<=0
          || !finite(z_) || z_<0 || z_>1 || !finite(variance_)
          || variance_<0 || variance_>z_*(1-z_) || !finite(c) || c<0 || c>1)
@@ -128,6 +136,7 @@ public:
             <<" window=["<<start_<<","<<end_<<") Zmin="<<z_<<" variance="<<variance_
             <<" reference C="<<C_<<" cNorm="<<c<<" ha="<<h_
             <<" T="<<table.lookup(table.field("T_K"),q.z,q.g,q.c,q.eta)<<nl;
+        if (ramp_>0) Info<<"FGM ignition state rises linearly over "<<ramp_<<" s"<<nl;
         Info<<"FGM ignition imposes composition and energy externally; not a chemical source."<<nl;
     }
     bool enabled() const { return enabled_; }
@@ -138,6 +147,8 @@ public:
         const bool next=enabled_ && t>=start_ && t<end_;
         if (next!=active_) Info<<"FGM ignition "<<(next?"ON":"OFF")<<" at time "<<t<<nl;
         active_=next;
+        fraction_=ramp_>0
+            ? max(scalar(0),min(scalar(1),(t-start_+mesh_.time().deltaTValue())/ramp_)) : 1;
         raised_=false;
         mask_.primitiveFieldRef()=0;
         if (active_) for (const label cell : cells_) mask_.primitiveFieldRef()[cell]=1;
@@ -161,13 +172,14 @@ public:
     // Adiabatic (eta=0) table enthalpy at the current local Z, variance and C.
     scalar targetH(const label cell) const
     {
-        if (!adiabatic_) return h_;
+        if (!adiabatic_ && fraction_>=1) return h_;
         const auto& Z=mesh_.lookupObject<volScalarField>("Zmean");
         const auto& V=mesh_.lookupObject<volScalarField>("Zvar");
         const auto& C=mesh_.lookupObject<volScalarField>("C");
         // z, g and c do not depend on the enthalpy argument.
         const auto q=table_.coordinates(Z[cell],V[cell],C[cell],h_);
-        return table_.lookup(table_.field("h_J_kg"),q.z,q.g,q.c,0);
+        const scalar hAdiabatic=table_.lookup(table_.field("h_J_kg"),q.z,q.g,q.c,0);
+        return adiabatic_ ? hAdiabatic : (1-fraction_)*hAdiabatic+fraction_*h_;
     }
     scalar targetC(const label cell) const
     {
@@ -192,20 +204,21 @@ public:
                 <<cell<<", Z="<<z<<", g="<<g<<exit(FatalError);
         // A cNorm floor is a physical C floor at the current local Z and variance.
         // Preserve higher progress, including when Cu == Cb at pure streams.
-        return max(C[cell],cu+cNormTarget_*(cb-cu));
+        return max(C[cell],cu+fraction_*cNormTarget_*(cb-cu));
     }
     void correct(volScalarField& field)
     {
         if (!active_) return;
         const word& name=field.name();
         auto& values=field.primitiveFieldRef();
+        const scalar zFloor=fraction_*z_, varianceFloor=fraction_*variance_;
         for (const label cell : cells_)
         {
             if (name=="Zmean")
             {
-                if (values[cell]<z_) { values[cell]=z_; raised_[cell]=true; }
+                if (values[cell]<zFloor) { values[cell]=zFloor; raised_[cell]=true; }
             }
-            else if (name=="Zvar") values[cell]=max(values[cell],variance_);
+            else if (name=="Zvar") values[cell]=max(values[cell],varianceFloor);
             else if (name=="C")
             {
                 const scalar floor=targetC(cell);

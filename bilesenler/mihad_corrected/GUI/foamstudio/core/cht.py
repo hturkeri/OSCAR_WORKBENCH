@@ -389,6 +389,8 @@ def convergence_functions(writers: list[CaseWriter]) -> dict:
     fluid = next((r for r in writers if not isinstance(r, SolidWriter)), None)
     if fluid is None or not fluid.steady or not fluid.residual_control():
         return {}
+    if fluid.fgm and fluid.m.models.ignition.enabled:       # no convergence stop with ignition
+        return {}
     lib = Raw("(utilityFunctionObjects)")
     energy = max(float(fluid.m.residuals.criteria.get("energy", 1e-6)), 0.0)
     out, trigger = {}, 1
