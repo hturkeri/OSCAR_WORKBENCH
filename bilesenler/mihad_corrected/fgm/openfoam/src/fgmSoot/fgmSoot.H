@@ -33,12 +33,15 @@ class fgmSoot : public fvMeshFunctionObject
     List<scalarField> axes_;
     scalarList rates_;
 
+    // The mesh registry owns the fields: function objects are deleted with
+    // Time, after the mesh, so their own fields would outlive the registry.
+
     //- Soot mass fraction, particle number per kg of gas / Nnorm
-    volScalarField Y_, n_;
+    volScalarField &Y_, &n_;
     //- Volume fraction, diameter of the mean particle [m]
-    volScalarField fv_, d_;
+    volScalarField &fv_, &d_;
     //- Averaged rates in the cells
-    PtrList<volScalarField::Internal> cellRates_;
+    UPtrList<volScalarField::Internal> cellRates_;
 
     wordList patchTypes() const;
     void makeRates();
