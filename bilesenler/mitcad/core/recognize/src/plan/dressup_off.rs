@@ -451,10 +451,12 @@ pub fn take_off(
     // cannot be healed (a blend that swallowed a face) then keeps only
     // its own group on the body.
     let mut off: Vec<(usize, f64)> = Vec::new();
+    // The time runs from the first try: where that alone took it all (the
+    // faces of twisted vanes, taken for roundings), no part is tried.
+    let started = Instant::now();
     if delete(lab, &found) {
         off = found.clone();
     } else if groups.len() > 1 {
-        let started = Instant::now();
         for class in classes(shape, &axis, groups) {
             if started.elapsed() > OFF {
                 break;
