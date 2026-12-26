@@ -3,8 +3,9 @@
 # commands.md "Bodies without history made parametric"): a small
 # reverse-flow combustor made by MitCad and written as STEP; its bodies come
 # back parametric, equal to the file's; the saved design follows its
-# parameters (a hole's diameter and count, a vane count); a file without
-# turned bodies stays as it is, with exit code 1.
+# parameters (a hole's diameter and count, a vane count); a block comes back
+# as a pushed profile; a body with neither an axis nor a direction stays as
+# it is, with exit code 1.
 #
 # cmake -DCLI=<mitcad-cli> -DSCRIPTS=<tests> -DWORK=<folder> -P parametric-test.cmake
 
@@ -95,12 +96,28 @@ if(NOT over)
 endif()
 cli(2 import-parametric combustor.step --seconds soon)
 
-# A block has no axis.
+# A block has no axis: it is a profile pushed along a direction.
 file(WRITE "${WORK}/block.json" [=[
 [{"cmd": "add_feature", "def": {"type": "box", "plane": {"type": "origin", "plane": "xy"}, "corner": [0, 0],
   "length": 30, "width": 20, "height": 10, "operation": "new_body"}},
  {"cmd": "export", "path": "block.step"}]
 ]=])
 cli(0 run block.json)
-cli(1 import-parametric block.step)
-expect("the block" "0 parametric, 0 partly plain, 1 plain" "volume 6000")
+cli(0 import-parametric block.step)
+expect("the block" "1 parametric, 0 partly plain, 0 plain" "volume 6000" "[(]extrude[)]: ok")
+
+# A frustum of four slanted walls has neither an axis nor a direction.
+file(WRITE "${WORK}/frustum.json" [=[
+[{"cmd": "sketch.create"},
+ {"cmd": "sketch.add_line", "sketch": "F1", "start": [0, 0], "end": [30, 0]},
+ {"cmd": "sketch.add_line", "sketch": "F1", "start": [30, 0], "end": [26, 20]},
+ {"cmd": "sketch.add_line", "sketch": "F1", "start": [26, 20], "end": [3, 17]},
+ {"cmd": "sketch.add_line", "sketch": "F1", "start": [3, 17], "end": [0, 0]},
+ {"cmd": "add_feature", "def": {"type": "extrude",
+   "profiles": [{"sketch": "F1", "region": "r{c1[c10,c4],c4[c1,c7],c7[c4,c10],c10[c7,c1]}"}],
+   "extent": {"type": "distance", "distance": 10, "taper": -0.2}, "operation": "new_body"}},
+ {"cmd": "export", "path": "frustum.step"}]
+]=])
+cli(0 run frustum.json)
+cli(1 import-parametric frustum.step)
+expect("the frustum" "0 parametric, 0 partly plain, 1 plain" "volume 4045")

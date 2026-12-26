@@ -60,13 +60,7 @@ pub fn plan_ahead(
         };
         lab.body(&info.name, k + 1, groups.len(), seconds);
         let mark = lab.mark();
-        let plan = best_plan(
-            &mut lab,
-            info,
-            &shapes[group[0].0],
-            engine.as_ref(),
-            false,
-        );
+        let plan = best_plan(&mut lab, info, &shapes[group[0].0], engine.as_ref());
         lab.back(mark)?;
         if lab.cancelled() {
             return Err(CANCELLED.to_owned());

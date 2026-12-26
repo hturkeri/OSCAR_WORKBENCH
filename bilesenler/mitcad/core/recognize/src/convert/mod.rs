@@ -161,9 +161,7 @@ pub fn convert_planned(
             base: "none",
             ..BodyReport::default()
         };
-        let ahead = k
-            .and_then(|k| planned.get_mut(k))
-            .and_then(Option::take);
+        let ahead = k.and_then(|k| planned.get_mut(k)).and_then(Option::take);
         let (ahead, ahead_seconds, ahead_phases) = match ahead {
             Some(p) => (Some(p.plan), p.seconds, p.phases),
             None => (None, 0.0, Vec::new()),
@@ -489,13 +487,12 @@ pub fn arranged_axis(all: &[BodyInfo], shapes: &[Shape], axis: &Axis) -> Option<
 /// What a body is made of: the best plan over its bases. The axes its
 /// faces turn about first, the engine's before the body's own; then, where
 /// none of them explains it, the directions most of its area runs along,
-/// as a profile pushed along one. `keep`: with its roundings on.
+/// as a profile pushed along one.
 pub fn best_plan(
     lab: &mut Lab,
     info: &BodyInfo,
     shape: &Shape,
     engine: Option<&Axis>,
-    keep: bool,
 ) -> Result<Plan, String> {
     let mut axes: Vec<Axis> = Vec::new();
     let mut own = turned::axes(shape);
@@ -512,7 +509,8 @@ pub fn best_plan(
         }
     }
     let mut best: Option<Plan> = None;
-    let mut reason = "no face is turned about an axis".to_owned();
+    let mut reason =
+        "no face is turned about an axis and no walls run along a direction".to_owned();
     let all: f64 = shape.faces.iter().map(|f| f.area).sum();
     // By measured area: a body little of which turns about an axis and
     // most of which runs along a direction is tried as a pushed profile
@@ -520,20 +518,11 @@ pub fn best_plan(
     let directions = plan::base::directions(shape);
     let most = directions.first().map_or(0.0, |d| d.1);
     let pushed_first = own.first().is_none_or(|(_, area)| *area < 0.5 * all) && most >= 0.5;
-    let mut good = pushed_first
-        && pushed(
-            lab,
-            info,
-            shape,
-            &directions,
-            &own,
-            keep,
-            &mut best,
-            &mut reason,
-        );
+    let mut good =
+        pushed_first && pushed(lab, info, shape, &directions, &own, &mut best, &mut reason);
     if !good {
         for axis in axes {
-            match lab.phase("plan", |lab| plan::plan(lab, &info.uid, axis, keep)) {
+            match lab.phase("plan", |lab| plan::plan(lab, &info.uid, axis, false)) {
                 Ok(p) => {
                     trace(&format!(
                         "{}: axis {:?} {:?}: {} areas, {} rows, {} left of {} mm3",
@@ -565,16 +554,7 @@ pub fn best_plan(
         }
     }
     if !good && !pushed_first {
-        pushed(
-            lab,
-            info,
-            shape,
-            &directions,
-            &own,
-            keep,
-            &mut best,
-            &mut reason,
-        );
+        pushed(lab, info, shape, &directions, &own, &mut best, &mut reason);
     }
     let plan = best.ok_or(reason)?;
     if plan.unrecognised() > 0.5 * plan.volume {
@@ -594,7 +574,6 @@ fn pushed(
     shape: &Shape,
     directions: &[(crate::geom::Vec3, f64)],
     turned: &[(Axis, f64)],
-    keep: bool,
     best: &mut Option<Plan>,
     reason: &mut String,
 ) -> bool {
@@ -613,9 +592,6 @@ fn pushed(
         // First with its roundings on, as arcs of the outline; then, where
         // that leaves some of the body, with them off.
         for on in [true, false] {
-            if !on && keep {
-                break;
-            }
             match lab.phase("plan", |lab| plan::plan_along(lab, &info.uid, d, on)) {
                 Ok(p) => {
                     trace(&format!(
@@ -647,14 +623,17 @@ fn pushed(
     any
 }
 
-/// One body: its plan, its features, the check. Where roundings that were
-/// taken off first did not come back as fillets, once more with the
-/// roundings left on, for the tools to hold them in their profiles; that
-/// result is taken when it is parametric.
-/// How long (s) a body may have taken and still be read once more with
-/// its roundings on.
-const AGAIN: f64 = 100.0;
-
+/// One body: its plan, its features, the check. Turned base, pushed
+/// base, then a tube along a path: where no plan explains the body, a
+/// pipe that measures as the body is taken (a bracket is no chain of
+/// cylinders and bends, so it is no tube; a bent tube is not left as a
+/// poor pushed base).
+///
+/// A body is read once. (Reading it again with its roundings left on,
+/// for the tools to hold them in their profiles, made no body of the
+/// corpus parametric once the fillets stand where the roundings were,
+/// and planned every such body twice.)
+#[allow(clippy::too_many_arguments)]
 pub fn body(
     lab: &mut Lab,
     names: &mut Names,
@@ -666,61 +645,21 @@ pub fn body(
     // The plan made ahead ([`plan_ahead`]), or why there is none.
     ahead: Option<Result<Plan, String>>,
 ) -> Result<String, String> {
-    let fresh = r.clone();
-    let mark = lab.mark();
-    let (used, taken) = (names.used.clone(), labels.clone());
-    let started = Instant::now();
-    // Turned base, pushed base, then a tube along a path: where no plan
-    // explains the body, a pipe that measures as the body is taken
-    // (a bracket is no chain of cylinders and bends, so it is no tube; a
-    // bent tube is not left as a poor pushed base).
     let first = match ahead {
         Some(plan) => plan,
-        None => best_plan(lab, info, shape, engine, false),
+        None => best_plan(lab, info, shape, engine),
     };
     if first
         .as_ref()
         .map_or(true, |p| p.unrecognised() > 1e-4 * p.volume)
+        && !lab.out_of_time()
     {
         let label = names::given_name(&info.name).unwrap_or_else(|| "Tube".to_owned());
         if let Some(uid) = crate::tools::tube::body(lab, names, labels, &label, info, shape, r) {
             return Ok(uid);
         }
     }
-    let first = first?;
-    let made = one(lab, names, labels, info, &first, engine, r);
-    let clean = made.is_ok() && r.result == "parametric";
-    // A second reading costs as much as the first: not for a body that
-    // took long.
-    // Nor where the body's time would not cover it.
-    let took = started.elapsed().as_secs_f64();
-    let short = lab.out_of_time() || lab.time_left().is_some_and(|left| left < 1.5 * took);
-    if clean || first.roundings.is_empty() || took > AGAIN || short {
-        return made;
-    }
-    // Cheap to ask: only a plan that explains all of the body is built.
-    let Ok(second) = best_plan(lab, info, shape, engine, true) else {
-        return made;
-    };
-    if second.unrecognised() > 1e-6 * second.volume {
-        return made;
-    }
-    trace(&format!("{}: once more with its roundings on", info.name));
-    let reset = |lab: &mut Lab, names: &mut Names, labels: &mut Vec<String>, r: &mut BodyReport| {
-        lab.back(mark)?;
-        names.used = used.clone();
-        *labels = taken.clone();
-        *r = fresh.clone();
-        Ok::<(), String>(())
-    };
-    reset(lab, names, labels, r)?;
-    let again = one(lab, names, labels, info, &second, engine, r);
-    if again.is_ok() && r.result == "parametric" {
-        return again;
-    }
-    // The first was no worse: made again as it was.
-    reset(lab, names, labels, r)?;
-    one(lab, names, labels, info, &first, engine, r)
+    one(lab, names, labels, info, &first?, engine, r)
 }
 
 /// One body: the features of its plan, the check.
