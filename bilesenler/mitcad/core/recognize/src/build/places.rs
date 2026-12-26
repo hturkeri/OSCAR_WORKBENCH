@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 use serde_json::json;
 
-use crate::plan::rows::{GAPS, centred, near, past_end};
+use crate::plan::rows::{GAPS, centred, half_turn, near, past_end};
 use crate::plan::{Places, Row};
 use crate::tools::{Seat, Seeds};
 use crate::turned::Frame;
@@ -44,7 +44,17 @@ impl Builder<'_, '_> {
                 ..
             } => return self.grid(name, frame, row, *u, *v, *nu, *nv, missing),
         };
-        let runs = placed(angles);
+        // Drillings through the axis lie evenly over half a turn.
+        let through = match &row.tool {
+            crate::tools::Tool::Hole(h) if (h.from + h.to).abs() < 1e-9 && !row.adds => {
+                half_turn(angles)
+            }
+            _ => None,
+        };
+        let runs = match through {
+            Some((first, count)) => vec![Span::Half { first, count }],
+            None => placed(angles),
+        };
         // A ring and single places beside it: the ring is the row and has
         // its name, the single ones are told from it.
         let lead = led(&runs);
@@ -58,9 +68,9 @@ impl Builder<'_, '_> {
                 format!("{name}_{}", (b'a' + k as u8 % 26) as char)
             };
             let (first, count) = match span {
-                Span::Turn { first, count, .. } | Span::Arc { first, count, .. } => {
-                    (*first, *count)
-                }
+                Span::Turn { first, count, .. }
+                | Span::Arc { first, count, .. }
+                | Span::Half { first, count } => (*first, *count),
             };
             // The seed stays the first of a run that is not all there.
             let whole = matches!(span, Span::Turn { missing, .. } if missing.is_empty());
@@ -96,7 +106,13 @@ impl Builder<'_, '_> {
             }
             let mut pattern = None;
             if count > 1 {
-                let n = if whole {
+                let n = if matches!(span, Span::Half { .. }) {
+                    self.parameter(
+                        &format!("{label}_N"),
+                        format!("{count}"),
+                        "how many drillings through the axis, evenly round it: each opens on both sides",
+                    )?
+                } else if whole {
                     // A group does not follow its angle: it stays.
                     let angle = self
                         .angle_of(&label, from)
@@ -144,6 +160,10 @@ impl Builder<'_, '_> {
                             "from one to the next about the axis",
                         )?;
                         def["angle"] = json!(format!("({n} - 1) * {step}"));
+                    }
+                    Span::Half { .. } => {
+                        // Half a turn less one step, whatever the count.
+                        def["angle"] = json!(format!("({n} - 1) * 180 deg / {n}"));
                     }
                     Span::Turn { .. } => {}
                 }
@@ -615,6 +635,9 @@ pub enum Span {
         count: usize,
         pitch: f64,
     },
+    /// `count` lines through the axis from `first`, evenly over half a
+    /// turn (each is itself again half a turn on).
+    Half { first: f64, count: usize },
 }
 
 /// The angles as spans, the one with the most places first: whole turns
@@ -741,7 +764,7 @@ pub fn placed(angles: &[f64]) -> Vec<Span> {
         .iter()
         .map(|s| match s {
             Span::Turn { count, missing, .. } => count - missing.len(),
-            Span::Arc { count, .. } => *count,
+            Span::Arc { count, .. } | Span::Half { count, .. } => *count,
         })
         .sum();
     if found.len() < 2 || 2 * found.len() <= places {
@@ -875,7 +898,7 @@ mod tests {
                 .iter()
                 .map(|s| match s {
                     Span::Turn { count, missing, .. } => count - missing.len(),
-                    Span::Arc { count, .. } => *count,
+                    Span::Arc { count, .. } | Span::Half { count, .. } => *count,
                 })
                 .sum::<usize>(),
             8
