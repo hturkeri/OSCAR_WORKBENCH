@@ -484,14 +484,6 @@ the n longest with the phases they are in).
   that holds material, or one in it that is not full, tells the same for
   certain (`bench::certain`, `lumps_beside`): only where the shares do
   not tell (a base that fills its areas wholly) the boolean is made.
-- **A trial tool's empty side**: a tool that takes material away should
-  share nothing with the body, one that adds nothing with the base, and
-  it lies face on face with it. The plain common volume (`interference`)
-  finds nothing of such two, rightly or not, so `Lab::overlap` always
-  went on to the boolean that tells. `Lab::clear_of` asks that boolean
-  at once and the plain common volume only where it fails: the same
-  answer, one boolean of the tool and the whole body less for every
-  tool tried.
 - **The check of a body against the imported one** (`unlike_whole`,
   `Lab::alike`) asks what the two have in common (`intersect`) before
   what the one leaves of the other (`cut`): two bodies that are alike
