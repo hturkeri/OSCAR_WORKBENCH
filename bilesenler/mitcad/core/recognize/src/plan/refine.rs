@@ -238,20 +238,27 @@ thread_local! {
 
 /// The axis most of the area of the faces is turned about, and that area.
 pub fn own_axis(shape: &Shape, faces: &[usize]) -> Option<(Axis, f64)> {
-    let mut axes: Vec<(Axis, f64)> = Vec::new();
-    for &i in faces {
+    most_turned(faces.iter().filter_map(|&i| {
         let f = &shape.faces[i];
-        if let Surface::Cylinder { axis, .. }
-        | Surface::Cone { axis, .. }
-        | Surface::Torus { axis, .. } = f.surface
+        match f.surface {
+            Surface::Cylinder { axis, .. }
+            | Surface::Cone { axis, .. }
+            | Surface::Torus { axis, .. } => Some((axis, f.area)),
+            _ => None,
+        }
+    }))
+}
+
+/// Of turned faces' axes and areas, the line with the most area about it.
+fn most_turned(faces: impl Iterator<Item = (Axis, f64)>) -> Option<(Axis, f64)> {
+    let mut axes: Vec<(Axis, f64)> = Vec::new();
+    for (axis, area) in faces {
+        match axes
+            .iter_mut()
+            .find(|(a, _)| a.same_line(axis.origin, axis.dir))
         {
-            match axes
-                .iter_mut()
-                .find(|(a, _)| a.same_line(axis.origin, axis.dir))
-            {
-                Some(x) => x.1 += f.area,
-                None => axes.push((axis, f.area)),
-            }
+            Some(x) => x.1 += area,
+            None => axes.push((axis, area)),
         }
     }
     axes.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))
@@ -291,6 +298,9 @@ impl Bench {
         let (axis, area) = own_axis(shape, own)?;
         let all: f64 = own.iter().map(|&i| shape.faces[i].area).sum();
         if axis.same_line(self.frame.axis.origin, self.frame.axis.dir) || area < 0.2 * all {
+            crate::convert::trace(&format!(
+                "    no body of its own: {area:.3} of {all:.3} mm2 turned about an axis of its own"
+            ));
             return None;
         }
         let frame = Frame::new(axis);
@@ -351,8 +361,8 @@ impl Bench {
         });
         DEPTH.set(0);
         lab.back(mark).ok()?;
-        let plan = match plan {
-            Ok(plan) => plan,
+        let (plan, clip) = match plan {
+            Ok(made) => made,
             Err(e) => {
                 crate::convert::trace(&format!("    no body of its own: {e}"));
                 return None;
@@ -372,13 +382,14 @@ impl Bench {
         if !is_group(&plan) {
             return None;
         }
-        let tool = Tool::Group(Box::new(crate::tools::group::Group { plan }));
+        let tool = Tool::Group(Box::new(crate::tools::group::Group { plan, clip }));
         // Made of the lump's own faces, the group lies on the body's
         // faces where it is the lump, which is where booleans fail: there
         // volume, area and centre tell, as for a free-form tool; each of
-        // its rows was measured at its place by the bench's booleans.
-        let near = crate::tools::freeform::beside(lab, &tool, self, lump);
-        crate::convert::trace(&format!("  turned group: beside the lump by {near:.3?}"));
+        // its rows was measured at its place by the bench's booleans, and
+        // the check of the whole body measures the sum.
+        let near = self.beside(lab, &tool, lump);
+        crate::convert::trace(&format!("  turned group: beside the lump by {near:.5?}"));
         if let Ok(d) = near
             && d < 1e-3
         {
@@ -386,8 +397,53 @@ impl Bench {
         }
         let miss = self.miss(lab, &tool, lump.volume);
         crate::convert::trace(&format!("  turned group: misses {miss:.6?}"));
-        let miss = miss.ok()?;
-        (miss < 0.5).then_some((tool, miss))
+        match (miss, near) {
+            (Ok(miss), _) => (miss < 0.5).then_some((tool, miss)),
+            (Err(_), Ok(d)) => (d < 0.01).then_some((tool, d)),
+            _ => None,
+        }
+    }
+
+    /// How far a tool's body, as far as it lies in the sector, is from
+    /// being the lump: the largest of the differences in volume, in area
+    /// and in where the centre is, each as a share (what
+    /// `tools::freeform::beside` measures of a whole tool).
+    fn beside(&self, lab: &mut Lab, tool: &Tool, lump: &Lump) -> Result<f64, String> {
+        let mark = lab.mark();
+        let measured = (|| {
+            let before = lab.uids()?;
+            let made = tool.kind().trial_on(lab, &self.form)?;
+            if let Some(wedge) = &self.wedge {
+                for b in &made {
+                    lab.feature(
+                        "",
+                        serde_json::json!({"type": "combine", "target": b, "tools": [wedge],
+                            "operation": "intersect", "keep_tools": true}),
+                    )?;
+                }
+            }
+            let (mut volume, mut area, mut moment) = (0.0, 0.0, [0.0; 3]);
+            for b in lab.bodies()?.iter().filter(|b| !before.contains(&b.uid)) {
+                volume += b.volume;
+                area += b.area;
+                for (m, c) in moment.iter_mut().zip(b.center) {
+                    *m += b.volume * c;
+                }
+            }
+            if volume <= 0.0 {
+                return Err("the tool is no body".to_owned());
+            }
+            let center = moment.map(|m| m / volume);
+            crate::convert::trace(&format!(
+                "    group {volume:.4} mm3, {area:.4} mm2 at {center:.4?}; lump {:.4} mm3, {:.4} mm2 at {:.4?}",
+                lump.volume, lump.area, lump.center
+            ));
+            Ok(((volume - lump.volume).abs() / lump.volume)
+                .max((area - lump.area).abs() / lump.area)
+                .max(norm(sub(center, lump.center)) / lump.volume.cbrt()))
+        })();
+        lab.back(mark)?;
+        measured
     }
 
     /// The plan of a lump as a body about `frame` ([`Bench::composed`]).
@@ -399,11 +455,25 @@ impl Bench {
         frame: &Frame,
         arrangement: &Arrangement,
         size: f64,
-    ) -> Result<Plan, String> {
-        // The room the lump can be in. Where it is taken away the base is
-        // used up while the lump is alive: a copy of it stays.
+    ) -> Result<(Plan, Option<Profile>), String> {
+        // The room the lump can be in. Beside the base where it adds.
+        // Where it is taken away, the areas of the base's meridian plane
+        // the lumps are in (a tool has nothing to take in the others);
+        // without them the base itself, which is used up while the lump
+        // is alive: a copy of it stays.
+        let ring = match &self.form {
+            Base::Turned { frame, sector, .. } if !self.adds && !self.ring.inside.is_empty() => {
+                Some(match sector {
+                    Some((a, b)) => (frame.turned(*a), Some(b - a)),
+                    None => (*frame, None),
+                })
+            }
+            _ => None,
+        };
         let room: Vec<String> = if self.adds {
             self.base.clone()
+        } else if let Some((turned, angle)) = &ring {
+            turned_body(lab, turned, &self.ring, *angle)?
         } else {
             let uid = lab.feature(
                 "",
@@ -452,34 +522,53 @@ impl Bench {
             return Err("it fills no area about its axis".to_owned());
         }
         let profile = Profile::of(arrangement, &filled, &[]);
-        let mut base = turned_body(lab, frame, &profile, None)?;
         // Kept to the room: what the base has outside it is no lump.
-        let whole = lab.volumes(&base)?;
-        let inside = lab.overlaps(&base, &room)?;
-        let clip = if self.adds {
-            (inside > 1e-6 * whole).then_some("cut")
-        } else {
-            (inside < (1.0 - 1e-6) * whole).then_some("intersect")
+        let clipped = std::cell::Cell::new(false);
+        let kept = |lab: &mut Lab, profile: &Profile, own: bool| -> Result<Vec<String>, String> {
+            let mut base = turned_body(lab, frame, profile, None)?;
+            let whole = lab.volumes(&base)?;
+            let inside = lab.overlaps(&base, &room)?;
+            let clip = if self.adds {
+                (inside > 1e-4 * whole).then_some("cut")
+            } else {
+                (inside < (1.0 - 1e-4) * whole).then_some("intersect")
+            };
+            if let Some(operation) = clip {
+                if own {
+                    clipped.set(true);
+                }
+                if !self.adds && room.len() != 1 {
+                    return Err("the base it is taken from is in pieces".to_owned());
+                }
+                let before = lab.uids()?;
+                for b in &base {
+                    lab.feature(
+                        "",
+                        serde_json::json!({"type": "combine", "target": b, "tools": room,
+                            "operation": operation, "keep_tools": true}),
+                    )?;
+                }
+                base = lab
+                    .uids()?
+                    .into_iter()
+                    .filter(|u| base.contains(u) || !before.contains(u))
+                    .collect();
+                if base.is_empty() {
+                    return Err("its base is not in the room it can be in".to_owned());
+                }
+            }
+            Ok(base)
         };
-        if let Some(operation) = clip {
-            if !self.adds && room.len() != 1 {
-                return Err("the base it is taken from is in pieces".to_owned());
-            }
-            let before = lab.uids()?;
-            for b in &base {
-                lab.feature(
-                    "",
-                    serde_json::json!({"type": "combine", "target": b, "tools": room,
-                        "operation": operation, "keep_tools": true}),
-                )?;
-            }
-            base = lab
-                .uids()?
-                .into_iter()
-                .filter(|u| base.contains(u) || !before.contains(u))
-                .collect();
-            if base.is_empty() {
-                return Err("its base is not in the room it can be in".to_owned());
+        let base = kept(lab, &profile, true)?;
+        // A little larger and a little smaller, as for a body's base.
+        let mut clear: [Option<Vec<String>>; 2] = [None, None];
+        for (k, d) in [(0, CLEAR), (1, -CLEAR)] {
+            if let Some(p) = profile.grown(d) {
+                let mark = lab.mark();
+                match kept(lab, &p, false) {
+                    Ok(b) => clear[k] = Some(b),
+                    Err(_) => lab.back(mark)?,
+                }
             }
         }
         let mut plan = Plan {
@@ -493,7 +582,7 @@ impl Bench {
             roundings: Vec::new(),
             volume: lump.volume,
         };
-        let ring = |adds: bool| {
+        let areas = |adds: bool| {
             let areas: Vec<usize> = mixed
                 .iter()
                 .copied()
@@ -504,15 +593,18 @@ impl Bench {
         let stage = Stage {
             body: &body,
             base: &base,
-            clear: &[None, None],
+            clear: &clear,
             wedge: None,
             frame,
             size,
             planes: &[],
             span: None,
         };
-        lumps_to_rows(lab, &stage, &ring, &mut plan)?;
-        Ok(plan)
+        lumps_to_rows(lab, &stage, &areas, &mut plan)?;
+        // Kept to the base's areas in the end, where it reaches past them
+        // (past the base itself it takes nothing, and joins nothing new).
+        let clip = (clipped.get() && ring.is_some()).then(|| self.ring.clone());
+        Ok((plan, clip))
     }
 
     /// What of a lump (alive as a body: the body is not whole meanwhile)
@@ -698,6 +790,30 @@ mod tests {
         assert!(!fills(100.0, 40.0, 40.0, 40.0));
         // It lies in the base too: that is no fault.
         assert!(fills(120.0, 104.0, 84.0, 84.0));
+    }
+
+    #[test]
+    fn a_lumps_own_axis_is_the_line_with_the_most_turned_area() {
+        let engine = Axis::new([0.0; 3], [1.0, 0.0, 0.0]);
+        let swirler = Axis::new([0.0, 76.0, 0.0], [1.0, 0.0, 0.0]);
+        // The same line from another point and the other way round.
+        let again = Axis::new([5.0, 76.0, 0.0], [-1.0, 0.0, 0.0]);
+        let (axis, area) =
+            most_turned([(engine, 50.0), (swirler, 30.0), (again, 30.0)].into_iter()).unwrap();
+        assert!(axis.same_line(swirler.origin, swirler.dir));
+        assert_eq!(area, 60.0);
+        assert!(most_turned(std::iter::empty()).is_none());
+    }
+
+    #[test]
+    fn an_areas_share_is_of_the_room_the_lump_can_be_in() {
+        // Half of a ring is in the base: the lump has all the rest.
+        assert_eq!(share_of(50.0, 50.0, 100.0), 1.0);
+        assert_eq!(share_of(10.0, 50.0, 100.0), 0.2);
+        // No room at all: no share, whatever a boolean says.
+        assert_eq!(share_of(1e-9, 1e-9, 100.0), 0.0);
+        // More than the room is the room.
+        assert_eq!(share_of(51.0, 50.0, 100.0), 1.0);
     }
 
     #[test]

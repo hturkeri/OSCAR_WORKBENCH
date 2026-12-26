@@ -9,12 +9,13 @@
 use serde_json::json;
 
 use crate::arrangement::P2;
-use crate::build::{Builder, Names, degrees};
-use crate::geom::{Axis, dot, mul, norm, sub};
+use crate::build::sketch::Share;
+use crate::build::{Builder, Labels, Names, degrees};
+use crate::geom::{Axis, LINEAR, dot, mul, norm, sub};
 use crate::lab::Lab;
 use crate::plan::bench::Bench;
 use crate::plan::lumps::Lump;
-use crate::plan::{Base, Plan};
+use crate::plan::{Base, Plan, Profile};
 use crate::turned::Frame;
 
 use super::{Proposal, Recogniser, Seat, Seeds, ToolKind, Turned};
@@ -24,6 +25,10 @@ use super::{Proposal, Recogniser, Seat, Seeds, ToolKind, Turned};
 pub struct Group {
     /// The plan of the lump as a body: `Base::Turned` about its own axis.
     pub plan: Plan,
+    /// The areas of the parent's meridian plane it is kept to, where it
+    /// would reach past them: a group that is taken away takes nothing
+    /// outside the areas its lump lies in.
+    pub clip: Option<Profile>,
 }
 
 /// The tiers from the most parametric to the least.
@@ -86,6 +91,53 @@ impl Group {
                 .filter(|u| !before.contains(u))
                 .collect())
         };
+        // Kept to the base's areas first, as it was read: its rows are
+        // those of what is left of it there.
+        if let Some(clip) = &self.clip {
+            let pieces = own(b)?;
+            // Its lines at the base's own values.
+            let labels = [format!("{label}_Clip_X"), format!("{label}_Clip_R")];
+            let labels = Labels {
+                along: &labels[0],
+                away: &labels[1],
+                radius: "Round",
+            };
+            // Drawn on the far side of the parent's axis: the turned
+            // faces close on themselves where they are drawn, and a face
+            // of the group across that line measures wrongly.
+            let out = sub(frame.axis.origin, parent.axis.origin);
+            let out = sub(out, mul(parent.axis.dir, dot(out, parent.axis.dir)));
+            let plane = if norm(out) > LINEAR {
+                let far = crate::plan::profile::Plane {
+                    origin: parent.axis.origin,
+                    x: parent.axis.dir,
+                    y: mul(out, -1.0 / norm(out)),
+                };
+                b.feature(&format!("{label} ends plane"), far.fixed())?
+            } else {
+                b.meridian(parent)?
+            };
+            b.dress.share = Share::Take;
+            let sketch = b.profile_sketch(
+                &format!("{label} ends"),
+                &plane,
+                clip,
+                [0.0, 0.0],
+                &labels,
+                false,
+            );
+            b.dress.share = Share::None;
+            let regions = b.lab.regions(&sketch?, &clip.inside)?;
+            b.feature(
+                &format!("{label} ends"),
+                json!({"type": "revolve", "profiles": regions, "extent": {"type": "full"},
+                           "axis": {"origin": parent.axis.origin, "direction": parent.axis.dir},
+                           "operation": "intersect", "participants": pieces}),
+            )?;
+            if own(b)?.is_empty() {
+                return Err("nothing of the group is in the areas it is kept to".to_owned());
+            }
+        }
         // The rows are built as those of a body: about the group's own
         // axis, on the group's bodies, named after the group.
         let pieces = own(b)?;
@@ -180,11 +232,9 @@ impl Recogniser for Groups {
         lab: &mut Lab,
         lump: &Lump,
         own: &[usize],
-        partial: bool,
+        _partial: bool,
     ) -> Result<Option<Proposal>, String> {
-        if partial {
-            return Ok(None);
-        }
+        // One a sector's plane cut is made whole: the sector is cut last.
         Ok(bench
             .composed(lab, lump, own)
             .map(|(tool, measured)| Proposal {
