@@ -15,9 +15,15 @@ bodies (`.info.json`) and parameters (`.params.json`). In `<out>`:
 
 Grades:
   A  every body parametric, no plain leftover solid, no sketch with free
-     degrees of freedom, volume difference below 1e-4
+     degrees of freedom, volume difference below 1e-4, and every feature
+     of tier "exact" or "section"
   B  every body made of features, but with plain leftover solids, a sketch
-     that is not fully dimensioned, or a difference up to 1 %
+     that is not fully dimensioned, a difference up to 1 %, a row that is
+     only near its lump (tier "approximate": a loft through sections) or
+     a row of a stored solid (tier "frozen": only its count is a parameter)
+
+The column "tier" is the worst tier among the case's features, in the order
+exact, section, undimensioned, approximate, frozen.
   C  some body stayed as imported
   F  the converter crashed or ran out of time, or the saved design does not
      open or has a failed feature
@@ -38,6 +44,12 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ORDER = "ABCF"
+# Tiers of a feature in the report, best first. "exact": drawn with named
+# values; "section": its profile is a cut of the lump, held as curves;
+# "undimensioned": a sketch the solver took no dimensions for;
+# "approximate": drawn, near the lump within the trial's miss; "frozen": a
+# stored solid. Only the first two are an A.
+TIERS = ["exact", "section", "undimensioned", "approximate", "frozen"]
 
 # Keys of the truth's `params` that are counts of copies. The generator's
 # names are free; these are the ones it uses for "how many".
@@ -181,7 +193,7 @@ def one_case(o, name):
         "bodies": len(truth["bodies"]), "parametric": 0, "mixed": 0, "plain": 0,
         "difference": None, "features": 0, "parameters": 0, "loose": 0, "undimensioned": 0,
         "notes": 0, "seconds": None, "grade": "F", "why": "", "truth": None, "import_volume": None,
-        "edit": None, "kinds": "", "frozen": 0,
+        "edit": None, "kinds": "", "frozen": 0, "approximate": 0, "tier": "",
     }
     if not o.regrade:
         for f in (made, rep):
@@ -231,6 +243,9 @@ def one_case(o, name):
     # Rows whose seed is a stored solid: the count is a parameter, the shape
     # is not.
     row["frozen"] = sum(1 for b in bodies for f in b.get("features", []) if f.get("tier") == "frozen")
+    row["approximate"] = sum(1 for b in bodies for f in b.get("features", []) if f.get("tier") == "approximate")
+    tiers = [f.get("tier") or "exact" for b in bodies for f in b.get("features", [])]
+    row["tier"] = max(tiers, key=lambda t: TIERS.index(t) if t in TIERS else len(TIERS), default="exact")
     reasons = [f'{b.get("source_name") or b.get("source")}: {b["reason"]}' for b in bodies if b.get("reason")]
     # The kernel's volume of the imported body against the truth's adaptive
     # integration: where this is large the converter's own volume checks are
@@ -258,12 +273,17 @@ def one_case(o, name):
     if row["plain"]:
         row["grade"] = "C"
         row["why"] = "; ".join(reasons)[:300]
-    elif (row["mixed"] or row["loose"] or row["undimensioned"] or row["frozen"]
+    elif (row["mixed"] or row["loose"] or row["undimensioned"] or row["frozen"] or row["approximate"]
+          or row["tier"] not in ("exact", "section")
           or (row["difference"] or 0.0) >= 1e-4):
         row["grade"] = "B"
         why = []
         if row["frozen"]:
             why.append(f'{row["frozen"]} rows of a stored solid (only the count is a parameter)')
+        if row["approximate"]:
+            why.append(f'{row["approximate"]} rows only near their lumps (tier approximate)')
+        elif not row["frozen"] and row["tier"] not in ("exact", "section", "undimensioned"):
+            why.append(f'tier {row["tier"]}')
         if row["loose"]:
             why.append(f'{row["loose"]} plain leftover solids')
         if row["undimensioned"]:
@@ -355,10 +375,11 @@ def write_tables(o, rows, wall):
               "diameters (D) of the truth found among the parameters and features; vol = the kernel's "
               "volume of the imported body against the truth's (the integration error the converter's "
               "own checks work with); edit = count parameters that took N+1 with a rebuild and a "
-              "changed volume, of those tried.",
+              "changed volume, of those tried; tier = the worst tier among the features (exact, section, "
+              "undimensioned, approximate, frozen): an A needs exact or section.",
               "",
-              "| case | class | bodies | P | M | X | diff | feat | par | loose | undim | notes | truth | vol | edit | s | grade | why |",
-              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---:|:-:|---|"]
+              "| case | class | bodies | P | M | X | diff | feat | par | loose | undim | notes | truth | vol | edit | tier | s | grade | why |",
+              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---|---:|:-:|---|"]
     for r in rows:
         vol = "" if r["import_volume"] is None else f'{r["import_volume"]:.0e}'
         secs = "" if r["seconds"] is None else f'{r["seconds"]:.1f}'
@@ -367,7 +388,7 @@ def write_tables(o, rows, wall):
             f'| {r["case"]} | {r["class"]} | {r["bodies"]} | {r["parametric"]} | {r["mixed"]} | {r["plain"]} '
             f'| {fmt_diff(r["difference"])} | {r["features"]} | {r["parameters"]} | {r["loose"]} '
             f'| {r["undimensioned"]} | {r["notes"]} | {fmt_truth(r["truth"])} | {vol} | {fmt_edit(r["edit"])} '
-            f'| {secs} | {r["grade"]} | {why} |')
+            f'| {r.get("tier", "")} | {secs} | {r["grade"]} | {why} |')
     lines += ["", "## Per class", "", "| class | cases | A | B | C | F | s |", "|---|---:|---:|---:|---:|---:|---:|"]
     for letter, c in sorted(class_summary(rows).items()):
         n = c["A"] + c["B"] + c["C"] + c["F"]
