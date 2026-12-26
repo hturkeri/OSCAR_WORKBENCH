@@ -321,11 +321,14 @@ fn run() -> Result<(), String> {
     }
     // The server cannot be told to stop a call. Its kernel gives up the
     // calls that may not return (fillets, faces taken off) after a time
-    // set when it starts: a body's time, or an eighth of the conversion's.
+    // set when it starts: a body's time, or a quarter of the conversion's.
+    // (An eighth was too little: taking the roundings off a body of many
+    // is one call that can take a minute, and when it is given up the
+    // body is read with its roundings on, which takes many times as long.)
     let limit = if options.body_seconds > 0.0 {
         Some(options.body_seconds.max(5.0))
     } else if options.seconds > 0.0 {
-        Some((options.seconds / 8.0).clamp(5.0, 120.0))
+        Some((options.seconds / 4.0).clamp(5.0, 300.0))
     } else {
         None
     };
