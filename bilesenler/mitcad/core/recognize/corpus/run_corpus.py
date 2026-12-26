@@ -59,6 +59,56 @@ COUNT_KEY = re.compile(
 )
 # Keys that are diameters.
 DIAMETER_KEY = re.compile(r"^(d|d_.*|.*_d|.*_d_.*)$")
+# A parameter named by a bare index of its sketch: `Seal_X3`, `Seal_R2`,
+# `Liner_W1`, `Liner_T1`, `Flange_Round1`, and a name that was taken and
+# went on to `_2`. It says where a point is, not what it is of.
+ANONYMOUS = re.compile(r"_(X|R|W|T|H|Round)\d+$|_\d+$")
+# The names MitCad gives to values nobody named (`d12`): no user parameters.
+UNNAMED = re.compile(r"^d\d+$")
+
+
+def anonymous(params):
+    """(parameters named by a bare index of a sketch, the other user
+    parameters)."""
+    names = [p.get("name", "") for p in params
+             if p.get("kind", "user") == "user" and not UNNAMED.match(p.get("name", ""))]
+    anon = sum(1 for n in names if ANONYMOUS.search(n))
+    return [anon, len(names) - anon]
+
+
+def count_products(params):
+    """Counts that are products of two count parameters of one row: a field
+    (`_N` round the axis by `_Row_N` along it), a grid (`_N1` by `_N2`), a
+    pattern of a pattern (`_Ring_N` by `_N`), and each of them over the
+    sectors of the turn where the body is one (`_Sector_Angle`)."""
+    value = {p["name"]: p["value"] for p in params if is_number(p.get("value")) and p.get("name")}
+    out = set()
+    for name, n in value.items():
+        if not name.endswith("_N"):
+            continue
+        stem = name[:-2]
+        for other in (stem + "_Row_N", stem + "_Ring_N"):
+            if other in value:
+                out.add(round(n * value[other]))
+    for name, n in value.items():
+        if name.endswith("_N1") and name[:-1] + "2" in value:
+            out.add(round(n * value[name[:-1] + "2"]))
+    return out
+
+
+def sector_share(name, params):
+    """The share of the turn the body of a feature or parameter is a sector
+    of: its `<Body>_Sector_Angle` over 360 degrees; None for a whole ring."""
+    best = None
+    for p in params:
+        pn = p.get("name", "")
+        if pn.endswith("_Sector_Angle") and is_number(p.get("value")):
+            prefix = pn[: -len("Sector_Angle")]
+            if name.startswith(prefix) and (best is None or len(prefix) > best[0]):
+                # An angle's value is in radians.
+                degrees = p["value"] * 57.29577951308232
+                best = (len(prefix), abs(degrees) / 360.0)
+    return best[1] if best and 0 < best[1] < 1 - 1e-9 else None
 
 
 def run(cmd, cwd, limit, env=None):
@@ -115,13 +165,29 @@ def truth_check(truth, report, params):
             counts.add(round(p["value"]))
         if p.get("unit") == "mm":
             lengths.append(p["value"])
+    # A count of the truth may be a product of two count parameters, and in
+    # a sector the share of it that is in the sector.
+    products = count_products(params)
+    counts |= products
     for b in report.get("bodies", []):
         if b.get("copies", 1) > 1:
             counts.add(b["copies"])
+        # Features of one kind and diameter in a body are as many holes of
+        # that kind: two single holes are "2 holes".
+        alike, part = {}, {}
         for f in b.get("features", []):
             counts.add(f.get("count"))
+            share = sector_share(f.get("name", ""), params)
+            if share and is_number(f.get("count")):
+                counts.add(round(f["count"] * share))
             if f.get("diameter") is not None:
                 lengths.append(f["diameter"])
+            if is_number(f.get("count")):
+                key = (f.get("kind"), round(f["diameter"], 6) if f.get("diameter") is not None else None)
+                alike[key] = alike.get(key, 0) + f["count"]
+                if share:
+                    part[key] = part.get(key, 0) + f["count"] * share
+        counts |= set(alike.values()) | {round(v) for v in part.values()}
     n = [0, 0]
     d = [0, 0]
     missing = []
@@ -193,7 +259,7 @@ def one_case(o, name):
         "bodies": len(truth["bodies"]), "parametric": 0, "mixed": 0, "plain": 0,
         "difference": None, "features": 0, "parameters": 0, "loose": 0, "undimensioned": 0,
         "notes": 0, "seconds": None, "grade": "F", "why": "", "truth": None, "import_volume": None,
-        "edit": None, "kinds": "", "frozen": 0, "approximate": 0, "tier": "",
+        "edit": None, "kinds": "", "frozen": 0, "approximate": 0, "tier": "", "anonymous": None,
     }
     if not o.regrade:
         for f in (made, rep):
@@ -264,6 +330,7 @@ def one_case(o, name):
     row["undimensioned"] = sum(1 for f in info["timeline"]["features"]
                                if f.get("type") == "sketch" and (f.get("dof") or 0) > 0)
     row["truth"] = truth_check(truth, report, params)
+    row["anonymous"] = anonymous(params)
     if bad:
         row["why"] = "failed features in the saved design: " + ", ".join(bad[:5])
         return row
@@ -308,7 +375,8 @@ def edits(o, made, folder, name, info, params):
         to = round(p["value"]) + 1
         script = [{"cmd": "set_parameter", "name": p["name"], "expression": str(to)}]
         code, edited, _, text = design(o.cli, made, folder, script, f"{name}.edit.{p['name']}", o.timeout)
-        e = {"parameter": p["name"], "to": to, "rebuilds": False, "volume_changed": False, "why": ""}
+        e = {"parameter": p["name"], "to": to, "rebuilds": False, "volume_changed": False, "why": "",
+             "sector": sector_share(p["name"], params) is not None}
         if code != 0 or not edited:
             e["why"] = text.strip()[-200:]
         else:
@@ -344,7 +412,15 @@ def fmt_edit(e):
     if not e:
         return "no _N"
     good = sum(1 for x in e if x["rebuilds"] and x["volume_changed"])
-    return f"{good}/{len(e)}"
+    # In a sector a count one higher can rebuild and leave the volume as it
+    # was (the places move, as many lie in the sector): no failure, told
+    # apart from one.
+    still = sum(1 for x in e if x["rebuilds"] and not x["volume_changed"] and x.get("sector"))
+    return f"{good}/{len(e)}" + (f" +{still} sector" if still else "")
+
+
+def fmt_anon(a):
+    return "" if not a else f"{a[0]}:{a[1]}"
 
 
 def class_summary(rows):
@@ -375,11 +451,13 @@ def write_tables(o, rows, wall):
               "diameters (D) of the truth found among the parameters and features; vol = the kernel's "
               "volume of the imported body against the truth's (the integration error the converter's "
               "own checks work with); edit = count parameters that took N+1 with a rebuild and a "
-              "changed volume, of those tried; tier = the worst tier among the features (exact, section, "
+              "changed volume, of those tried (`+k sector`: k more rebuilt in a sector without a change of "
+              "volume, which is no failure there); anon = parameters named by a bare index of a sketch "
+              "(`_X<n>`, `_R<n>`, `_W<n>`, `_T<n>`, `_Round<n>`, `_<n>`) : the other user parameters; tier = the worst tier among the features (exact, section, "
               "undimensioned, approximate, frozen): an A needs exact or section.",
               "",
-              "| case | class | bodies | P | M | X | diff | feat | par | loose | undim | notes | truth | vol | edit | tier | s | grade | why |",
-              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---|---:|:-:|---|"]
+              "| case | class | bodies | P | M | X | diff | feat | par | loose | undim | notes | truth | vol | edit | anon | tier | s | grade | why |",
+              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---|---|---:|:-:|---|"]
     for r in rows:
         vol = "" if r["import_volume"] is None else f'{r["import_volume"]:.0e}'
         secs = "" if r["seconds"] is None else f'{r["seconds"]:.1f}'
@@ -388,7 +466,7 @@ def write_tables(o, rows, wall):
             f'| {r["case"]} | {r["class"]} | {r["bodies"]} | {r["parametric"]} | {r["mixed"]} | {r["plain"]} '
             f'| {fmt_diff(r["difference"])} | {r["features"]} | {r["parameters"]} | {r["loose"]} '
             f'| {r["undimensioned"]} | {r["notes"]} | {fmt_truth(r["truth"])} | {vol} | {fmt_edit(r["edit"])} '
-            f'| {r.get("tier", "")} | {secs} | {r["grade"]} | {why} |')
+            f'| {fmt_anon(r.get("anonymous"))} | {r.get("tier", "")} | {secs} | {r["grade"]} | {why} |')
     lines += ["", "## Per class", "", "| class | cases | A | B | C | F | s |", "|---|---:|---:|---:|---:|---:|---:|"]
     for letter, c in sorted(class_summary(rows).items()):
         n = c["A"] + c["B"] + c["C"] + c["F"]
@@ -417,6 +495,10 @@ def compare(rows, old_path):
         for key in ("parametric", "mixed", "plain", "features", "parameters", "loose", "undimensioned"):
             if was.get(key) != r.get(key):
                 changes.append(f'{key} {was.get(key)} -> {r.get(key)}')
+        if was.get("anonymous") is not None and fmt_anon(was.get("anonymous")) != fmt_anon(r.get("anonymous")):
+            changes.append(f'anon {fmt_anon(was.get("anonymous"))} -> {fmt_anon(r.get("anonymous"))}')
+        if fmt_truth(was.get("truth")) != fmt_truth(r.get("truth")):
+            changes.append(f'truth {fmt_truth(was.get("truth")) or "-"} -> {fmt_truth(r.get("truth")) or "-"}')
         a, b = was.get("difference"), r.get("difference")
         if fmt_diff(a) != fmt_diff(b):
             changes.append(f'difference {fmt_diff(a) or "-"} -> {fmt_diff(b) or "-"}')
@@ -491,6 +573,7 @@ def main():
                   f'P{row["parametric"]} M{row["mixed"]} X{row["plain"]}  feat {row["features"]:2} '
                   f'par {row["parameters"]:3} diff {d:8} {fmt_truth(row["truth"])}'
                   f'{"  edit " + fmt_edit(row["edit"]) if row["edit"] is not None else ""}'
+                  f'{"  anon " + fmt_anon(row["anonymous"]) if row.get("anonymous") else ""}'
                   f'{"  " + row["why"][:110] if row["why"] else ""}', flush=True)
     wall = 0.0 if o.regrade else time.time() - start
     rows = write_tables(o, rows, wall)
