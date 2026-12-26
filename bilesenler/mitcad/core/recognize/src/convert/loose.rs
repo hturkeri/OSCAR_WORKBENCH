@@ -14,42 +14,133 @@ use super::report::{BodyReport, Loose};
 /// one by one before no more are put together.
 const SLOWER: f64 = 1.5;
 
-/// What still differs, joined or cut as plain solids.
+/// The least share of the body's volume a piece has to be kept.
+const LEAST: f64 = 1e-6;
+
+/// The share of the body's volume under which a side of the difference
+/// has no piece: pieces are kept from 1e-6 of it.
+const NONE: f64 = 2e-7;
+
+/// What still differs, joined or cut as plain solids. `sides`: the
+/// material only the made body has and that only the imported one has,
+/// where the check measured them: a side that has none is not looked for
+/// (each is a boolean of the two whole bodies).
 pub fn loose(
     lab: &mut Lab,
     made: &[String],
     info: &BodyInfo,
     label: &str,
     r: &mut BodyReport,
+    sides: Option<[f64; 2]>,
 ) -> Result<(), String> {
     let source = [info.uid.clone()];
-    for (kind, targets, tools, operation) in [
-        ("added", &source[..], made, "join"),
-        ("removed", made, &source[..], "cut"),
-    ] {
-        let mark = lab.mark();
-        let pieces = (|| -> Result<Vec<(Value, Loose)>, String> {
-            let mut out = Vec::new();
-            for l in difference(lab, targets, tools)? {
-                // A film between surfaces a few micrometres apart is none.
-                if l.volume > 1e-6 * info.volume && l.volume > 2e-4 * l.area {
-                    out.push((
-                        lab.freeze(&l.uid)?,
-                        Loose {
-                            kind,
-                            center: l.center,
-                            volume: l.volume,
-                        },
-                    ));
-                }
+    // A sector is cut last from the whole ring, after the plain solids
+    // too: one that lies on the sector's planes is a boolean of faces on
+    // faces after it, which the kernel tries again and again (a hundred
+    // times the time), and none before it.
+    let mut sector = lab.feature_named(&format!("{label} sector plane"))?;
+    let first = r.loose.len();
+    let added = match sides {
+        Some(s) if s[1] < NONE * info.volume => nothing("added"),
+        _ => pieces(lab, "added", &source, made, info)?,
+    };
+    let removed = |lab: &mut Lab| match sides {
+        Some(s) if s[0] < NONE * info.volume => Ok(nothing("removed")),
+        _ => pieces(lab, "removed", made, &source, info),
+    };
+    if sector.is_none() {
+        put(lab, made, info, label, r, "added", &added, &mut sector)?;
+        let removed = removed(lab)?;
+        put(lab, made, info, label, r, "removed", &removed, &mut sector)?;
+        return Ok(());
+    }
+    // Before a sector what is removed goes first: a solid added on the
+    // sector's planes is flush with what is cut next to it, and a cut
+    // that meets it face on face is as slow as one after the sector.
+    // What is removed is still looked for with the added in place, as
+    // where there is no sector.
+    let mark = lab.mark();
+    let removed = (|| {
+        if !added.is_empty() {
+            let bodies: Vec<Value> = added
+                .iter()
+                .map(|(brep, _)| json!({"name": format!("{label} plain added"), "brep": brep}))
+                .collect();
+            let now = left(lab, made)?;
+            // Where they do not go in, what is removed is looked for
+            // without them.
+            let at = lab.mark();
+            let def = json!({"type": "base", "source": info.name, "bodies": bodies,
+                             "operation": "join", "participants": now});
+            if lab.feature(&format!("{label} plain added"), def).is_err() {
+                lab.back(at)?;
             }
-            Ok(out)
-        })();
-        lab.back(mark)?;
-        let pieces = pieces?;
-        if pieces.is_empty() {
-            continue;
         }
+        removed(lab)
+    })();
+    lab.back(mark)?;
+    put(lab, made, info, label, r, "removed", &removed?, &mut sector)?;
+    put(lab, made, info, label, r, "added", &added, &mut sector)?;
+    // The report lists what was added first, as where there is no sector.
+    r.loose[first..].sort_by_key(|l| l.kind != "added");
+    Ok(())
+}
+
+/// No piece on a side the check measured as empty.
+fn nothing(kind: &str) -> Vec<(Value, Loose)> {
+    crate::convert::trace(&format!("  nothing {kind}: no boolean"));
+    Vec::new()
+}
+
+/// The pieces of `targets` outside `tools` that are worth keeping, each
+/// with its shape.
+fn pieces(
+    lab: &mut Lab,
+    kind: &'static str,
+    targets: &[String],
+    tools: &[String],
+    info: &BodyInfo,
+) -> Result<Vec<(Value, Loose)>, String> {
+    let mark = lab.mark();
+    let pieces = (|| -> Result<Vec<(Value, Loose)>, String> {
+        let mut out = Vec::new();
+        for l in difference(lab, targets, tools)? {
+            // A film between surfaces a few micrometres apart is none.
+            if l.volume > LEAST * info.volume && l.volume > 2e-4 * l.area {
+                out.push((
+                    lab.freeze(&l.uid)?,
+                    Loose {
+                        kind,
+                        center: l.center,
+                        volume: l.volume,
+                    },
+                ));
+            }
+        }
+        Ok(out)
+    })();
+    lab.back(mark)?;
+    pieces
+}
+
+/// The pieces of one side as plain solids of the design, before the
+/// sector where there is one and they go in there.
+#[allow(clippy::too_many_arguments)]
+fn put(
+    lab: &mut Lab,
+    made: &[String],
+    info: &BodyInfo,
+    label: &str,
+    r: &mut BodyReport,
+    kind: &str,
+    pieces: &[(Value, Loose)],
+    sector: &mut Option<String>,
+) -> Result<(), String> {
+    let operation = if kind == "added" { "join" } else { "cut" };
+    if pieces.is_empty() {
+        return Ok(());
+    }
+    {
         let mut volume = alive(lab, made)?.1;
         // Several in one feature: one boolean of many solids mostly takes
         // a fraction of the time of one boolean each, and so does every
@@ -61,7 +152,7 @@ pub fn loose(
         while at < pieces.len() {
             let to = pieces.len().min(at + if at < singly { 1 } else { size });
             let batch = &pieces[at..to];
-            let (now, _) = alive(lab, made)?;
+            let now = left(lab, made)?;
             let name = if batch.len() == 1 {
                 format!("{label} plain {kind} {}", at + 1)
             } else {
@@ -72,13 +163,13 @@ pub fn loose(
                 .map(|(brep, _)| json!({"name": format!("{label} plain {kind}"), "brep": brep}))
                 .collect();
             let (mark, started) = (lab.mark(), Instant::now());
-            let added = lab
-                .feature(
-                    &name,
-                    json!({"type": "base", "source": info.name, "bodies": bodies,
-                           "operation": operation, "participants": now}),
-                )
-                .and_then(|_| Ok(alive(lab, made)?.1));
+            let def = json!({"type": "base", "source": info.name, "bodies": bodies,
+                             "operation": operation, "participants": now});
+            let added = match sector.as_ref() {
+                Some(uid) => lab.feature_before(&name, def, uid),
+                None => lab.feature(&name, def),
+            }
+            .and_then(|_| Ok(alive(lab, made)?.1));
             let took = started.elapsed().as_secs_f64();
             let sum: f64 = batch.iter().map(|p| p.1.volume).sum();
             // Each piece must change the volume by its own within 1 %:
@@ -106,6 +197,10 @@ pub fn loose(
                 Err(e) => e,
             };
             lab.back(mark)?;
+            if sector.take().is_some() {
+                // Not before the sector: after it then, as ever.
+                continue;
+            }
             if batch.len() > 1 {
                 // One of them does not go in: these one by one, to know
                 // which.
@@ -124,10 +219,15 @@ pub fn loose(
     Ok(())
 }
 
+/// Those of the bodies that are still there.
+fn left(lab: &mut Lab, made: &[String]) -> Result<Vec<String>, String> {
+    let left = lab.uids()?;
+    Ok(made.iter().filter(|m| left.contains(m)).cloned().collect())
+}
+
 /// Those of the bodies that are still there, and their volume.
 fn alive(lab: &mut Lab, made: &[String]) -> Result<(Vec<String>, f64), String> {
-    let left = lab.uids()?;
-    let now: Vec<String> = made.iter().filter(|m| left.contains(m)).cloned().collect();
+    let now = left(lab, made)?;
     let volume = lab.volumes(&now)?;
     Ok((now, volume))
 }

@@ -233,6 +233,7 @@ pub fn fillets(
             Err(e) => why = format!(": {e}"),
         }
         // Else the same edge of all in a row together, row after row.
+        #[allow(clippy::type_complexity)]
         let mut rows: Vec<(String, Vec<(usize, Vec<usize>)>)> = Vec::new();
         for e in &edges {
             let key = first_of_row(&shape.edges[e.0].name);

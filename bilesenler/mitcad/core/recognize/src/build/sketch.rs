@@ -90,6 +90,7 @@ pub fn repeated_steps(places: &[f64]) -> Vec<Option<f64>> {
     }
     let span = places[n - 1] - places[0];
     let step = |j: usize| tidy(places[j] - places[j - 1]);
+    #[allow(clippy::needless_range_loop)]
     for j in 1..n {
         let s = step(j);
         if s > 0.0 && s <= 0.25 * span && (1..n).filter(|&k| step(k) == s).count() >= 2 {
@@ -459,7 +460,7 @@ impl Builder<'_, '_> {
         Ok(p)
     }
 
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     pub fn dimensions(
         &mut self,
         curves: &[Segment],

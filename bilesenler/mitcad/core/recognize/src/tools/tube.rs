@@ -92,7 +92,7 @@ fn chain(mut pieces: Vec<Piece>) -> Option<Vec<Piece>> {
 /// The path of pieces as corners: legs and bends must take turns, a leg
 /// first and last.
 fn corners(pieces: &[Piece]) -> Option<(Vec<Vec3>, Vec<f64>)> {
-    if pieces.len() < 3 || pieces.len() % 2 == 0 {
+    if pieces.len() < 3 || pieces.len().is_multiple_of(2) {
         return None;
     }
     let mut points = vec![pieces[0].a];

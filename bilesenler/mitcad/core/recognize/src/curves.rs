@@ -450,7 +450,7 @@ pub fn inside_point(ring: &[P2]) -> P2 {
             }
         }
         xs.sort_by(f64::total_cmp);
-        for w in xs.chunks_exact(2) {
+        for w in xs.as_chunks::<2>().0 {
             let room = (w[1] - w[0]).min(4.0 * (y - lo).min(hi - y));
             if room > best.0 {
                 best = (room, [(w[0] + w[1]) / 2.0, y]);
