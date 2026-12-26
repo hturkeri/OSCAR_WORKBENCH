@@ -200,20 +200,34 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis, keep: bool) -> Result<P
         }
         tried.push(filled.clone());
         let mark = lab.mark();
-        let attempt = attempt(
-            lab,
-            body,
-            &frame,
-            &turned_frame,
-            angle,
-            span,
-            &planes,
-            &arrangement,
-            &known,
-            &filled,
-            &mixed,
-            size,
-        );
+        let read = |lab: &mut Lab| {
+            attempt(
+                lab,
+                body,
+                &frame,
+                &turned_frame,
+                angle,
+                span,
+                &planes,
+                &arrangement,
+                &known,
+                &filled,
+                &mixed,
+                size,
+            )
+        };
+        // A plan that explains the whole body is there: another base is
+        // only taken if it explains as much with less ([`Plan::better`]),
+        // so its reading ends as soon as it leaves more, and it is read
+        // with plain tools only.
+        let whole = best
+            .as_ref()
+            .filter(|b| b.unrecognised() < 1e-4 * volume)
+            .map(|b| b.unrecognised() + 1e-3 * volume);
+        let attempt = match whole {
+            Some(left) => lab.only_simpler(left, read),
+            None => read(lab),
+        };
         lab.back(mark)?;
         if let Ok(mut plan) = attempt {
             plan.volume = volume;
@@ -236,8 +250,13 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis, keep: bool) -> Result<P
             if good || lab.out_of_time() {
                 break;
             }
-        } else if lab.out_of_time() {
-            break;
+        } else {
+            if let Err(e) = &attempt {
+                crate::convert::trace(&format!("  filled from {limit}: {e}"));
+            }
+            if lab.out_of_time() {
+                break;
+            }
         }
     }
     best.ok_or_else(|| "no base could be made".to_owned())

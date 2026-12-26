@@ -169,6 +169,21 @@ pub fn difference(
     Ok(lumps)
 }
 
+/// Where only a simpler plan than one there is is looked for
+/// ([`Lab::only_simpler`]): an error once this one leaves more of the
+/// body unexplained than that one. What a lump without a tool leaves
+/// stays: this stage has no tool for it, and one that would fill it
+/// (`fill_lumps`) is no simpler plan.
+fn simpler(lab: &Lab, plan: &Plan) -> Result<(), String> {
+    match lab.simpler() {
+        Some(left) if plan.unrecognised() > left => Err(format!(
+            "no simpler plan: {:.4} mm3 would be left",
+            plan.unrecognised()
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub fn sort_lumps(
     lab: &mut Lab,
     bench: &Bench,
@@ -191,6 +206,7 @@ pub fn sort_lumps(
     groups.sort_by_key(|g| g[0].cut);
     let mut late = 0;
     for g in groups {
+        simpler(lab, plan)?;
         let first = &g[0];
         if lab.out_of_time() {
             // No time to find their tools: they stay plain.
@@ -263,6 +279,7 @@ pub fn sort_lumps(
             });
         }
     }
+    simpler(lab, plan)?;
     if late > 0 {
         lab.shortfall(
             format!(

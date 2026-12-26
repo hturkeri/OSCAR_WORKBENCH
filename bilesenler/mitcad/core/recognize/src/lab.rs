@@ -189,6 +189,10 @@ pub struct Lab<'a> {
     /// `MITCAD_RECOGNIZE_TRACE` is set: the phases are printed as they
     /// begin and end, between the calls the program prints.
     tracing: bool,
+    /// The plan being read is only of use if it is simpler than one that
+    /// explains the whole body ([`Lab::simpler`]): the volume it may
+    /// leave unexplained.
+    simpler: Option<f64>,
 }
 
 /// Where in the timeline the features that stay are put: before the
@@ -276,7 +280,25 @@ impl<'a> Lab<'a> {
             building: false,
             part_end: None,
             tracing: std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some(),
+            simpler: None,
         }
+    }
+    /// Runs the reading of a plan that is only of use if it is simpler
+    /// than one that already explains the whole body. `left`: the volume
+    /// it may leave unexplained and still be taken. While it runs
+    /// [`Lab::simpler`] tells that volume: the reading ends once more is
+    /// left, and a lump is not read as a body of its own (the costliest
+    /// tool to look for, and never a simple one).
+    pub fn only_simpler<T>(&mut self, left: f64, run: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.simpler.replace(left);
+        let out = run(self);
+        self.simpler = was;
+        out
+    }
+    /// The volume the plan being read may leave unexplained, where only
+    /// a simpler plan than one there is is looked for.
+    pub fn simpler(&self) -> Option<f64> {
+        self.simpler
     }
     /// From now on the features that stay ([`Lab::built`]) go before the
     /// features of the bodies that are converted, where the design allows
