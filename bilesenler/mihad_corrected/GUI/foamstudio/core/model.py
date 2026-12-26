@@ -185,6 +185,7 @@ class DPMModel:
     wall_interaction: str = "escape"        # escape | rebound | stick
     # Zones with wall_interactions type "wall-film" (core/wallfilm.py)
     film_splash: bool = True
+    film_damping: bool = True               # a film as thick as the droplet hinders splashing
     film_max_splash: float = 0.75           # largest splashed share of one impact
     film_time_scale: float = 1.0            # film time / particle time (steady carrier only)
     evaporation: str = "liquidEvaporation"  # liquidEvaporation | liquidEvaporationBoil

@@ -11,6 +11,7 @@ FgmWallFilmModel<CloudType>::FgmWallFilmModel(const dictionary& dict, CloudType&
     SurfaceFilmModel<CloudType>(dict, cloud, typeName),
     liquid_(cloud.mesh().template lookupObject<SLGThermo>("SLGThermo").liquids().properties()[0]),
     splash_(this->coeffDict().template getOrDefault<Switch>("splash", true)),
+    filmDamping_(this->coeffDict().template getOrDefault<Switch>("filmDamping", true)),
     nSplash_(this->coeffDict().template getOrDefault<label>("parcelsPerSplash", 4)),
     maxSplash_(this->coeffDict().template getOrDefault<scalar>("maxSplashFraction", 0.75))
 {
@@ -25,7 +26,8 @@ FgmWallFilmModel<CloudType>::FgmWallFilmModel(const dictionary& dict, CloudType&
 template<class CloudType>
 FgmWallFilmModel<CloudType>::FgmWallFilmModel(const FgmWallFilmModel<CloudType>& other)
 :
-    SurfaceFilmModel<CloudType>(other), liquid_(other.liquid_), splash_(other.splash_), nSplash_(other.nSplash_),
+    SurfaceFilmModel<CloudType>(other), liquid_(other.liquid_), splash_(other.splash_),
+    filmDamping_(other.filmDamping_), nSplash_(other.nSplash_),
     maxSplash_(other.maxSplash_)
 {
     FatalErrorInFunction << "A cloud with a wall film cannot be copied" << exit(FatalError);
@@ -61,8 +63,8 @@ bool FgmWallFilmModel<CloudType>::transferParcel(parcelType& p, const polyPatch&
     const scalar sigma = max(liquid_.sigma(pc, Tl), scalar(1e-6)), mu = liquid_.mu(pc, Tl);
 
     const scalar We = rho*sqr(w0)*d0/sigma, Re = rho*w0*d0/mu;
-    const scalar E2 = Re > SMALL
-        ? We/(min(film.thickness(patchi, facei)/d0, scalar(1)) + 1/std::sqrt(Re)) : 0;
+    const scalar h = filmDamping_ ? film.thickness(patchi, facei) : 0;
+    const scalar E2 = Re > SMALL ? We/(min(h/d0, scalar(1)) + 1/std::sqrt(Re)) : 0;
     const scalar Ecrit2 = sqr(57.7);
     const bool hot = film.hot(patchi, facei, pc);
 

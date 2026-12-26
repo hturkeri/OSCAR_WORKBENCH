@@ -45,6 +45,7 @@ def sub_models(w, raw, fnum) -> dict:
     return {"surfaceFilmModel": MODEL,
             f"{MODEL}Coeffs": {"patches": raw("{\n" + "\n".join(entries) + "\n}"),
                                "splash": "yes" if d.film_splash else "no",
+                               "filmDamping": "yes" if d.film_damping else "no",
                                "maxSplashFraction": fnum(d.film_max_splash),
                                "timeScale": fnum(d.film_time_scale if w.steady else 1)}}
 

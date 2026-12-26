@@ -650,6 +650,28 @@ FGM tablosundaki CO (`Y_CO`) alevin zengin tarafında 1,5-3 kat yüksektir; emis
 alanını kullanın. Isıl NO sıcaklığa çok duyarlıdır, ışınımı açık tutun (5i). Kurulumda `libfgmEmissions.dll` yoksa Check Case ve
 Calculate bunu bildirir. Doğrulama ve hata payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmEmissions/README.md`.
 
+## 5l. Sprey duvar filmi
+
+Duvara çarpan yakıt damlaları varsayılan olarak seker. İstenen duvarda damlaların yapışmasını, yayılmasını, sıçramasını ve
+kalan sıvının film olarak akıp buharlaşmasını açabilirsiniz. Yalnız MiHAD Corrected'ın sprey FGM çözücülerindedir.
+
+1. **Boundary Conditions > (duvar) > DPM** sekmesinde *Boundary Cond. Type* için **wall-film** seçin. Her duvar için ayrıdır.
+2. Seçenekler **Models > Discrete Phase > Wall Film** sekmesindedir:
+   - *Splashing*: sıçrama açık/kapalı. *Max. Splashed Fraction*: tek çarpmada sıçrayan en büyük pay (varsayılan 0,75).
+   - *Film Thickness Hinders Splashing*: damla kadar kalın bir film sıçramayı zorlaştırır. Yüksek basınçlı sprey ince ya da kuru
+     duvara çarpıyorsa kapatın.
+   - *Film Time Scale (steady)*: kararlı çözümde film gazdan yavaş dengelenir. 10-20 gibi bir değer filmi daha az iterasyonda
+     dengeye getirir; denge sonucu değişmez.
+3. Kararlı çözücüde *Unsteady Particle Tracking* açık olmalıdır (varsayılan). Check Case eksikleri bildirir.
+4. **Results** içinde *Wall Film* başlığı: kalınlık, sıcaklık ve buharlaşma hızı. Çözücü günlüğündeki `Wall film` satırları çarpan,
+   sıçrayan, filmde kalan ve buharlaşan yakıtı kg olarak verir.
+
+Duvar sıcaklığı, duvarın Thermal sekmesinden gelir (sıfır ısı akısı = yalıtılmış duvar).
+
+Sınırlar: tek bileşenli sıvı. Film keskin kenardan kopup damlaya dönmez, ışınım soğurmaz. Metalle eşlenmiş (CHT) duvarda metal,
+filmin soğutmasını görmez. Yüksek basınçlı spreyde duvarda kalan yakıt ölçümden fazla çıkar. Denklemler, doğrulama ve hata
+payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmLagrangian/WALL_FILM.md`.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.

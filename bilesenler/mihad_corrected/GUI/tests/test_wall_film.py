@@ -88,7 +88,11 @@ class WallFilmTests(unittest.TestCase):
             if enabled:
                 self.assertEqual(dlg.dpm_result()["type"], "wall-film")
         m.models.dpm.unsteady_tracking = True
-        dlg = DiscretePhaseDialog(m.models.dpm, None)
+
+        class Window:
+            def writer(self):
+                return CaseWriter(m, Path("."))
+        dlg = DiscretePhaseDialog(m.models.dpm, Window())
         dlg.film_splash.setChecked(False)
         dlg.film_scale.setText("20")
         new = dlg.result()
