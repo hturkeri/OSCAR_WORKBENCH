@@ -333,7 +333,28 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
             }
         }
         let reach = between.iter().map(|x| x.1.abs()).fold(0.0, f64::max);
-        if between.is_empty() || outside(e.min, e.max, lo, hi) > REACH * reach + 0.05 {
+        if between.is_empty() {
+            continue;
+        }
+        // What went beside them on one of the two walls went from the
+        // edge's way too: where a fillet ran on over another rounding
+        // that is gone as well (an arc of an outline under it), the walls
+        // now meet all along both.
+        let mut chain: Vec<usize> = between.iter().map(|x| x.0).collect();
+        loop {
+            let next = off.iter().map(|x| x.0).find(|&f| {
+                !chain.contains(&f)
+                    && (touches(f, a) || touches(f, b))
+                    && chain.iter().any(|&c| touches(f, c))
+            });
+            let Some(f) = next else { break };
+            chain.push(f);
+            for i in 0..3 {
+                lo[i] = lo[i].min(before.faces[f].min[i]);
+                hi[i] = hi[i].max(before.faces[f].max[i]);
+            }
+        }
+        if outside(e.min, e.max, lo, hi) > REACH * reach + 0.05 {
             continue;
         }
         // The two walls met here before, in an edge that is in this one:
@@ -1126,6 +1147,28 @@ fn bevels_off(
             .iter()
             .map(|x| shape.faces[x.0].name.clone())
             .collect();
+        // A cone that goes on in a face that does not come off with these
+        // is a wall, cut in pieces by what crosses it (a dome's cone between
+        // the fillets of its vanes): its narrow pieces are no chamfers, and
+        // a body healed over one of them is another body.
+        let wall = class.iter().any(|x| {
+            let own = &shape.faces[x.0].surface;
+            matches!(own, Surface::Cone { .. })
+                && shape
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .any(|(i, f)| !class.iter().any(|c| c.0 == i) && alike(own, &f.surface))
+        });
+        if wall {
+            crate::convert::trace(&format!(
+                "  {} strips {least:.4} wide stay: pieces of a cone that goes on beside them",
+                class.len()
+            ));
+            stay = class.len().max(stay);
+            refused.extend(names);
+            continue;
+        }
         let volume = match whole {
             Some(v) => v,
             None => lab.volume(body)?,

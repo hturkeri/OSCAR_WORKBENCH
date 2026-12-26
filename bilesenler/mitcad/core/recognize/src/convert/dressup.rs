@@ -662,6 +662,8 @@ pub fn fillets(
                 Err(e) => why = format!(": {e}"),
             }
             // Else row after row.
+            let (mut chain, mut links): (Vec<Hit>, usize) = (Vec::new(), 0);
+            let mut other = String::new();
             if rows.len() > 1 {
                 for (i, (_, row)) in rows.iter().enumerate() {
                     if started.elapsed() > budget || lab.out_of_time() {
@@ -670,6 +672,32 @@ pub fn fillets(
                     }
                     match fillet(lab, &format!("{n}.{}", i + 1), row) {
                         Ok(()) => count += row.len(),
+                        Err(e) => {
+                            if e == NOT_THERE {
+                                chain.extend(row.iter().cloned());
+                                links += 1;
+                            } else {
+                                other = format!(": {e}");
+                            }
+                            why = format!(": {e}");
+                        }
+                    }
+                }
+                // Rows the kernel rounds soundly, each beside its own
+                // roundings: edges of one tangent chain, where the fillet
+                // of one runs on over the others. Together they must be
+                // the roundings of all of them.
+                if links > 1 && !lab.out_of_time() {
+                    match fillet(lab, &format!("{n}.{}", rows.len() + 1), &chain) {
+                        Ok(()) => {
+                            trace(&format!(
+                                "  {what} of {radius}: {} edges of {links} rows made as one chain",
+                                chain.len()
+                            ));
+                            count += chain.len();
+                            // What is left is left for another reason.
+                            why = std::mem::take(&mut other);
+                        }
                         Err(e) => why = format!(": {e}"),
                     }
                 }

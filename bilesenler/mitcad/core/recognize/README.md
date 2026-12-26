@@ -268,7 +268,9 @@ are named jets. Nothing but the name follows from it.
   than a rounding is wide that begins where an old edge between the same
   two walls ends: a fin's edge that ended on the fillet round the fin's
   foot), or that reaches more than four radii past them, is no edge of
-  theirs. A rounding whose face a row's own fillet has brought back
+  theirs; what went beside them on one of the two walls counts as theirs
+  for that reach (where a fillet ran on over an arc of the outline that
+  is gone as well, the two walls now meet all along both). A rounding whose face a row's own fillet has brought back
   already (a fillet's face of that radius in the rounding's box, both
   ways) is not looked for again at the end, and edges that stay sharp
   with their cluster are told once.
@@ -325,7 +327,10 @@ are named jets. Nothing but the name follows from it.
 - **Chamfers** (`bevels_off`): a narrow flat strip or a piece of a cone
   between two walls, with two long edges and short ends, that is neither
   square nor level to a flat neighbour nor tangent to a round one, is
-  taken off alone, the narrowest kind first. It is a chamfer where the
+  taken off alone, the narrowest kind first. A piece of a cone that goes
+  on in a face which does not come off with it is a wall cut in pieces
+  (a dome's cone between the root fillets of its vanes), no chamfer: a
+  body healed over such a piece had a film in it. It is a chamfer where the
   body heals and a chamfer of the edge that stands there, with the
   distances its rims ran beside that edge, gives the volume back (within
   a hundredth of what the strip took). It comes back as a chamfer
@@ -621,10 +626,19 @@ tier, a note), never a silent loss: the check measures every body.
   fillet that runs over another rounding's arc and on up the wall behind
   it (the 2 mm fillet of the casing's boss in `assy_reverse_flow_*`,
   which climbs the 2.5 mm arc of the flange and fills the gap between
-  boss and flange) comes out of MitCad's kernel with a warning and
-  another volume, or only at the boss' foot; it is refused ("the fillet
-  is not where the rounding was") and stays, with the arc, one plain
-  solid. Roundings on a lump no feature was found for stay in that
+  boss and flange) comes out of MitCad's kernel with the warning that it
+  hangs past the edge of the face beside it and with another volume
+  (223.69 mm3 where the file's rounding holds 281.26, with or without
+  the tangent chain); it is refused and stays one plain solid. The arc
+  itself is parametric (`Casing_Base_Arc1`). A fillet wider than a face
+  beside it that it would take away (the 0.3 mm root fillets of thin
+  vanes in a flow volume) fails in the kernel and stays sharp, with the
+  kernel's reason in the note. Edges of one tangent chain that the
+  kernel rounds soundly but each beside its own roundings (the fillet of
+  one runs on over the others) are rounded together and kept where
+  together they are the roundings of all of them; the pieces of the
+  chain the kernel warns of (a corner that reaches out of the body) stay
+  sharp. Roundings on a lump no feature was found for stay in that
   lump's plain solid ("no edge found"). A fillet whose radius changes
   other than evenly from one end to the other; a bead that is not round
   or not centred on its edge; a blend that swallowed a face (the face is
