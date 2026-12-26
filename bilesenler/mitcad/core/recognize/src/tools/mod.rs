@@ -10,6 +10,7 @@
 pub mod bore;
 pub mod freeform;
 pub mod frozen;
+pub mod group;
 pub mod helix;
 pub mod hole;
 pub mod loft;
@@ -41,6 +42,7 @@ pub enum Tool {
     Strut(Box<sweep::Strut>),
     Helix(Box<helix::Helix>),
     Loft(Box<loft::Loft>),
+    Group(Box<group::Group>),
 }
 
 impl Tool {
@@ -54,6 +56,7 @@ impl Tool {
             Tool::Strut(s) => &**s,
             Tool::Helix(h) => &**h,
             Tool::Loft(l) => &**l,
+            Tool::Group(g) => &**g,
         }
     }
 }
@@ -182,4 +185,5 @@ pub static RECOGNISERS: &[&dyn Recogniser] = &[
     &turned::Turnings,
     &prism::Prisms,
     &freeform::FreeForms,
+    &group::Groups,
 ];
