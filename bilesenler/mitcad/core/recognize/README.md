@@ -254,7 +254,10 @@ two cones) has its ends on the walls' own faces, where the bench's
 booleans fail: the section pushed through and kept to the passage is
 then taken by volume, area and centre as the other free forms are, and
 where it adds its ends reach 0.01 mm into the walls (`sweep::INTO`), so
-that the join makes one body.
+that the join makes one body. A strut on a radial line that is kept to
+the passage has `<row>_Lean` (0 deg as read) and `<row>_Lean_R`, as a
+leaned one has: it is pushed through the walls and cut to them, so it
+can be leaned afterwards.
 
 The sections of a loft are drawn alike (`loft::alike`). The kernel gives
 each cut of a twisted vane splines of its own degree and knots, and a
