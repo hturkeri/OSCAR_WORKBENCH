@@ -50,10 +50,32 @@ STEP header is fixed.
   kernel could not make, with the reason. A case that fails is skipped;
   no other shape is written under its name.
 
-Volumes are integrated adaptively (`BRepGProp` with a tolerance of 1e-8).
-The kernel's default integration, which `Shape.Volume()` uses, is wrong by
-up to 2 % on a wall with some hundred small holes; a tool that compares
-volumes against these files must integrate the same way.
+### Volumes
+
+Volumes are integrated adaptively (`BRepGProp` with a tolerance of 1e-8)
+and checked by Gauss-Kronrod integration (`VolumePropertiesGK`, 1e-6);
+where the two differ by more than 1e-4 the Gauss-Kronrod value is the
+truth, else the adaptive one. Neither alone is right everywhere, nor is
+the kernel's default (`Shape.Volume()`):
+
+| body | adaptive | Gauss-Kronrod | default | mesh, deflection 0.0005 mm | MitCad's kernel |
+|---|---:|---:|---:|---:|---:|
+| `effusion_staggered` (a wall with many small holes, 292 faces) | 33674.726 | 33674.771 | 32937.878 (−2.2 %) | 33674.636 | 33674.726 |
+| `prediffuser_struts` (NACA struts, pushed B-splines) | 87590.868 (−3.7 %) | 90989.982 | 90012.531 (−1.1 %) | 90988.247 | 90990.015 |
+| `diffuser_struts_leaned` | 88741.591 (−3.3 %) | 91757.699 | 87630.842 (−4.5 %) | 91755.883 | 91757.682 |
+| `swirler_aerofoil_vanes_extruded` | 8190.864 (+1.8 %) | 8048.923 | 8005.242 (−0.5 %) | 8048.750 | 8048.923 |
+
+The mesh is an estimate independent of both integrators (the volume
+under the triangles of `BRepMesh`; it rises towards the true value as the
+deflection falls: 90957.3, 90983.9, 90988.2 for `prediffuser_struts` at
+0.01, 0.002, 0.0005 mm). On bodies of planes, cylinders, cones and tori
+the adaptive value and MitCad's agree to 1e-10 and Gauss-Kronrod is the
+coarser (1e-6 to 1e-5 off on walls with many holes), so it only decides
+where the adaptive integration fails. That is the case for six files,
+whose truth changed on 2026-12-26 (the STEP files did not): the three
+above with B-splines and the diffuser body in `assy_reverse_flow_full`,
+`assy_reverse_flow_sector_45` and `assy_straight_annular_full`. MitCad's
+kernel is now within 3e-7 of the truth in every case (column `vol`).
 
 ## Grading the converter: `run_corpus.py`
 
@@ -72,8 +94,8 @@ time) and the design's timeline and parameters; `<dir>/GRADES.md` and
 
 | grade | meaning |
 |---|---|
-| A | every body parametric, no plain leftover solid, no sketch with free degrees of freedom, volume difference below 1e-4 |
-| B | every body made of features, but with plain leftover solids, a row whose seed is a stored solid (tier `frozen`: only its count is a parameter), a sketch that is not fully dimensioned, or a difference up to 1 % |
+| A | every body parametric, no plain leftover solid, no sketch with free degrees of freedom, volume difference below 1e-4, every feature of tier `exact` or `section` |
+| B | every body made of features, but with plain leftover solids, a row that is only near its lump (tier `approximate`: a loft through sections), a row whose seed is a stored solid (tier `frozen`: only its count is a parameter), a sketch that is not fully dimensioned, or a difference up to 1 % |
 | C | some body stayed as imported |
 | F | crash, timeout, or a saved design that does not open or has a failed feature |
 
@@ -90,7 +112,11 @@ lists the cases whose grade, counts or time changed against an older
 `grades.json`, and exits with 1 when a grade went down.
 
 `BASELINE.md` is the table of the code before the refactor into modules
-(2026-12-25): the reference a change must not fall below.
+(2026-12-25): the reference a change must not fall below. `RESULTS.md`
+is the table after the merge of the five packages (2026-12-26), with the
+baseline beside it per class and per case. The column `tier` is the
+worst tier among a case's features (`exact`, `section`, `undimensioned`,
+`approximate`, `frozen`).
 
 ## Conventions
 

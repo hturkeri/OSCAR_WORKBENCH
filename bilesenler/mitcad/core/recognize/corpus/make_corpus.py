@@ -2357,13 +2357,25 @@ def write_step(path, name, bodies, inst):
 
 
 def vol(s):
-    """Volume by adaptive integration. The kernel's default (Shape.Volume)
-    is wrong by up to 2 % on walls with many small holes."""
+    """Volume by adaptive integration (the kernel's default, Shape.Volume,
+    is wrong by up to 2 % on walls with many small holes), checked by a
+    second integrator: on faces pushed from B-splines (NACA sections) the
+    adaptive integration is wrong by 1 to 4 %, and Gauss-Kronrod is right
+    (README.md, "Volumes"). Where the two differ by more than 1e-4 the
+    Gauss-Kronrod value is taken; below that the adaptive one is the
+    finer."""
     from OCP.GProp import GProp_GProps
     from OCP.BRepGProp import BRepGProp
     g = GProp_GProps()
     BRepGProp.VolumeProperties_s(s.wrapped, g, 1e-8, True, False)
-    return g.Mass()
+    adaptive = g.Mass()
+    g = GProp_GProps()
+    BRepGProp.VolumePropertiesGK_s(s.wrapped, g, 1e-6, False, False, False,
+                                   False, False)
+    kronrod = g.Mass()
+    if kronrod > 0 and abs(adaptive - kronrod) > 1e-4 * kronrod:
+        return kronrod
+    return adaptive
 
 
 def read_volumes(path):

@@ -2,10 +2,12 @@
 # mitcad-recognize: imported bodies to parametric features
 
 A STEP file holds faces, not how they were made. This crate makes a body
-again as sketches, features and named parameters, as combustor parts and
-other turned bodies allow: liners with their hole rows, domes, deflectors,
-swirlers with radial or axial vanes, vaned diffusers, casings and turning
-ducts, full round or a sector.
+again as sketches, features and named parameters, as combustor parts
+allow: liners with their hole rows and fields, domes, deflectors, swirlers
+with radial, axial, helical or aerofoil vanes, vaned diffusers, casings
+with bosses and flanges, turning ducts, full round or a sector; and the
+parts beside them that turn about no axis: brackets, clips, plates and
+bent tubes.
 
 It runs in a document (`make_parametric` and `import_parametric`,
 `core/ffi/src/parametric.rs`), and as the program `mitcad-recognize`, a
@@ -20,52 +22,78 @@ mitcad-recognize combustor.step --out combustor.mitcad --report report.json
 Nothing is guessed from a shape's look: every step is a volume measured
 with trial features that are undone again.
 
-1. **Axes** (`turned.rs`, `convert/`): the axis most of the turned area
-   of all bodies is about is the engine's; each body tries it, then its own.
+1. **Axes and directions** (`turned.rs`, `convert/`, `plan/base.rs`): the
+   axis most of the turned area of all bodies is about is the engine's;
+   each body tries it, then its own. A body little of which turns about an
+   axis and most of whose area runs along or lies across a direction is
+   tried as a profile pushed along that direction first ("Bases and
+   prisms").
 2. **Roundings** that are not turned about the axis are taken off
-   (`delete_face`; all at once, else in groups that touch) and come back
-   as fillets at the end; edges that take no fillet stay sharp and are
-   noted. No more are tried after 150 s.
+   (`delete_face`) and come back as fillets at the end ("Fillets, chamfers
+   and turned outlines").
 3. **Areas** (`arrangement.rs`): the meridian curves of the faces turned
-   about the axis, and the axis, part the meridian plane into areas. Each,
-   turned, is all material, none, or some of both (`plan/bench.rs`, `shares`).
-   Those at least half material are the turned base.
-4. **Lumps**: what the base has too much (holes, slots) and what the body
-   has beside it (vanes) comes apart into lumps; equal ones at one place
-   along and off the axis are a row.
-   The areas are measured a micrometre inside their outline and lumps that
-   fail are taken with the base moved as much, since faces that lie on each
-   other make booleans fail.
-5. **Tools**: a lump's own faces tell the feature: cylinders are round
-   holes, faces about one other axis a turned opening, walls along one
-   direction an extruded vane or slot. A tool counts when it makes the lump
-   within 1 % of its volume and touches nothing else (a turned one within
-   half: what it misses is a lump of its own). Vanes whose ends lie on
-   turned faces are extruded longer and kept to the ring between them.
-6. **Building** (`build/`): the base is a dimensioned sketch revolved,
-   rows are one feature and a circular pattern, a sector is cut last from
+   about the axis, and the axis, part the meridian plane into areas (for a
+   pushed base: the walls along the direction part the plane across it).
+   Each, turned or pushed, is all material, none, or some of both
+   (`plan/bench.rs`, `shares`). Those at least half material are the base.
+   The limits 0.5, 0 and 1 are tried; one that fills the same areas as
+   another is left out.
+4. **Lumps** (`plan/lumps.rs`): what the base has too much (holes, slots)
+   and what the body has beside it (vanes, bosses) comes apart into lumps;
+   equal ones at one place along and off the axis are a row. The areas are
+   measured a micrometre inside their outline and lumps that fail are
+   taken with the base moved as much, since faces that lie on each other
+   make booleans fail. Which lumps are read is told under "Speed and
+   budgets".
+5. **Tools** (`tools/`): a lump's own faces tell the feature. The
+   recognisers are asked in this order and the first that makes the lump
+   is taken (`RECOGNISERS`): round and slanted holes, stepped bores and
+   pins, turned openings and bosses, prisms (vanes, slots, pads; their
+   profile from the lump's faces or from a cut of it), free forms last
+   (section, helix, loft, stored solid). A tool counts when it makes the
+   lump within 1 % of its volume and touches nothing else (a turned one
+   within half: what it misses is a lump of its own). A lump no tool
+   makes alone is tried as a prism that holds it and more
+   (`plan/refine.rs`).
+6. **Rows** (`plan/rows.rs`): rows that belong together become one: a
+   field of rings, rings round seats, a grid ("Holes and placements").
+7. **Building** (`build/`): the base is a dimensioned sketch revolved or
+   extruded, a row is one seed and a pattern, a sector is cut last from
    the whole ring, so that a count or the sector's angle can be changed.
-7. **Check** (`convert/`): the material in only one of the two bodies.
+8. **Fillets** (`convert/dressup.rs`) on the edges that stand where the
+   roundings were.
+9. **Check** (`convert/`): the material in only one of the two bodies.
    What is left over is kept as plain solids, joined or cut, and listed;
    a body whose features differ by more than 1 % stays as imported, with
    the reason.
 
-Equal bodies round the engine's axis are made once and patterned.
+A body no base explains whose faces are a chain of cylinders and bends is
+made as a tube (`tools/tube.rs`), taken when the pipe measures as the
+body. Equal bodies round the engine's axis are made once and patterned.
+A body is read once.
+
+How far a feature is parametric is its **tier** in the report: `exact`
+(drawn, every value named), `section` (the profile is a cut of the lump,
+held as drawn; counts, angles, heights, pitches are values),
+`undimensioned` (a sketch the solver took no dimensions for),
+`approximate` (a loft through sections, near the lump), `frozen` (a stored
+solid; only its count and angle are values).
 
 ## Where the code is
 
 | module | what |
 |---|---|
-| `geom.rs`, `arrangement.rs`, `curves.rs`, `turned.rs` | geometry without a document: surfaces, curves in a plane and the areas they part it into, free curves, meridians and roundings |
-| `lab.rs` | the document: commands, queries, trial features that are undone, volumes, sections of bodies (`Lab::section`), the times of the phases (`Lab::phase`) |
-| `plan/` | what a body is made of: `base.rs` (the kinds of base), `bench.rs` (how far a trial tool is from making a lump), `lumps.rs` (lumps and their rows), `rows.rs` (where a row's tools are), `dressup_off.rs` (roundings taken off first), `profile.rs` (sketch planes and profiles), `mod.rs` (the plan about one axis) |
-| `tools/` | one file per kind of tool (`hole.rs`, `prism.rs`, `turned.rs`): its struct, its recogniser, its trial body and its builder; `mod.rs` has the `ToolKind` and `Recogniser` traits and the list `RECOGNISERS` |
-| `build/` | the features: `mod.rs` (parameters, planes, the base, the sector), `sketch.rs` (dimensioned sketches), `places.rs` (seeds, patterns and the boolean of a row) |
-| `convert/` | the whole design: `mod.rs` (axes, equal bodies, the check), `dressup.rs` (fillets), `loose.rs` (plain leftovers), `names.rs`, `report.rs` |
-| `corpus/` | synthetic test parts with ground truth and the harness that grades the converter on them (its `README.md`) |
+| `geom.rs`, `arrangement.rs`, `curves.rs`, `turned.rs` | geometry without a document: surfaces, curves in a plane and the areas they part it into, free curves (chord, thickness, loops), meridians and roundings |
+| `lab.rs` | the document: commands, queries, trial features that are undone, volumes, sections of bodies (`Lab::section`), the times of the phases (`Lab::phase`), the time a body may take, progress and cancel |
+| `plan/` | what a body is made of: `base.rs` (`Base::Turned`, `Base::Extruded`, directions), `bench.rs` (how far a trial tool is from making a lump), `lumps.rs` (lumps, which are read, their rows), `refine.rs` (tools that make more than their lump, mirrored lumps), `rows.rs` (`Places`: where a row's tools are), `dressup_off.rs` (roundings taken off first), `profile.rs` (sketch planes and profiles), `mod.rs` (the plan about one axis or along one direction) |
+| `tools/` | one file per kind of tool: `hole.rs`, `bore.rs`, `turned.rs`, `prism.rs`, `freeform.rs` with `sweep.rs`, `helix.rs`, `loft.rs`, `frozen.rs`, and `tube.rs` (a whole body); each has its struct, its recogniser, its trial body and its builder; `mod.rs` has the `ToolKind` and `Recogniser` traits and the list `RECOGNISERS` |
+| `build/` | the features: `mod.rs` (parameters, planes, the base, the sector), `sketch.rs` (dimensioned sketches, outlines), `places.rs` (seeds, patterns and the boolean of a row) |
+| `convert/` | the whole design: `mod.rs` (the bodies in turn, their time, `best_plan`, equal bodies, the check), `ahead.rs` (plans made side by side), `dressup.rs` (fillets and chamfers), `loose.rs` (plain leftovers), `names.rs`, `report.rs` |
+| `corpus/` | synthetic test parts with ground truth and the harness that grades the converter on them (its `README.md`, `BASELINE.md`, `RESULTS.md`) |
 
 A new kind of tool is a file in `tools/` with a struct that implements
-`ToolKind` and a recogniser, and three lines in `tools/mod.rs`.
+`ToolKind` and a recogniser, and three lines in `tools/mod.rs`; its place
+in `RECOGNISERS` is its turn.
 
 ## Names
 
@@ -74,6 +102,73 @@ Parameters are `<body>_<row>_<value>`: `Liner_Outer_Hole2_D`, `…_N`,
 named after its form (Liner, Swirler, Diffuser, Deflector, …). In a
 sketch `…_X1`, `…_R1` and so on are its distances along and off the axis;
 equal ones share a parameter.
+
+## Bases and prisms
+
+
+- **A base that is not turned.** A body little of which turns about an
+  axis is tried as a profile pushed along a direction (`Base::Extruded`,
+  `plan/base.rs`). The directions come from measured area
+  (`base::directions`: for each plane normal and cylinder axis, the share
+  of the body's area that is an end across it or a wall along it); the
+  profile is what the walls along the direction enclose, each area kept by
+  the share of material a trial extrude of it finds. The best plan over
+  the turned axes and up to three directions wins (`convert::best_plan`).
+  It builds as a fixed plane, a dimensioned outline and an extrude by
+  `<Body>_H`; holes, pockets and pads on it are lumps as on a turned base.
+- **A prism's profile.** First from the lump's own faces seen along the
+  direction they share, or across the two flat sides of a plate; where
+  that makes no tool, from what a plane across a direction cuts of the
+  lump (`prism_of_section`): the cut must be the same at three places
+  along it. An ellipse is one sketch entity with two radii, two walls and
+  two half circles are a slot with `_W` and `_L`.
+- **A tool that makes more than its lump** (`plan/refine.rs`). A lump that
+  adds and has no tool is tried as the outline its walls enclose, pushed as
+  far as the lump goes; a tool kept although it missed some of its lump is
+  looked at again. Where all of the lump is in the tool and less than half
+  of the tool is beside the body, the tool is joined to the base before the
+  lumps the base has too much are read, so a flange's bolt holes or a
+  boss's bore get rows of their own. Faces of such lumps that lie on the
+  tool are explained like faces on the base.
+- **Equal lumps that are no turn of one another** (mirrored, as the two
+  flanges of a half casing) are sorted apart (`refine::kinds`): equal
+  volume, area and distance from the axis is not yet a row.
+- **Equal bodies** at unequal pitch are one pattern for each run of equal
+  pitch (`<Body>_Count1`, `<Body>_Angle2`, …); every copy is measured
+  against the imported body at its place, and where one is not it the
+  others are converted one by one. Bodies with parallel axes and no common
+  one in the file (bolts without their flange) are taken about the line
+  through the middle of their places.
+
+## Holes and placements
+
+
+- A straight hole (`tools/hole.rs`) reaches past each wall by its rim's
+  run along the line, measured where the line crosses the wall's faces.
+  One that leans in a turned wall has `_Incline` (to the wall's tangent
+  along the axis) and `_Swing` (round the wall's normal, a compound angle)
+  as its parameters; `_Tilt` and `_Offset` follow from them.
+- A stepped bore (`tools/bore.rs`) is one feature: counterbore or spot
+  face (`_CBore_D`, `_CBore_H`), countersink (`_CSink_D`, `_CSink_Angle`),
+  counterdrill, a conical exit (`_Fan_Angle`, `_Fan_L`), a blind end
+  (`_Depth`, `_Tip_Angle`) and a round pin (`_D`, `_H`). Along the axis
+  from a flat face it is MitCad's `hole`, where that takes away the
+  measured volume; else a revolve cut about the bore's own line, every
+  point of its outline dimensioned.
+- Where a row's tools are (`plan/rows.rs`, built in `build/places.rs`):
+  - `Ring`: round the axis. A full turn is one circular pattern, a missing
+    place a suppressed element; equal steps over a part of the turn have
+    `_Pitch_Angle`; a place of its own is a seed of its own.
+  - `Field`: three or more equal rings at one pitch along the axis are one
+    row: `_N` round, `_Row_N` along, `_Pitch`, and `_Stagger` (the part of
+    a step each second ring is turned by). Places left out are skipped
+    copies.
+  - `Around`: rings round seats that are themselves round the axis, a
+    pattern of a pattern: `_Ring_N` in a ring, `_N` seats.
+  - `Grid`: places on a lattice across the axis: `_Pitch1`, `_Pitch2`,
+    and `_N1`, `_N2` where no place of the lattice is missing.
+- A lump cut by a sector plane keeps its angle from its tool, not from its
+  centre, so half holes at a sector's sides stay in their row.
 
 ## Fillets, chamfers and turned outlines
 
@@ -109,14 +204,7 @@ equal ones share a parameter.
   of a row of teeth), `…_T<n>` off it (a sheet's or a ring's thickness).
   Arcs of one radius share `…_Round<n>`. A step as large as a quarter of
   what the outline spans is a place of its own.
-- The time the fillets of a body may take (150 s) is
-  `set_fillet_seconds`, or `MITCAD_RECOGNIZE_FILLET_SECONDS`.
 
-Not made: fillets of a radius that changes along the edge, a weld bead
-(a rounding that adds material where a concave fillet would take none: it
-stays one plain solid), a blend that swallowed a face (the face is not in
-the file; what the arc of an outline replaces is found, the rest is
-not), teeth or rings as a count (they are steps of one sketch).
 ## Free-form vanes and tubes
 
 A lump with a free-form face that sits in a row (`tools/freeform.rs`) is
@@ -140,85 +228,6 @@ radius (`tools/tube.rs`) is a pipe along a 3D sketch of legs with
 rounded corners: diameter, wall thickness and bend radius are
 parameters, the corners are held where they are.
 
-## What it does not make
-
-- Free-form walls (twisted or aerofoil vanes) and bodies without a turned
-  base (brackets) stay plain solids. A spline in a turned outline or in a
-  vane's section is carried as it is, without dimensions.
-- Relations the file does not tell: a wall thickness is two radii, not one
-  value.
-
-## Bases and prisms
-
-- **A base that is not turned.** A body little of which turns about an
-  axis is tried as a profile pushed along a direction (`Base::Extruded`,
-  `plan/base.rs`). The directions come from measured area
-  (`base::directions`: for each plane normal and cylinder axis, the share
-  of the body's area that is an end across it or a wall along it); the
-  profile is what the walls along the direction enclose, each area kept by
-  the share of material a trial extrude of it finds. The best plan over
-  the turned axes and up to three directions wins (`convert::best_plan`).
-  It builds as a fixed plane, a dimensioned outline and an extrude by
-  `<Body>_H`; holes, pockets and pads on it are lumps as on a turned base.
-- **A prism's profile.** First from the lump's own faces seen along the
-  direction they share, or across the two flat sides of a plate; where
-  that makes no tool, from what a plane across a direction cuts of the
-  lump (`prism_of_section`): the cut must be the same at three places
-  along it. An ellipse is one sketch entity with two radii, two walls and
-  two half circles are a slot with `_W` and `_L`.
-- **A tool that makes more than its lump** (`plan/refine.rs`). A lump that
-  adds and has no tool is tried as the outline its walls enclose, pushed as
-  far as the lump goes; a tool kept although it missed some of its lump is
-  looked at again. Where all of the lump is in the tool and less than half
-  of the tool is beside the body, the tool is joined to the base before the
-  lumps the base has too much are read, so a flange's bolt holes or a
-  boss's bore get rows of their own. Faces of such lumps that lie on the
-  tool are explained like faces on the base.
-- **Equal lumps that are no turn of one another** (mirrored, as the two
-  flanges of a half casing) are sorted apart (`refine::kinds`): equal
-  volume, area and distance from the axis is not yet a row.
-- **Equal bodies** at unequal pitch are one pattern for each run of equal
-  pitch (`<Body>_Count1`, `<Body>_Angle2`, …); every copy is measured
-  against the imported body at its place, and where one is not it the
-  others are converted one by one. Bodies with parallel axes and no common
-  one in the file (bolts without their flange) are taken about the line
-  through the middle of their places.
-- Not made: a prism between two walls it does not end squarely on, where
-  no meridian area lies between them (a leaned strut between two cones
-  needs an extrude up to the walls); a `_Lean` value for a direction that
-  is neither along nor square to the axis (such a prism is built on a
-  fixed plane).
-## Holes and placements
-
-- A straight hole (`tools/hole.rs`) reaches past each wall by its rim's
-  run along the line, measured where the line crosses the wall's faces.
-  One that leans in a turned wall has `_Incline` (to the wall's tangent
-  along the axis) and `_Swing` (round the wall's normal, a compound angle)
-  as its parameters; `_Tilt` and `_Offset` follow from them.
-- A stepped bore (`tools/bore.rs`) is one feature: counterbore or spot
-  face (`_CBore_D`, `_CBore_H`), countersink (`_CSink_D`, `_CSink_Angle`),
-  counterdrill, a conical exit (`_Fan_Angle`, `_Fan_L`), a blind end
-  (`_Depth`, `_Tip_Angle`) and a round pin (`_D`, `_H`). Along the axis
-  from a flat face it is MitCad's `hole`, where that takes away the
-  measured volume; else a revolve cut about the bore's own line, every
-  point of its outline dimensioned.
-- Where a row's tools are (`plan/rows.rs`, built in `build/places.rs`):
-  - `Ring`: round the axis. A full turn is one circular pattern, a missing
-    place a suppressed element; equal steps over a part of the turn have
-    `_Pitch_Angle`; a place of its own is a seed of its own.
-  - `Field`: three or more equal rings at one pitch along the axis are one
-    row: `_N` round, `_Row_N` along, `_Pitch`, and `_Stagger` (the part of
-    a step each second ring is turned by). Places left out are skipped
-    copies.
-  - `Around`: rings round seats that are themselves round the axis, a
-    pattern of a pattern: `_Ring_N` in a ring, `_N` seats.
-  - `Grid`: places on a lattice across the axis: `_Pitch1`, `_Pitch2`,
-    and `_N1`, `_N2` where no place of the lattice is missing.
-- A lump cut by a sector plane keeps its angle from its tool, not from its
-  centre, so half holes at a sector's sides stay in their row.
-- Not made: several bores that meet in one lump (cross-drilled passages),
-  a slot that ends in a stop hole, and the check of through holes put off
-  to the end (each tool is still measured by a trial).
 ## Speed and budgets
 
 Where the time goes is measured, not guessed: `Lab::phase` sums wall
@@ -237,14 +246,26 @@ clock, calls and the time in them per phase (`plan` with `plan.roundings`,
 - **A base tried once**: the limits 0.5, 0 and 1 of `plan_inner` often
   fill the same areas; an attempt that would repeat one is left out.
 - **Lumps** are grouped by volume, area, place and number of faces before
-  their shapes are read; only the first of equal ones is read and traced
-  (`plan/lumps.rs`, `read`). The others have an empty `shape`.
+  their shapes are read; the first of equal ones is read and traced
+  (`plan/lumps.rs`, `read`), since only it is asked for its tools. The
+  others are read only where equal lumps can differ: in a sector (a plane
+  may have cut one: `Lump::cut`, a group of its own), and in a group whose
+  first is not its own mirror image in the plane through the axis and its
+  centre (`refine::own_mirror`): there the others may be mirrored, and the
+  first of each kind is traced. Elsewhere they have an empty `shape` and
+  count as turns of the first.
 - **The imported bodies** are deleted with their feature, which computes
   the design again; when the time left is shorter than that took, they are
   removed by a feature at the end instead (`imported` in the report).
 
-A time for the conversion (`Options::seconds`, 0: none) and for one body
-(`body_seconds`); a body gets its share of what is left, by its faces.
+There is one clock. Without a time (`Options::seconds` 0, the default
+of the program and of the corpus harness) only two fixed limits hold,
+each for kernel calls that can take minutes: taking roundings off group
+by group ends 40 s after the first try, and no further fillet is begun
+after 150 s (`set_fillet_seconds`, `MITCAD_RECOGNIZE_FILLET_SECONDS`).
+With a time for the conversion (`Options::seconds`) or for one body
+(`body_seconds`) a body gets its share of what is left, by its faces, and
+both limits end sooner when that share is used up.
 
 - After 0.6 of a body's time no new work is begun: no further axis or
   limit, no further lump (those not looked at stay plain solids), no
@@ -293,8 +314,8 @@ Fields are only added.
 | … `source`, `source_name`, `body`, `name` | the imported body and the new one |
 | … `result`, `reason` | `parametric`, `mixed` (plain solids, or a difference above 1e-4), `plain` (stays as imported, with the reason) |
 | … `copies` | how many equal bodies it stands for |
-| … `base` | `turned`, or `none` |
-| … `features[]` | `name`, `kind`, `count`, `diameter`, `tier` (`exact`; `undimensioned`: a sketch the solver took no dimensions for), `parameters`, `features` (kinds in timeline order), `miss` (the trial's), `verified` (`trial`, `body`) |
+| … `base` | `turned`, `extruded`, `path` (a tube), or `none` |
+| … `features[]` | `name`, `kind`, `count`, `diameter`, `tier` (`exact`, `section`, `undimensioned`, `approximate`, `frozen`), `parameters`, `features` (kinds in timeline order), `miss` (the trial's), `verified` (`trial`, `body`) |
 | … `fallbacks[]` | `what`, `to` (`plain solid`, `left out`, `undimensioned`), `why` |
 | … `dressups[]` | `kind`, `size`, `made`, `left`, `not_tried`, `reason` |
 | … `loose[]` | plain solids: `kind` (`added`, `removed`), `center`, `volume` |
@@ -309,3 +330,42 @@ parameters, features, plain solids, seconds), then per body its result,
 volumes, difference and seconds, each feature with its tier, what fell
 back and why, the plain solids (four of a kind, the rest summed), the
 notes, and the time that was not enough.
+
+## What it does not make
+
+Each of these is a result that is told in the report (a plain solid, a
+tier, a note), never a silent loss: the check measures every body.
+
+- **Chamfers as features with their distances**: a chamfer square to the
+  axis is a line of a turned outline or of a hole's sketch; one on an
+  edge of unknown size is fitted with equal distances; the chamfers of a
+  lug (`chamfer_lug`) stay plain solids.
+- **Fillets of a radius that changes along the edge**; a **weld bead** (a
+  rounding that adds material; one plain solid); a blend that swallowed a
+  face (the face is not in the file).
+- **Counted motifs inside one sketch**: labyrinth teeth, rings and the
+  waves of a corrugated strip are steps of one outline with shared values
+  (`_W<n>`, `_T<n>`), not a count N; rows on a pushed base are single
+  seeds, not linear patterns.
+- **Free-form walls as driven values**: a section's splines are fixed
+  points; chord and thickness are measured and told, not driven. A
+  twisted aerofoil vane is a loft only within 5e-5 of the body (tier
+  `approximate`), else a stored solid (tier `frozen`). Free forms are
+  read only on a turned base. A single free-form lump stays plain.
+- **Several bores that meet in one lump** (cross-drilled passages), a slot
+  that ends in a stop hole, and several holes for one lump where they
+  make less than 0.99 of it.
+- **A prism between two walls it does not end squarely on** where no
+  meridian area lies between them (a leaned strut between two cones needs
+  an extrude up to the walls); a `_Lean` for a direction neither along
+  nor square to the axis (such a prism is built on a fixed plane).
+- **Sketches the solver takes no dimensions for** (some turning ducts and
+  aerofoil sections; tier `undimensioned`).
+- **Relations the file does not tell**: a wall thickness is two radii
+  unless the outline repeats it; nothing is made symmetric because it
+  looks so.
+- **Large assemblies within five minutes**: a casing or liner of some
+  hundred faces takes minutes of booleans; with a time it ends as far as
+  it came (`corpus/RESULTS.md`).
+- A count edited in a sector can rebuild without moving the volume (the
+  new place lies outside the sector).
