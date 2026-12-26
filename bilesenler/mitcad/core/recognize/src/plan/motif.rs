@@ -292,7 +292,6 @@ struct Bump {
     /// Its edges in the loop: `len` from `first`, round the end.
     first: usize,
     len: usize,
-    way: usize,
     level: f64,
     /// Above the level or below it.
     up: bool,
@@ -360,7 +359,6 @@ fn bumps(rings: &[Vec<Edge>], way: usize) -> Vec<Bump> {
                     ring: r,
                     first,
                     len,
-                    way,
                     level,
                     up,
                     forward: run > 0.0,

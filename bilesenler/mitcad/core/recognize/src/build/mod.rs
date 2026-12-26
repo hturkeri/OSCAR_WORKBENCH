@@ -266,6 +266,10 @@ impl Builder<'_, '_> {
         from: f64,
         to: f64,
     ) -> Result<(), String> {
+        // A band of equal waves: one wave and a count.
+        if self.extruded_cells(frame, profile, from, to)? {
+            return Ok(());
+        }
         let cross = frame.cross_plane();
         let start = Plane {
             origin: crate::geom::add(cross.origin, crate::geom::mul(frame.axis.dir, from)),

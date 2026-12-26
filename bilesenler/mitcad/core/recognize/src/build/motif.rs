@@ -7,9 +7,9 @@
 use serde_json::{Value, json};
 
 use crate::arrangement::{Curve, P2};
-use crate::plan::base::turned_body;
+use crate::plan::base::{extruded_body, turned_body};
 use crate::plan::motif::{self, Motif};
-use crate::plan::{Profile, entities, tidy};
+use crate::plan::{Plane, Profile, entities, tidy};
 use crate::turned::Frame;
 
 use super::sketch::Share;
@@ -29,6 +29,46 @@ pub struct Counted {
 
 /// Volumes nearer than this share of the body are the same.
 const SAME: f64 = 1e-7;
+/// The same for a cell turned many times: its walls' angles and places
+/// are values rounded to the sixth decimal, and every copy has the
+/// rounding of the one. Still far inside what the check of the body asks.
+const ROUNDED: f64 = 5e-6;
+
+/// What is measured of a body to tell it from another with no boolean of
+/// faces that lie on one another, which gives no volume to trust: the
+/// measure of the check of the whole body, here ten times as near.
+struct Facts {
+    volume: f64,
+    area: f64,
+    center: crate::geom::Vec3,
+}
+
+fn facts(lab: &mut crate::lab::Lab, uid: &str) -> Result<Facts, String> {
+    lab.bodies()?
+        .into_iter()
+        .find(|b| b.uid == uid)
+        .map(|b| Facts {
+            volume: b.volume,
+            area: b.area,
+            center: b.center,
+        })
+        .ok_or_else(|| format!("{uid} is not there"))
+}
+
+fn alike(what: &str, a: &Facts, b: &Facts) -> Result<(), String> {
+    use crate::geom::{norm, sub};
+    let moved = norm(sub(a.center, b.center));
+    if (a.volume - b.volume).abs() > ROUNDED * b.volume
+        || (a.area - b.area).abs() > ROUNDED * b.area
+        || moved > ROUNDED * b.volume.cbrt().max(1.0)
+    {
+        return Err(format!(
+            "{what} is another: volume {} for {}, area {} for {}, {moved} mm off",
+            a.volume, b.volume, a.area, b.area
+        ));
+    }
+    Ok(())
+}
 
 impl Builder<'_, '_> {
     /// The turned base as an envelope and counted motifs on it. False
@@ -365,5 +405,162 @@ impl Builder<'_, '_> {
             &format!("{stem} sketch"),
             json!({"type": "sketch", "plane": plane, "entities": list, "constraints": ks, "dimensions": ds}),
         )
+    }
+}
+
+impl Builder<'_, '_> {
+    /// A pushed base whose outline is the same after a turn of 360°/N
+    /// about a point (a corrugated strip): one cell of it between two
+    /// cuts across the wall, pushed, and its copies round that point
+    /// joined to it; N is a parameter. The cell keeps its form when N
+    /// changes, so the band closes only at the N it was read with.
+    /// False where the outline is no such band or the features do not
+    /// measure as the outline pushed: nothing is left of the attempt.
+    pub fn extruded_cells(
+        &mut self,
+        frame: &Frame,
+        profile: &Profile,
+        from: f64,
+        to: f64,
+    ) -> Result<bool, String> {
+        if std::env::var_os("MITCAD_RECOGNIZE_NO_MOTIFS").is_some() {
+            return Ok(false);
+        }
+        let Some(cells) = motif::cells(profile) else {
+            return Ok(false);
+        };
+        let cross = frame.cross_plane();
+        let mark = self.lab.mark();
+        let want = extruded_body(self.lab, &cross, profile, from, to).and_then(|b| match &b[..] {
+            [one] => facts(self.lab, one),
+            _ => Err("several bodies".to_owned()),
+        });
+        self.lab.back(mark)?;
+        let Ok(want) = want else {
+            return Ok(false);
+        };
+        let used = self.names.used.clone();
+        let log = self.made.mark();
+        let made = self.cells(frame, &cells, from, to, want);
+        match made {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                crate::convert::trace(&format!("  cells: not taken: {e}"));
+                self.lab.back(mark)?;
+                self.names.used = used;
+                self.made.back(log);
+                self.pieces.clear();
+                self.counted.clear();
+                Ok(false)
+            }
+        }
+    }
+
+    fn cells(
+        &mut self,
+        frame: &Frame,
+        cells: &motif::Cells,
+        from: f64,
+        to: f64,
+        want: Facts,
+    ) -> Result<(), String> {
+        use crate::geom::{add, mul};
+        let cross = frame.cross_plane();
+        let start = Plane {
+            origin: add(cross.origin, mul(frame.axis.dir, from)),
+            ..cross
+        };
+        let plane = self.feature("base plane", start.fixed())?;
+        let from_mark = self.made.mark();
+        let mut shared = Vec::new();
+        let loose = self.made.undimensioned.len();
+        let sketch = self.outline("Wave", &plane, &cells.cell, cells.center, &mut shared)?;
+        if self.made.undimensioned.len() > loose {
+            return Err("the cell takes no dimensions".to_owned());
+        }
+        let held = self
+            .lab
+            .cad
+            .query(&json!({"query": "sketch", "uid": sketch}))?;
+        if held["dof"].as_u64() != Some(0) {
+            return Err(format!(
+                "the cell's sketch is not held: dof {}",
+                held["dof"]
+            ));
+        }
+        let regions = self.lab.regions(&sketch, &cells.cell.inside)?;
+        let h = self.length("H", to - from, "how far the outline is pushed")?;
+        let seed = self.feature(
+            "Wave",
+            json!({"type": "extrude", "profiles": regions, "operation": "new_body",
+                   "extent": {"type": "distance", "distance": h}}),
+        )?;
+        let first = self.lab.made(&seed)?;
+        let [first] = &first[..] else {
+            return Err("the cell is several bodies".to_owned());
+        };
+        let first = first.clone();
+        // The one cell is where the outline has it, and of its form.
+        let cell = facts(self.lab, &first)?;
+        let mark = self.lab.mark();
+        let plain =
+            extruded_body(self.lab, &cross, &cells.cell, from, to).and_then(|b| match &b[..] {
+                [one] => facts(self.lab, one),
+                _ => Err("the plain cell is several bodies".to_owned()),
+            });
+        self.lab.back(mark)?;
+        alike("the cell", &cell, &plain?)?;
+        let n = self.parameter(
+            "Wave_N",
+            format!("{}", cells.count),
+            "how many round the band",
+        )?;
+        let center = add(
+            start.origin,
+            add(mul(start.x, cells.center[0]), mul(start.y, cells.center[1])),
+        );
+        let pattern = self.feature(
+            "Wave row",
+            json!({"type": "circular_pattern",
+                   "objects": {"type": "features", "features": [seed]},
+                   "quantity": n, "angle": "360 deg",
+                   "axis": {"origin": center, "direction": frame.axis.dir}}),
+        )?;
+        let copies: Vec<String> = self
+            .lab
+            .uids()?
+            .into_iter()
+            .filter(|u| !self.before.contains(u) && *u != first)
+            .collect();
+        if !copies.is_empty() {
+            let def = |follow: bool| {
+                let mut d = json!({"type": "combine", "target": first, "tools": copies,
+                                   "operation": "join"});
+                if follow {
+                    d["tool_features"] = json!([pattern]);
+                }
+                d
+            };
+            let mark = self.lab.mark();
+            if self.feature("Wave join", def(true)).is_err() {
+                self.lab.back(mark)?;
+                self.feature("Wave join", def(false))?;
+            }
+        }
+        self.gather()?;
+        let [body] = &self.pieces[..] else {
+            return Err(format!("the cells leave {} bodies", self.pieces.len()));
+        };
+        let body = body.clone();
+        alike("the band", &facts(self.lab, &body)?, &want)?;
+        let made = self.made.since(from_mark);
+        self.counted.push(Counted {
+            name: "Wave".to_owned(),
+            kind: "wave",
+            count: cells.count,
+            parameters: made.parameters,
+            features: made.features,
+        });
+        Ok(())
     }
 }
