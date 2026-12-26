@@ -413,7 +413,8 @@ clock, calls and the time in them per phase (`plan` with `plan.roundings`,
 `check`, `retire`), the report has them per body, and
 `MITCAD_RECOGNIZE_TRACE=1` prints them and every call
 (`corpus/trace_times.py` sums a trace by kind of call, `--phases` per
-phase, `--slow <ms>` lists the calls that took longer).
+phase, `--slow <ms>` lists the calls that took longer, `--slowest <n>`
+the n longest with the phases they are in).
 
 - **Plain leftovers** (`convert/loose.rs`) of a kind go into few features:
   one alone, then twice as many each time while one boolean of several is
@@ -465,6 +466,41 @@ phase, `--slow <ms>` lists the calls that took longer).
   (`unlike_sides`); a side with less than a fifth of the least a piece
   must have costs no boolean of the two whole bodies.
 
+- **Another base only as far as it can be simpler**: once a plan
+  explains the whole body (less than 1e-4 of it left), the other limits
+  of `plan_inner` are only of use if they explain as much with less
+  (`Plan::better`). Such a reading runs under `Lab::only_simpler`: it
+  ends as soon as it has left more than the plan there is leaves
+  (`plan/lumps.rs`, `simpler`), and it reads no lump as a body of its
+  own (`Bench::composed`), which is the costliest tool to look for and
+  never a simple one. On a flow volume the limit 1 takes the chamber
+  itself out of the base; reading that lump as a group and looking for
+  a prism that fills it was a quarter of the conversion.
+- **What the shares tell is not measured again**: whether the body has
+  anything outside a base, and whether the base has anything the body
+  has not, decides which lumps are looked for at all. Each took a
+  boolean of the base and the whole body. The shares of the areas were
+  measured a little inside each area, so an area left out of the base
+  that holds material, or one in it that is not full, tells the same for
+  certain (`bench::certain`, `lumps_beside`): only where the shares do
+  not tell (a base that fills its areas wholly) the boolean is made.
+- **A trial tool's empty side**: a tool that takes material away should
+  share nothing with the body, one that adds nothing with the base, and
+  it lies face on face with it. The plain common volume (`interference`)
+  finds nothing of such two, rightly or not, so `Lab::overlap` always
+  went on to the boolean that tells. `Lab::clear_of` asks that boolean
+  at once and the plain common volume only where it fails: the same
+  answer, one boolean of the tool and the whole body less for every
+  tool tried.
+- **The check of a body against the imported one** (`unlike_whole`,
+  `Lab::alike`) asks what the two have in common (`intersect`) before
+  what the one leaves of the other (`cut`): two bodies that are alike
+  all over are what the cut fails on, after as long as the other takes.
+  For a body with a turned group the plain common volume is not asked
+  first: the group is made of its lump's own faces, and of two bodies
+  that lie on one another everywhere it finds nothing. The measure is
+  the same common volume of the two whole bodies as before.
+
 There is one clock. Without a time (`Options::seconds` 0, the default
 of the program and of the corpus harness) only two fixed limits hold,
 each for kernel calls that can take minutes: taking roundings off group
@@ -500,6 +536,14 @@ both limits end sooner when that share is used up.
 - `Options::progress` is told the body, its number and the phase at every
   change and twice a second, and stops the conversion by answering
   `false`: everything is undone and `convert` fails with `CANCELLED`.
+  A call of the document cannot tell where it is, and some take long
+  (the roundings of a body taken off in one `delete_face`, a boolean of
+  the made body and the imported one): while one runs a thread of the
+  conversion tells the progress once a second, with the phase and the
+  seconds so far (`Pulse`, `BEAT` in `lab.rs`), so the window that shows
+  it never stands still. An answer `false` to it stops the conversion
+  when the call is back; the document of the application gives the call
+  itself up on its Cancel.
 - The report says what the time cost: `budget` and `out_of_time` per
   body, a fallback "N lumps not looked at", dress-ups `not_tried`, the
   `reason` of a body that stays as imported.
@@ -560,9 +604,10 @@ Fields are only added.
 | … `base` | `turned`, `extruded`, `path` (a tube), or `none` |
 | … `features[]` | `name`, `kind`, `count`, `diameter`, `tier` (`exact`, `section`, `undimensioned`, `approximate`, `frozen`), `parameters`, `features` (kinds in timeline order), `miss` (the trial's), `verified` (`trial`, `body`) |
 | … `fallbacks[]` | `what`, `to` (`plain solid`, `left out`, `undimensioned`), `why` |
+| … `groups[]` | for each turned group among the features: `feature` (its name in `features[]`) and `rows[]`, the rows about the group's own axis: `name` (as their features and parameters are named, `CC_Group1_Vane1`), `kind`, `count` (in each place of the group), `diameter`, `tier` |
 | … `dressups[]` | `kind` (`fillet`, `chamfer`, `bead`), `size`, `made`, `left`, `not_tried`, `reason` |
 | … `loose[]` | plain solids: `kind` (`added`, `removed`), `center`, `volume` |
-| … `notes[]` | what was tried and left |
+| … `notes[]` | what was tried and left; the last ones sum `dressups[]` by kind and size: `fillets of 0.300 mm: 16 of 76 edges came back, 60 stay sharp (17 of them not tried)` |
 | … `volume`, `made_volume`, `area`, `made_area`, `difference` | of the imported and the new body; the material in only one of them over the body's volume |
 | … `parametric_share` | 1 less the plain solids' share of the volume |
 | … `seconds`, `phases[]` | what the body took, and where |
@@ -570,9 +615,11 @@ Fields are only added.
 
 `Report::text` is the same to read: a line for all (bodies by result,
 parameters, features, plain solids, seconds), then per body its result,
-volumes, difference and seconds, each feature with its tier, what fell
-back and why, the plain solids (four of a kind, the rest summed), the
-notes, and the time that was not enough.
+volumes, difference and seconds, each feature with its tier (a turned
+group is one feature; its rows follow it, further in, each with its
+count: `CC_Group1_Vane1: vane x8 [exact]`), what fell back and why, the
+plain solids (four of a kind, the rest summed), the notes, and the time
+that was not enough.
 
 ## What it does not make
 
