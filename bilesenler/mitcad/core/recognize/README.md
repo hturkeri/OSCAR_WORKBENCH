@@ -85,9 +85,9 @@ solid; only its count and angle are values).
 |---|---|
 | `geom.rs`, `arrangement.rs`, `curves.rs`, `turned.rs` | geometry without a document: surfaces, curves in a plane and the areas they part it into, free curves (chord, thickness, loops), meridians and roundings |
 | `lab.rs` | the document: commands, queries, trial features that are undone, volumes, sections of bodies (`Lab::section`), the times of the phases (`Lab::phase`), the time a body may take, progress and cancel |
-| `plan/` | what a body is made of: `base.rs` (`Base::Turned`, `Base::Extruded`, directions), `bench.rs` (how far a trial tool is from making a lump), `lumps.rs` (lumps, which are read, their rows), `refine.rs` (tools that make more than their lump, mirrored lumps), `rows.rs` (`Places`: where a row's tools are), `dressup_off.rs` (roundings taken off first), `profile.rs` (sketch planes and profiles), `mod.rs` (the plan about one axis or along one direction) |
+| `plan/` | what a body is made of: `motif.rs` (what repeats in an outline: bumps at one pitch, the cells of a band; no document), `base.rs` (`Base::Turned`, `Base::Extruded`, directions), `bench.rs` (how far a trial tool is from making a lump), `lumps.rs` (lumps, which are read, their rows), `refine.rs` (tools that make more than their lump, mirrored lumps), `rows.rs` (`Places`: where a row's tools are), `dressup_off.rs` (roundings taken off first), `profile.rs` (sketch planes and profiles), `mod.rs` (the plan about one axis or along one direction) |
 | `tools/` | one file per kind of tool: `hole.rs`, `bore.rs`, `turned.rs`, `prism.rs`, `freeform.rs` with `sweep.rs`, `helix.rs`, `loft.rs`, `frozen.rs`, and `tube.rs` (a whole body); each has its struct, its recogniser, its trial body and its builder; `mod.rs` has the `ToolKind` and `Recogniser` traits and the list `RECOGNISERS` |
-| `build/` | the features: `mod.rs` (parameters, planes, the base, the sector), `sketch.rs` (dimensioned sketches, outlines), `places.rs` (seeds, patterns and the boolean of a row) |
+| `build/` | the features: `mod.rs` (parameters, planes, the base, the sector), `sketch.rs` (dimensioned sketches, outlines), `places.rs` (seeds, patterns and the boolean of a row), `motif.rs` (a counted motif as its own feature and pattern) |
 | `convert/` | the whole design: `mod.rs` (the bodies in turn, their time, `best_plan`, equal bodies, the check), `ahead.rs` (plans made side by side), `dressup.rs` (fillets and chamfers), `loose.rs` (plain leftovers), `names.rs`, `report.rs` |
 | `corpus/` | synthetic test parts with ground truth and the harness that grades the converter on them (its `README.md`, `BASELINE.md`, `RESULTS.md`) |
 
@@ -102,6 +102,18 @@ Parameters are `<body>_<row>_<value>`: `Liner_Outer_Hole2_D`, `…_N`,
 named after its form (Liner, Swirler, Diffuser, Deflector, …). In a
 sketch `…_X1`, `…_R1` and so on are its distances along and off the axis;
 equal ones share a parameter.
+
+A row is named after what it is made as, with one exception that is
+measured (`convert/names.rs`, `jet`): a round pin (a hole tool that adds)
+on a turned base whose two ends both lie in the base's material, with a
+stretch of its line between them that lies in none, joins two regions of
+the body across a gap. A solid part has no reason for round bars between
+two walls at a hole's places; a flow volume has one, the fluid in a hole
+of the wall between two passages. Such a row is `…_Jet<n>` with `_D`,
+`_N`, `_X`, `_Angle`, and its kind in the report is "jet (a hole of the
+wall, as fluid)". A pin that stands on one wall stays `…_Pin<n>`. The
+rule is wrong for a solid part with round spokes between two rings: they
+are named jets. Nothing but the name follows from it.
 
 ## Bases and prisms
 
@@ -167,6 +179,26 @@ equal ones share a parameter.
     pattern of a pattern: `_Ring_N` in a ring, `_N` seats.
   - `Grid`: places on a lattice across the axis: `_Pitch1`, `_Pitch2`,
     and `_N1`, `_N2` where no place of the lattice is missing.
+  - A `Field` with one place round the axis is a linear pattern alone:
+    `_Row_N`, `_Pitch` and no `_N`. Rows with one place each that differ
+    only by equal steps of their offset from the axis (`side_by_side`)
+    are one row with a second direction: `_N1`, `_Pitch1` along,
+    `_N2`, `_Pitch2` across; one such line across is `_Row_N`, `_Pitch`.
+    So the bolt holes of a split line and the holes of a plate or a
+    bracket are linear patterns, never a ring of one or two.
+  - A hole square to a sector's cut plane is of the cut, not of the turn:
+    its row keeps only the places inside the sector, so the two halves of
+    a split casing have no `_N` of 2 that means nothing.
+  - Equal steps are a pattern only where they are most of the row: where
+    the runs of equal steps cover no more than half of the places
+    (`placed`), every place is a seed with its own `_<letter>_Angle`,
+    and `_D`, `_X` are shared. A full turn with places left out stays
+    one pattern with suppressed elements.
+- Drillings that meet in one lump (`tools/bore.rs`, `Meetings`): the
+  lump's round faces are sorted by the line they are about; each line is
+  a hole or a stepped bore of its own, and they are taken where their
+  union, joined and measured, makes the lump within 0.01 of it. Each has
+  its own `_D`, `_Depth`, `_Tilt`.
 - A lump cut by a sector plane keeps its angle from its tool, not from its
   centre, so half holes at a sector's sides stay in their row.
 
@@ -204,6 +236,27 @@ equal ones share a parameter.
   of a row of teeth), `…_T<n>` off it (a sheet's or a ring's thickness).
   Arcs of one radius share `…_Round<n>`. A step as large as a quarter of
   what the outline spans is a place of its own.
+- A **counted motif** (`plan/motif.rs`, `build/motif.rs`): where a turned
+  outline leaves a level line and comes back to it with the same run of
+  segments twice or more at one pitch, the
+  outline without them is the base and the one bump is a revolve of its
+  own (join for teeth and ribs, cut for grooves) with a linear pattern
+  along the axis: `…_Tooth_N`, `…_Tooth_Pitch`, `…_Tooth_X`, `_W`,
+  `_Tip_W`, `_H` (`…_Rib_…` for a square bump, `…_Groove_…` with
+  `_Depth`). It stays only where the body made so has the volume of the
+  plain outline's, shares all of it with that body (1e-7 of it) and its
+  sketches are fully held; else all of it is undone and the outline is
+  made as before. `MITCAD_RECOGNIZE_NO_MOTIFS` turns it off.
+- A **wavy band** (a pushed outline of two loops that both repeat round
+  one point, a corrugated strip) is cut between two corners into one
+  cell; the cell is pushed and turned `…_Wave_N` times about the centre
+  and the copies joined. The cell and the band are each taken where
+  their measured volume, area and centre are the plain outline's within
+  5e-6 (a boolean of faces that lie within the sixth decimal on one
+  another gives no volume to trust; these are the measures of the check
+  of the whole body).
+- A **half circle** in a turned outline has its centre held on the line
+  between its ends, which its radius alone does not do.
 
 ## Free-form vanes and tubes
 
@@ -343,18 +396,30 @@ tier, a note), never a silent loss: the check measures every body.
 - **Fillets of a radius that changes along the edge**; a **weld bead** (a
   rounding that adds material; one plain solid); a blend that swallowed a
   face (the face is not in the file).
-- **Counted motifs inside one sketch**: labyrinth teeth, rings and the
-  waves of a corrugated strip are steps of one outline with shared values
-  (`_W<n>`, `_T<n>`), not a count N; rows on a pushed base are single
-  seeds, not linear patterns.
+- **Counted motifs that are not one bump on one level**: rings stacked
+  along a cone or stepping obliquely (`stacked_ring_liner`), louvres whose
+  lips differ, a motif that repeats off the axis (a ring moved outward is
+  no revolve of the same sketch) and bumps of a pushed outline along a
+  straight line stay steps of one outline with shared values (`_W<n>`,
+  `_T<n>`). A wave's `_Wave_N` is not tied to the cell's angle: another N
+  rebuilds with cells that overlap or gap, the cell's own values must
+  follow by hand. A copy of a tooth or groove past the end of the part
+  rebuilds without changing it.
+- **Unequal spacing as one count**: a full turn with places left out is
+  one `_N` with suppressed elements, but a place off the lattice is a row
+  of its own (`flange_unequal_missing_bolt`: 12 with 2 left out, and one
+  apart), and places at chance angles are seeds, each with its angle.
+- **Two through drillings told from four radial holes**: holes that
+  meet on the axis of a turned body are the same solid either way; they
+  stay a ring of N radial holes (`injector_body`).
 - **Free-form walls as driven values**: a section's splines are fixed
   points; chord and thickness are measured and told, not driven. A
   twisted aerofoil vane is a loft only within 5e-5 of the body (tier
   `approximate`), else a stored solid (tier `frozen`). Free forms are
   read only on a turned base. A single free-form lump stays plain.
-- **Several bores that meet in one lump** (cross-drilled passages), a slot
-  that ends in a stop hole, and several holes for one lump where they
-  make less than 0.99 of it.
+- A slot that ends in a stop hole, and drillings that meet where one of
+  them is no hole or bore about a line (a milled pocket they open into)
+  or their union makes less than 0.99 of the lump.
 - **A prism between two walls it does not end squarely on** where no
   meridian area lies between them (a leaned strut between two cones needs
   an extrude up to the walls); a `_Lean` for a direction neither along

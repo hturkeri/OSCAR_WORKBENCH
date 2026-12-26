@@ -106,8 +106,17 @@ parameter, twice one, or a feature's diameter. It does not tell whether
 the right feature carries the value. `vol` is the kernel's volume of the
 imported body against the truth's: where it is large (walls with many
 small holes) the converter's own volume checks are as wrong. `--edit`
-sets up to three count parameters (`_N`) to N + 1 and tells how many
-rebuilt without a failed feature and with another volume. `--compare`
+sets up to three count parameters (`_N`, `_N1`, `_N2`) to N + 1 and
+tells how many rebuilt without a failed feature and with another volume;
+`+k sector` are those that rebuilt with the same volume in a body that is
+a sector (the new place lies outside it), which are told apart from
+failures. A truth count is also found as a product of two count
+parameters of one row (`_N` × `_Row_N`, `_N` × `_Ring_N`, `_N1` ×
+`_N2`), as a feature's count times the sector's share of the turn, and
+as the sum of the counts of features of one kind and diameter. The
+column `anon` is `a:n`: the user parameters whose names tell only a
+place in a sketch (`_X3`, `_R2`, `_W1`, `_T2`, `_Round1`, a bare number)
+against those that are named after what they are. `--compare`
 lists the cases whose grade, counts or time changed against an older
 `grades.json`, and exits with 1 when a grade went down.
 
@@ -154,6 +163,14 @@ Cases about another axis on purpose: `holes_radial_row_axis_z`,
 `swirler_radial_flat_vanes_axis_z` (Z), `holes_radial_row_axis_skew`
 (through (25, -40, 10) along (2, 1, 2)/3), `injector_body` and
 `banjo_fitting` (turned about Y).
+
+`make_extra.py` (same environment, `--out /home/user/corpus_r3`) makes
+cases for placements and drillings the main corpus has none of:
+`plate_hole_rows`, `bracket_hole_rows` (linear rows and a grid on a
+pushed base), `flow_volume_jets` (the fluid between two walls with the
+holes of the wall as round bars), `cross_drilled_block`,
+`cross_drilled_gallery`, `cross_drilled_tee` (drillings that meet). Run
+the harness on them with `--corpus /home/user/corpus_r3`.
 
 ## Adding a case
 
