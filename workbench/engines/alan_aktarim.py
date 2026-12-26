@@ -340,8 +340,11 @@ class Ag:
     n_hucre, n_yuz, n_ic_yuz; merkez (n,3), hacim (n,), boyut (n,) = cbrt(|hacim|);
     yamalar: [{"ad", "tur", "baslangic", "n_yuz", "sahip" (yüzün sahibi hücreler), "yuz_merkez" (n_yuz,3),
     "yuz_alan" (n_yuz,3; alan vektörü, akışkandan dışarı bakar), "yuz_yaricap" (n_yuz,; merkezden en uzak köşe)}].
+    `ag_oku(case, yuzler=True)` ise tüm yüzler de tutulur (sprey parçacıklarını hücreye yerleştirmek için):
+    yuz_merkez (n_yuz,3), yuz_alan (n_yuz,3; sahipten komşuya), sahip (n_yuz,), komsu (n_ic_yuz,); yoksa None.
     """
-    __slots__ = ("n_hucre", "n_yuz", "n_ic_yuz", "merkez", "hacim", "boyut", "yamalar")
+    __slots__ = ("n_hucre", "n_yuz", "n_ic_yuz", "merkez", "hacim", "boyut", "yamalar", "yuz_merkez", "yuz_alan",
+                 "sahip", "komsu")
 
 
 def _geometri(noktalar, ofset, bag, sahip, komsu, n_hucre):
@@ -420,8 +423,9 @@ def _sinir_yaricap(noktalar, ofset, bag, fc, n_ic):
     return np.sqrt(np.maximum.reduceat(np.einsum("ij,ij->i", v, v), o[:-1] - o[0]))
 
 
-def ag_oku(case) -> Ag:
-    """`case/constant/polyMesh` (ya da doğrudan polyMesh klasörü) -> Ag.  Okunamazsa AktarimHatasi."""
+def ag_oku(case, yuzler: bool = False) -> Ag:
+    """`case/constant/polyMesh` (ya da doğrudan polyMesh klasörü) -> Ag.  Okunamazsa AktarimHatasi.
+    `yuzler`: tüm yüz merkezleri / alan vektörleri ve sahip / komşu dizileri de Ag'de tutulur."""
     p = Path(case)
     d = p if p.name == "polyMesh" else p / "constant" / "polyMesh"
     yollar = {}
@@ -471,6 +475,11 @@ def ag_oku(case) -> Ag:
         y["yuz_alan"] = sf[s].copy()
         y["yuz_yaricap"] = yaricap[y["baslangic"] - len(komsu):y["baslangic"] - len(komsu) + y["n_yuz"]].copy()
     ag.yamalar = yamalar
+    if yuzler:
+        ag.yuz_merkez, ag.yuz_alan = fc, sf
+        ag.sahip, ag.komsu = np.asarray(sahip, np.int64), np.asarray(komsu, np.int64)
+    else:
+        ag.yuz_merkez = ag.yuz_alan = ag.sahip = ag.komsu = None
     return ag
 
 
@@ -1589,7 +1598,7 @@ def _kaynak_alanlari(zaman_dizini: Path, atlanan: list):
 
 
 def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, k=8,
-          geometri_takip="auto", etki=ETKI, tasima=None, duvar_ayir=True) -> dict:
+          geometri_takip="auto", etki=ETKI, tasima=None, duvar_ayir=True, bulut=True) -> dict:
     """Eski vakadaki (`src_case`, `src_time`) hacim alanlarını yeni vakanın (`dst_case`) ağına aktarır.
 
     Hedefte `dst_time` klasöründe aynı adlı dosyası (şablon: doğru sınır koşullarını taşır) olan her
@@ -1604,6 +1613,8 @@ def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, 
     araç için); verilirse küme saptama atlanır.  Vektör alanları ötelenir, döndürülmez.
     `duvar_ayir`: True = örnekleme noktasıyla arasına eski ağın duvar yüzü giren komşular enterpolasyona katılmaz
     (ince duvarın öte yanından değer alınmaz; rapor `n_duvar_ayrilan`); False = yalnız uzaklığa bakılır.
+    `bulut`: True = kaynak zamandaki sprey bulutları (`lagrangian/<bulut>`, damlacık paketleri) de yeni vakaya
+    aktarılır (`bulut_aktarim.py`; rapor `bulutlar`); bir bulut aktarılamazsa yalnız o bulut atlanır.
     Kullanılamaz girdi (ağ yok, alan yok, okunamayan biçim) -> AktarimHatasi.
     """
     t0 = time.time()
@@ -1653,8 +1664,10 @@ def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, 
     log(f"Alan aktarımı: eski ağ okunuyor ({src})")
     eski = ag_oku(src)
     _iptal_mi(cancel)
+    from . import bulut_aktarim
+    bulut_var = bool(bulut) and bulut_aktarim.bulut_var_mi(zaman_dizini)
     log(f"Alan aktarımı: yeni ağ okunuyor ({dst})")
-    yeni = ag_oku(dst)
+    yeni = ag_oku(dst, yuzler=bulut_var)
     _iptal_mi(cancel)
     takip = None
     if takip_iste:
@@ -1728,6 +1741,13 @@ def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, 
             atlanan.append({"ad": ad, "neden": f"{type(e).__name__}: {e}"})
             log(f"UYARI: {ad} atlandı: {type(e).__name__}: {e}")
 
+    bulut_rapor = []
+    if bulut_var:
+        log("Alan aktarımı: sprey bulutları (damlacık paketleri) aktarılıyor")
+        bulut_rapor, b_atlanan = bulut_aktarim.aktar_bulutlar(zaman_dizini, dst, str(dst_time), yeni, takip, log,
+                                                              cancel)
+        atlanan += b_atlanan
+
     aktarilan = {a["ad"] for a in alanlar}
     hedefte_kalan = sorted(
         (p.name[:-3] if p.name.endswith(".gz") else p.name) for p in hedef_dizini.iterdir()
@@ -1746,7 +1766,7 @@ def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, 
         "n_tasinan_hucre": int(takip.n_tasinan) if takip is not None else 0,
         "n_duvar_duzeltme": int(takip.n_duvar) if takip is not None else 0,
         "n_takip_geri_donen": int(takip.n_geri) if takip is not None else 0,
-        "alanlar": alanlar, "atlanan": atlanan, "aktarilmayan_hedef": hedefte_kalan, "uyarilar": uyarilar,
+        "alanlar": alanlar, "bulutlar": bulut_rapor, "atlanan": atlanan, "aktarilmayan_hedef": hedefte_kalan, "uyarilar": uyarilar,
         "sure_s": round(time.time() - t0, 3),
     }
     try:

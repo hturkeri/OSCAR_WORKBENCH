@@ -496,6 +496,11 @@ class OscarSolutionEngine(CellEngine):
             ctx.log(f"Geometri takibi: {len(rep.get('tasinan') or [])} taşınan bölge, "
                     f"{rep.get('n_tasinan_hucre', 0)} hücrenin kaynağı ötelendi, "
                     f"{rep.get('n_duvar_duzeltme', 0)} hücrede duvar uzaklığı korundu.")
+        for b in rep.get("bulutlar") or []:
+            ctx.log(f"Sprey bulutu {b.get('ad', '?')}: {b.get('n_yeni', 0)} / {b.get('n_eski', 0)} damlacık paketi "
+                    f"yeni analize aktarıldı" + (f" ({b.get('n_disarida')} paket yeni domainin dışında kaldı)"
+                                                 if b.get("n_disarida") else "")
+                    + "; enjeksiyon Kurulum'daki enjektörlerden t=0'dan başlar.")
         if atlanan:
             ctx.log("NOT: aktarılmayan alanlar (varsayılan değerleriyle kaldı): " + ", ".join(
                 f"{a.get('ad', '?')} ({a.get('neden', '')})" if isinstance(a, dict) else str(a) for a in atlanan[:30]))
