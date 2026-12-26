@@ -44,7 +44,7 @@ impl Builder<'_, '_> {
                 ..
             } => return self.grid(name, frame, row, *u, *v, *nu, *nv, missing),
         };
-        let runs = spans(angles);
+        let runs = placed(angles);
         for (k, span) in runs.iter().enumerate() {
             let label = if runs.len() == 1 {
                 name.to_owned()
@@ -525,6 +525,39 @@ pub fn spans(angles: &[f64]) -> Vec<Span> {
     out
 }
 
+/// The angles as the spans a row is built of: those of [`spans`], but
+/// each place on its own, in rising order, where the spans tell less
+/// than the angles do: more than half as many spans as places are equal
+/// steps by chance (two of eight holes half a turn apart), and a row of
+/// seeds with an angle each says what the row is.
+pub fn placed(angles: &[f64]) -> Vec<Span> {
+    let found = spans(angles);
+    let places: usize = found
+        .iter()
+        .map(|s| match s {
+            Span::Turn { count, missing, .. } => count - missing.len(),
+            Span::Arc { count, .. } => *count,
+        })
+        .sum();
+    if found.len() < 2 || 2 * found.len() <= places {
+        return found;
+    }
+    let mut each: Vec<f64> = Vec::new();
+    for a in angles {
+        if !each.iter().any(|b| near(*a, *b)) {
+            each.push(*a);
+        }
+    }
+    each.sort_by(|a, b| a.rem_euclid(TAU).total_cmp(&b.rem_euclid(TAU)));
+    each.into_iter()
+        .map(|first| Span::Turn {
+            first,
+            count: 1,
+            missing: Vec::new(),
+        })
+        .collect()
+}
+
 /// The angles as runs of equal pitch round the whole turn, the longest
 /// first: where each starts and how many it has.
 pub fn runs(angles: &[f64]) -> Vec<(f64, usize)> {
@@ -603,6 +636,21 @@ mod tests {
             matches!(s[0], Span::Arc { count: 5, pitch, first } if (pitch - deg(7.0)).abs() < 1e-12 && (first - deg(10.0)).abs() < 1e-12)
         );
         assert_eq!(s.len(), 2);
+        // Eight with nothing regular but by chance: eight seeds, in order.
+        let odd8: Vec<f64> = [0.0, 25.0, 70.0, 110.0, 180.0, 200.0, 275.0, 330.0]
+            .iter()
+            .map(|d| deg(*d))
+            .collect();
+        let each = placed(&odd8);
+        assert_eq!(each.len(), 8);
+        assert!(
+            each.iter()
+                .all(|s| matches!(s, Span::Turn { count: 1, .. }))
+        );
+        assert!(matches!(each[2], Span::Turn { first, .. } if (first - deg(70.0)).abs() < 1e-12));
+        // The bolt circle stays one ring and the moved one; a whole ring one.
+        assert_eq!(placed(&bolts).len(), 2);
+        assert_eq!(placed(&full).len(), 1);
         // Nothing regular: each on its own.
         let odd: Vec<f64> = [0.0, 25.0, 70.0, 110.0, 180.0, 200.0, 275.0, 330.0]
             .iter()
