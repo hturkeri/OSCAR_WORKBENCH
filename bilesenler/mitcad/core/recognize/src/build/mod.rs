@@ -136,6 +136,12 @@ pub struct Builder<'l, 'a> {
     pub counted: Vec<motif::Counted>,
     /// The parameters of the sector's start and angle, made once.
     pub sector_values: Option<(String, String)>,
+    /// Where the body's sector starts and ends, where it is one, and the
+    /// axis it is about.
+    pub span: Option<(f64, f64, crate::geom::Axis)>,
+    /// The parameter of how many such sectors make the whole turn, and
+    /// its value: where a whole number of them does.
+    pub sectors: Option<(String, usize)>,
 }
 
 /// How a sketch's values are named.
@@ -158,6 +164,8 @@ impl<'l, 'a> Builder<'l, 'a> {
             dress: sketch::Dressing::default(),
             counted: Vec::new(),
             sector_values: None,
+            span: None,
+            sectors: None,
         }
     }
 
@@ -308,6 +316,14 @@ impl Builder<'_, '_> {
         self.before = self.lab.uids()?;
         self.dress = sketch::Dressing::of(plan);
         let start = self.made.mark();
+        // A sector's values before the rows: their counts are told by them.
+        self.span = match &plan.base {
+            crate::plan::Base::Turned { sector, .. } => sector.map(|(a, b)| (a, b, frame.axis)),
+            crate::plan::Base::Extruded { .. } => None,
+        };
+        if let Some((from, to, _)) = self.span {
+            self.sector_span(from, to)?;
+        }
         plan.base.build(self)?;
         let mut base = self.made.since(start);
         let mut failed = Vec::new();
@@ -382,11 +398,100 @@ impl Builder<'_, '_> {
             }
             self.names.used.remove(&values.0);
             self.names.used.remove(&values.1);
+            if let Some((name, _)) = self.sectors.take() {
+                self.names.used.remove(&name);
+            }
         }
         let start = self.angle("Sector_Start", from, "where the sector starts")?;
-        let span = self.angle("Sector_Angle", to - from, "how far the sector goes")?;
+        // A whole number of them make the turn: the designer's value is
+        // how many, and the angle follows.
+        self.sectors = None;
+        let span = match whole_sectors(to - from) {
+            Some(n) => {
+                let sectors = self.parameter(
+                    "Sectors",
+                    format!("{n}"),
+                    "how many such sectors make the whole ring",
+                )?;
+                let span = self.parameter(
+                    "Sector_Angle",
+                    format!("360 deg / {sectors}"),
+                    "how far the sector goes: its share of the turn",
+                )?;
+                self.sectors = Some((sectors, n));
+                span
+            }
+            None => self.angle("Sector_Angle", to - from, "how far the sector goes")?,
+        };
         self.sector_values = Some((start.clone(), span.clone()));
         Ok((start, span))
+    }
+
+    /// The count of a run round the whole turn as a parameter. In a
+    /// sector a whole number of which make the turn, and where the count
+    /// is so many times a whole number: how many there are in one sector
+    /// (`<label>_N_Sector`, the value to edit), and the whole ring's
+    /// count as that times the sectors. `angle`: the parameter of the
+    /// first place's angle, which then counts from the sector's start
+    /// where the file has it there or half a step on (`quarter`: or a
+    /// quarter, as rings every other of which is half a step on lie
+    /// evenly in a sector).
+    pub fn round_count(
+        &mut self,
+        label: &str,
+        frame: &Frame,
+        count: usize,
+        comment: &str,
+        angle: Option<&str>,
+        quarter: bool,
+    ) -> Result<String, String> {
+        // A row about another axis (a group's own) is not the sector's.
+        let own = self
+            .span
+            .is_some_and(|(_, _, axis)| axis.same_line(frame.axis.origin, frame.axis.dir));
+        let per = self
+            .sectors
+            .clone()
+            .filter(|_| own)
+            .and_then(|(name, n)| Some((name, per_sector(count, n)?)));
+        let Some((sectors, per)) = per else {
+            return self.parameter(&format!("{label}_N"), format!("{count}"), comment);
+        };
+        let each = self.parameter(
+            &format!("{label}_N_Sector"),
+            format!("{per}"),
+            "how many in one sector",
+        )?;
+        let n = self.parameter(
+            &format!("{label}_N"),
+            format!("{each} * {sectors}"),
+            &format!("{comment}, in the whole ring: follows from the sector's"),
+        )?;
+        let (Some(angle), Some((from, _, _)), Some((start, _))) =
+            (angle, self.span, self.sector_values.clone())
+        else {
+            return Ok(n);
+        };
+        let list = self.lab.cad.query(&json!({"query": "parameters"}))?;
+        let list = list
+            .as_array()
+            .or_else(|| list["parameters"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let value = list
+            .iter()
+            .find(|p| p["name"] == angle)
+            .and_then(|p| p["value"].as_f64());
+        if let Some(phase) = value.and_then(|a| phase(a - from, count, quarter)) {
+            let expression = if phase == 0.0 {
+                start
+            } else {
+                format!("{start} + {phase} * 360 deg / {n}")
+            };
+            self.lab
+                .run(json!({"cmd": "set_parameter", "name": angle, "expression": expression}))?;
+        }
+        Ok(n)
     }
 
     /// Keeps bodies to the sector from one angle about the axis to
@@ -443,9 +548,74 @@ impl Builder<'_, '_> {
     }
 }
 
+/// How many sectors of this angle make the whole turn, where a whole
+/// number of two or more does.
+pub fn whole_sectors(span: f64) -> Option<usize> {
+    let n = (TAU / span).round();
+    (span > 0.0 && n >= 2.0 && (TAU / span - n).abs() < 1e-6).then_some(n as usize)
+}
+
+/// How many of `count` places round the whole turn lie in one of
+/// `sectors` sectors: none unless the count is so many times a whole
+/// number.
+pub fn per_sector(count: usize, sectors: usize) -> Option<usize> {
+    (sectors >= 2 && count >= sectors && count.is_multiple_of(sectors)).then(|| count / sectors)
+}
+
+/// The share of the step between `count` places round the turn that the
+/// first is on from where the sector starts (`a`, its angle from there),
+/// where the file has it at the start (0) or half a step on (0.5); with
+/// `quarter` a quarter or three quarters of a step on too.
+pub fn phase(a: f64, count: usize, quarter: bool) -> Option<f64> {
+    let step = TAU / count as f64;
+    let share = (a / step).rem_euclid(1.0);
+    let quarters: &[f64] = if quarter { &[0.25, 0.75] } else { &[] };
+    [0.0, 0.5, 1.0]
+        .iter()
+        .chain(quarters)
+        .find(|s| (share - **s).abs() * step < 2e-6)
+        .map(|s| s.rem_euclid(1.0))
+}
+
 /// In (-180°, 180°].
 pub fn positive_angle(a: f64) -> f64 {
     let a = a.rem_euclid(TAU);
     let a = if a > PI + 1e-9 { a - TAU } else { a };
     if a.abs() < 1e-9 { 0.0 } else { a }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sector_tells_how_many_make_the_ring_and_how_many_lie_in_one() {
+        assert_eq!(whole_sectors(TAU / 8.0), Some(8));
+        assert_eq!(whole_sectors(PI), Some(2));
+        // 43 degrees is no share of the turn; the whole turn is no sector.
+        assert_eq!(whole_sectors(43f64.to_radians()), None);
+        assert_eq!(whole_sectors(TAU), None);
+        assert_eq!(per_sector(24, 8), Some(3));
+        assert_eq!(per_sector(8, 8), Some(1));
+        assert_eq!(per_sector(10, 8), None);
+        assert_eq!(per_sector(4, 8), None);
+    }
+
+    #[test]
+    fn the_first_place_counts_from_the_sector_start_where_the_file_has_it_so() {
+        let deg = |d: f64| d.to_radians();
+        // 24 round, the sector from -22.5: the first at 0 is half a step on.
+        assert_eq!(phase(deg(0.0) - deg(-22.5), 24, false), Some(0.5));
+        // 8 round, the first on the sector's other plane: at the start.
+        assert_eq!(phase(deg(22.5) - deg(-22.5), 8, false), Some(0.0));
+        assert_eq!(phase(deg(-22.5) - deg(-22.5), 8, false), Some(0.0));
+        // 10 degrees on is no share the file shows: the angle stays.
+        assert_eq!(phase(deg(10.0) - deg(-22.5), 8, false), None);
+        // A quarter only for rings every other of which is turned on.
+        assert_eq!(phase(deg(1.875) - deg(-22.5), 48, false), None);
+        assert_eq!(phase(deg(1.875) - deg(-22.5), 48, true), Some(0.25));
+        // A millionth of a degree off is still it; a thousandth is not.
+        assert_eq!(phase(deg(1e-6) - deg(-22.5), 24, false), Some(0.5));
+        assert_eq!(phase(deg(1e-3) - deg(-22.5), 24, false), None);
+    }
 }

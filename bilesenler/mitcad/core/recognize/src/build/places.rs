@@ -66,17 +66,33 @@ impl Builder<'_, '_> {
                 count: if whole { count } else { 1 },
                 adds: row.adds,
             };
+            let from = self.made.parameters.len();
             let Seeds {
                 uids: seeds,
                 bodies,
             } = row.tool.kind().build(self, &seat, &mut shared)?;
             let mut pattern = None;
             if count > 1 {
-                let n = self.parameter(
-                    &format!("{label}_N"),
-                    format!("{count}"),
-                    "how many round the axis",
-                )?;
+                let n = if whole {
+                    // A group does not follow its angle: it stays.
+                    let angle = self
+                        .angle_of(&label, from)
+                        .filter(|_| !matches!(row.tool, crate::tools::Tool::Group(_)));
+                    self.round_count(
+                        &label,
+                        frame,
+                        count,
+                        "how many round the axis",
+                        angle.as_deref(),
+                        false,
+                    )?
+                } else {
+                    self.parameter(
+                        &format!("{label}_N"),
+                        format!("{count}"),
+                        "how many round the axis",
+                    )?
+                };
                 let objects = if bodies {
                     json!({"type": "bodies", "bodies": &seeds})
                 } else {
@@ -134,6 +150,16 @@ impl Builder<'_, '_> {
 }
 
 impl Builder<'_, '_> {
+    /// The parameter of a seed's angle about the axis, among those made
+    /// since `from`.
+    fn angle_of(&self, label: &str, from: usize) -> Option<String> {
+        let name = format!("{}_{label}_Angle", self.prefix);
+        self.made.parameters[from..]
+            .iter()
+            .find(|p| **p == name)
+            .cloned()
+    }
+
     /// A field: the seed, its copies along the axis and all of them round
     /// it. With a stagger a second seed one pitch on, turned by the share
     /// of the angle between two places, and each seed's copies two pitches
@@ -178,10 +204,15 @@ impl Builder<'_, '_> {
         // One place round the axis (a row along a split line): no count
         // round it, the copies along the axis are the row.
         let n = if count > 1 {
-            self.parameter(
-                &format!("{name}_N"),
-                format!("{count}"),
+            // Some left out: the seed stays where it is.
+            let first = Some(angle.as_str()).filter(|_| skipped.is_empty());
+            self.round_count(
+                name,
+                frame,
+                count,
                 "how many round the axis in a ring",
+                first,
+                (stagger - 0.5).abs() < 1e-6,
             )?
         } else {
             "1".to_owned()
@@ -393,10 +424,13 @@ impl Builder<'_, '_> {
             format!("{}", inner.len()),
             "how many round each seat",
         )?;
-        let n = self.parameter(
-            &format!("{name}_N"),
-            format!("{}", angles.len()),
+        let n = self.round_count(
+            name,
+            frame,
+            angles.len(),
             "how many seats round the axis",
+            None,
+            false,
         )?;
         let ring = self.feature(
             &format!("{name} ring"),
