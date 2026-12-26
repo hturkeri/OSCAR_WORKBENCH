@@ -10,7 +10,6 @@ use crate::arrangement::{MERGE, P2, dist};
 use crate::curves;
 use crate::geom::{LINEAR, Shape, Surface, Vec3, norm, sub};
 use crate::lab::Lab;
-use crate::plan::base::Base;
 use crate::plan::bench::Bench;
 use crate::plan::lumps::{Lump, difference};
 use crate::plan::profile::{Plane, Profile};
@@ -186,6 +185,33 @@ fn frozen(bench: &Bench, lab: &mut Lab, lump: &Lump, alive: &Alive) -> Option<(T
     (miss < 0.01).then_some((tool, miss))
 }
 
+/// The section pushed along a line that makes a lump whose prism has a
+/// spline in its profile: such a sketch takes no dimensions, a section
+/// held and scaled has its chord and thickness as values. None where
+/// the profile has no spline, the base is not turned, or no section
+/// makes the lump.
+pub fn section_for(
+    bench: &Bench,
+    lab: &mut Lab,
+    lump: &Lump,
+    own: &[usize],
+    profile: &Profile,
+) -> Option<(Tool, f64)> {
+    let splined = profile
+        .free
+        .iter()
+        .any(|f| matches!(f.shape, curves::Shape::Spline { .. }));
+    if !splined {
+        return None;
+    }
+    let mark = lab.mark();
+    let found = revive(bench, lab, lump)
+        .ok()
+        .and_then(|alive| super::sweep::strut(bench, lab, lump, own, &alive));
+    lab.back(mark).ok()?;
+    found
+}
+
 /// Lumps with free-form walls.
 pub struct FreeForms;
 
@@ -203,7 +229,7 @@ impl Recogniser for FreeForms {
             .any(|&i| lump.shape.faces[i].surface == Surface::Other);
         // Sections, pitches and the row's count are read about the axis of
         // a turned base: on a pushed base the lump stays as it is.
-        if partial || !free || !matches!(bench.form, Base::Turned { .. }) {
+        if partial || !free {
             return Ok(None);
         }
         let mark = lab.mark();

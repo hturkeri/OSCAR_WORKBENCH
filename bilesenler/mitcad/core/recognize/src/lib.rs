@@ -10,6 +10,7 @@ mod curves;
 mod geom;
 mod lab;
 mod plan;
+mod surfaces;
 mod tools;
 mod turned;
 

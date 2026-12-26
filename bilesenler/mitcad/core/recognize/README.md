@@ -70,12 +70,15 @@ with trial features that are undone again.
 
 A body no base explains whose faces are a chain of cylinders and bends is
 made as a tube (`tools/tube.rs`), taken when the pipe measures as the
-body. Equal bodies round the engine's axis are made once and patterned.
+body; one that is a single free-form solid whose sections are alike (a
+blade) as a loft through them (`loft::solid`). Equal bodies round the engine's axis are made once and patterned.
 A body is read once.
 
 How far a feature is parametric is its **tier** in the report: `exact`
-(drawn, every value named), `section` (the profile is a cut of the lump,
-held as drawn; counts, angles, heights, pitches are values),
+(drawn, every value named), `section` (the profile is a cut of the lump
+or a curve of the file's own surface, its shape held as drawn; counts,
+angles, heights, pitches, and chord, thickness, stagger and twist are
+values; its bound is in "Free-form vanes and tubes"),
 `undimensioned` (a sketch the solver took no dimensions for),
 `approximate` (a loft through sections, near the lump), `frozen` (a stored
 solid; only its count and angle are values).
@@ -85,9 +88,10 @@ solid; only its count and angle are values).
 | module | what |
 |---|---|
 | `geom.rs`, `arrangement.rs`, `curves.rs`, `turned.rs` | geometry without a document: surfaces, curves in a plane and the areas they part it into, free curves (chord, thickness, loops), meridians and roundings |
+| `surfaces.rs` | the B-spline surfaces of a body read from its BRep text, where its faces are: points, curves across a surface (`Patch::iso`), how far a point is from it (`Patch::distance`) |
 | `lab.rs` | the document: commands, queries, trial features that are undone, volumes, sections of bodies (`Lab::section`), the times of the phases (`Lab::phase`), the time a body may take, progress and cancel |
 | `plan/` | what a body is made of: `motif.rs` (what repeats in an outline: bumps at one pitch, the cells of a band; no document), `base.rs` (`Base::Turned`, `Base::Extruded`, directions), `bench.rs` (how far a trial tool is from making a lump), `lumps.rs` (lumps, which are read, their rows), `refine.rs` (tools that make more than their lump, mirrored lumps), `rows.rs` (`Places`: where a row's tools are), `dressup_off.rs` (roundings taken off first), `profile.rs` (sketch planes and profiles), `mod.rs` (the plan about one axis or along one direction) |
-| `tools/` | one file per kind of tool: `hole.rs`, `bore.rs`, `turned.rs`, `prism.rs`, `freeform.rs` with `sweep.rs`, `helix.rs`, `loft.rs`, `frozen.rs`, `group.rs` (a lump that is a body of its own), and `tube.rs` (a whole body); each has its struct, its recogniser, its trial body and its builder; `mod.rs` has the `ToolKind` and `Recogniser` traits and the list `RECOGNISERS` |
+| `tools/` | one file per kind of tool: `hole.rs`, `bore.rs`, `turned.rs`, `prism.rs`, `freeform.rs` with `sweep.rs`, `helix.rs`, `loft.rs`, `frozen.rs` (and `skin.rs`: the sections a body's surfaces are a stack of; `placed.rs`: a body made along the model's axes, scaled and moved to its place), `group.rs` (a lump that is a body of its own), and `tube.rs` (a whole body); each has its struct, its recogniser, its trial body and its builder; `mod.rs` has the `ToolKind` and `Recogniser` traits and the list `RECOGNISERS` |
 | `build/` | the features: `mod.rs` (parameters, planes, the base, the sector), `sketch.rs` (dimensioned sketches, outlines), `places.rs` (seeds, patterns and the boolean of a row), `motif.rs` (a counted motif as its own feature and pattern) |
 | `convert/` | the whole design: `mod.rs` (the bodies in turn, their time, `best_plan`, equal bodies, the check), `ahead.rs` (plans made side by side), `dressup.rs` (fillets and chamfers), `loose.rs` (plain leftovers), `names.rs`, `report.rs` |
 | `corpus/` | synthetic test parts with ground truth and the harness that grades the converter on them (its `README.md`, `BASELINE.md`, `RESULTS.md`) |
@@ -425,16 +429,96 @@ and centre within 1e-3, or what the bench leaves) is taken.
 
 | tier | made as | parameters | file |
 |---|---|---|---|
-| section | the lump's cross-section, held as drawn, extruded along the axis, a radius or its own direction and cut to the passage | count, angle, position, height, stagger about the stacking line, lean | `sweep.rs` |
+| section | the lump's cross-section, its shape held as drawn, made along the model's axes, scaled to its chord and thickness, turned and moved to its place, and cut to the passage | count, angle, position, height, chord, thickness, stagger about the stacking line, lean | `sweep.rs` |
 | section | the meridian section swept as a helix | count, angle, pitch, turn | `helix.rs` |
-| approximate | a loft through sections along the radius, drawn alike, only where it is within 5e-5 of the body | count, angle, the stations' radii (chord and stagger of each in the comments) | `loft.rs` |
+| section | a loft through curves of the file's own surfaces, as many as bring its faces within 2e-5 mm of the file's; one section sketch turned and scaled where the sections are alike | count, angle, twist and chord at hub and tip (and each station's step off the even run), thickness, the heights of the first and the last station | `loft.rs`, `skin.rs` |
+| approximate | a loft through sections cut along the radius, drawn alike, only where it is within 5e-5 of the body | count, angle, the stations' radii (chord and stagger of each in the comments) | `loft.rs` |
 | frozen | the lump's own solid stored once and patterned: the count is a parameter, the shape is not | count, angle | `frozen.rs` |
 
-The report's `tier` of a feature says which. The section's splines are
-fixed points, not dimensions: chord and thickness are measured
-(`curves::chord`, `curves::thickness`) and told, not driven. A single
-free-form lump stays a plain leftover (a bead along an edge is a pipe:
-"Fillets, chamfers and turned outlines").
+The report's `tier` of a feature says which, its `kind` how ("vane of
+free-form section, held as drawn and scaled", "lofted vane, one section
+turned and scaled").
+
+**The bound of tier `section`.** A feature with a free-form wall is
+`section` only where what it makes is the file's shape as nearly as an
+exact prism is: by volume, area and centre of its lump within 1e-4
+(`loft::NEAR`, the share below which `Bench::first` takes a prism as
+made), and, for a loft, every point of a 64 x 32 grid on each of its
+free-form faces within 2e-5 mm of the file's surfaces (`loft::OFF`,
+which is `curves::CHAIN`: what a chain of arcs may be from the curve it
+stands for in an exact profile). The distance is measured on the trial
+loft, which is undone: its BRep is read (`surfaces.rs`) and each grid
+point taken to the nearest point of the file's surfaces
+(`Patch::distance`). A pushed section needs no such grid: its walls are
+the file's curve pushed. What misses the bound stays `approximate` or
+`frozen`; nothing is called `section` by its looks.
+
+**A section with values** (`Strut::build_scaled`). A spline held in a
+sketch takes no dimension, and MitCad's `scale` of a body goes along the
+model's axes only. So the section is drawn once on the model's plane
+about its stacking point with its chord along X (every point fixed where
+the file has it, not at a round value near it), pushed along Z, scaled
+by `<row>_Chord / <chord as read>` along X and `<row>_Thickness /
+<thickness as read>` along Y, turned about Z by `<row>_Stagger` (a
+radial strut) or `<row>_Vane_Angle` (a vane along the axis), leaned
+(`_Lean`, `_Lean_R`), moved to `<row>_X` or `<row>_R`, put in its place
+by one fixed move and turned about the axis by `<row>_Angle`. The shape
+of the outline is held; its chord, thickness, stagger and place are
+driven. On a base that is not turned (aerofoil pins on a plate) nothing
+is told about an axis: after the stagger the body is turned as its
+plane lies and moved by `_At_X`, `_At_Y`, `_At_Z` along the model's
+axes. A prism whose outline has a spline is made this way too
+(`freeform::section_for`), since its sketch would take no dimensions.
+Where the scaled build fails, the section is drawn where it stands as
+before and the report says `undimensioned`.
+
+**A twisted vane** (`loft::skinned`). The file's faces of a lofted vane
+are B-spline surfaces whose curves across the stacking direction are
+plane sections (`Stacked::read` finds the direction and tells it for
+every face, flat within 1e-6). These curves are drawn as splines with
+the file's own poles and knots (`Stacked::section`), at 3, 5, 9, 17, 33
+equal heights, until the loft through them is within `OFF`. MitCad's
+loft through three or more sections is a piecewise cubic by the
+distance between the sections' centres, the file's (OpenCASCADE's) one
+polynomial through its sections: the two are not the same surface for
+any count, they come together as the count grows. Measured, largest
+distance of the made faces from the file's:
+
+| route | `swirler_aerofoil_vanes_twisted` | `ogv_twisted` |
+|---|---|---|
+| cuts of the lump drawn alike (the old way), per vane by volume | 3.9e-5 | 2.4e-5 |
+| the file's curves, 3 sections | 2.0e-4 mm | 2.4e-5 mm |
+| 5 sections | 2.5e-5 mm | 3.0e-6 mm (taken) |
+| 9 sections | 3.0e-6 mm (taken) | |
+| 17 sections | 4.5e-7 mm | |
+| ruled through 3 sections | 5.7e-2 mm | |
+
+Rails were not taken: MitCad's rails bend its own interpolation, they
+do not make it the file's. Where every section is the first one turned
+and scaled about one point (`skin::alike`, within 1e-6 mm), the loft is
+made from one sketch (`Twisted`): the seed pushed 1 mm, a copy lifted
+to each station, scaled, turned and, where the stacking points do not
+lie on one line, shifted; the loft goes through the copies' faces and
+the copies are removed. The values: `<row>_Twist_Hub`, `_Twist_Tip`,
+`_Chord_Hub`, `_Chord_Tip`, `_Thickness`, `_S_Hub`, `_S_Tip`; a station
+between them stands at an equal step and has the even run of twist and
+chord plus its own `_S<k>_Twist`, `_S<k>_Chord` (what the file's
+station is off the even run: nothing where the file's twist is even).
+The count of stations is chosen when the file is read; it is not a
+value. Where the sections are not alike each is drawn as it is and the
+values are the row's count, angle and heights. Where the surfaces are
+no stack of plane sections the cuts drawn alike are tried as before
+(tier `approximate`).
+
+A body that is one free-form solid with nothing else on it and no base
+(a single blade) is made the same way (`loft::solid`, from
+`tube::body`): its stacking direction is read from its own faces, the
+values are as above with `_At_X`, `_At_Y`, `_At_Z` for its place; it is
+taken where its faces are within `OFF` and the body within 1e-4.
+
+A lump with a free-form face that no tool makes stays a plain leftover
+(a bead along an edge is a pipe: "Fillets, chamfers and turned
+outlines").
 
 A strut that ends on walls it is not square to (a diffuser strut between
 two cones) has its ends on the walls' own faces, where the bench's
@@ -446,7 +530,8 @@ the passage has `<row>_Lean` (0 deg as read) and `<row>_Lean_R`, as a
 leaned one has: it is pushed through the walls and cut to them, so it
 can be leaned afterwards.
 
-The sections of a loft are drawn alike (`loft::alike`). The kernel gives
+Where the file's surfaces are no stack of sections, the sections of a
+loft are cuts drawn alike (`loft::alike`). The kernel gives
 each cut of a twisted vane splines of its own degree and knots, and a
 loft relates the points of its sections by their curves' parameters:
 through the cuts as they come the loft does not get nearer the vane with
@@ -764,15 +849,21 @@ tier, a note), never a silent loss: the check measures every body.
   the sector's start nor half a step in keep `_N` or a number. Some
   counts the kernel does not rebuild (a boss row or a group at three in
   a sector that held one: the sector cut turns inside out).
-- **Free-form walls as driven values**: a section's splines are fixed
-  points; chord and thickness are measured and told, not driven. MitCad
-  has no sketch dimension that scales a held spline: `sketch.scale` is an
-  edit made once, not a value, and the feature `scale` of a body takes
-  parameters but scales along the model's axes only (a vane would have
-  to be made lying along them, scaled and moved to its place; not done).
-  A twisted aerofoil vane is a loft only within 5e-5 of the body (tier
-  `approximate`), else a stored solid (tier `frozen`). Free forms are
-  read only on a turned base. A single free-form lump stays plain.
+- **The shape of a free-form wall as driven values**: a section's
+  outline is held as drawn; its chord, thickness, stagger, twist and
+  place are values, its camber and the curve itself are not (MitCad has
+  no dimension on a held spline). The number of a loft's stations is
+  chosen at conversion. A twisted vane whose surfaces are no stack of
+  plane sections is a loft only within 5e-5 of the body (tier
+  `approximate`), else a stored solid (tier `frozen`). Aerofoil pins on
+  a pushed base are each a feature of their own, not one row with a
+  count. A body without a base that is one free-form solid is made only
+  where its sections are one outline turned and scaled; a transition
+  from a round to a rectangle (`transition_round_to_rect`: two walls,
+  sections that are not alike) stays the imported solid. A plate whose
+  pins are taller than it is thick (`plate_aerofoil_pins_tall`) is read
+  with the pins as the base and stays plain ("the features give 2
+  separate bodies").
 - A slot that ends in a stop hole, and drillings that meet where one of
   them is no hole or bore about a line (a milled pocket they open into)
   or their union makes less than 0.99 of the lump.

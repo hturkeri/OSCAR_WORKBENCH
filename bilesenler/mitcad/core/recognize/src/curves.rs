@@ -119,7 +119,8 @@ pub fn free(entity: &Value) -> Option<Free<P2>> {
     }
 }
 
-fn splined(control: Vec<P2>, weights: Vec<f64>, knots: Vec<f64>, degree: usize) -> Free<P2> {
+/// A spline of the kernel's own poles and knots, with points along it.
+pub fn splined(control: Vec<P2>, weights: Vec<f64>, knots: Vec<f64>, degree: usize) -> Free<P2> {
     let (from, to) = (knots[degree], knots[control.len()]);
     let points = (0..=POINTS)
         .map(|k| {

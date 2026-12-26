@@ -715,13 +715,21 @@ impl Recogniser for Prisms {
         own: &[usize],
         partial: bool,
     ) -> Result<Option<Proposal>, String> {
-        Ok(bench
-            .prism(lab, lump, own, partial)
-            .map(|(tool, measured)| Proposal {
-                tools: vec![tool],
-                miss: 0.0,
-                measured,
-            }))
+        let found = bench.prism(lab, lump, own, partial);
+        // A profile with a spline has no dimensions to give: as a section
+        // held and scaled (`sweep.rs`) its chord and thickness are values.
+        let found = match found {
+            Some((Tool::Prism(p), measured)) if !partial => {
+                super::freeform::section_for(bench, lab, lump, own, &p.profile)
+                    .or(Some((Tool::Prism(p), measured)))
+            }
+            found => found,
+        };
+        Ok(found.map(|(tool, measured)| Proposal {
+            tools: vec![tool],
+            miss: 0.0,
+            measured,
+        }))
     }
 }
 
