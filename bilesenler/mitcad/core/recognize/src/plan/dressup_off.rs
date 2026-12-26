@@ -524,7 +524,21 @@ pub fn restored(shape: &Shape, feature: &str, roundings: &[&Rounding], all: &[Ro
             .filter(|f| f.name.starts_with(&own))
             .map(|f| (f.min, f.max)),
     );
-    let were = join(&mut roundings.iter().map(|r| (r.min, r.max)));
+    // What the feature must bring back: the roundings of its edges and
+    // those of their size that hang on them without an edge of their
+    // own (where the file's fillet ran on over a neighbour).
+    let were = join(
+        &mut roundings.iter().map(|r| (r.min, r.max)).chain(
+            all.iter()
+                .filter(|r| {
+                    r.sharp.is_empty()
+                        && roundings
+                            .iter()
+                            .any(|m| m.cluster == r.cluster && (m.radius - r.radius).abs() < LINEAR)
+                })
+                .map(|r| (r.min, r.max)),
+        ),
+    );
     let whole = join(
         &mut roundings.iter().map(|r| (r.min, r.max)).chain(
             all.iter()

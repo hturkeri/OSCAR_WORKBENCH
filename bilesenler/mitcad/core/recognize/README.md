@@ -179,8 +179,13 @@ equal ones share a parameter.
   touched a face that was taken off. The fillets go on those edges
   (`convert/dressup.rs`), one feature and one parameter `…_Fillet<n>` for
   a radius, and a fillet is kept only where its faces lie where the
-  roundings were: their box holds the roundings' own and lies within
-  that of the roundings and of what hung on them (corners, run-outs).
+  roundings were: their box holds that of the roundings and of those of
+  their size that hung on them without an edge of their own (where the
+  file's fillet ran on over a neighbour), and lies within that of the
+  roundings and of all that hung on them (corners, run-outs). What
+  hangs together with roundings that stay sharp stays sharp with them,
+  so the plain solid holds the whole of it and not a sliver beside a
+  fillet.
   Edges are named without the pieces of their walls (`#k`), so a fillet
   finds them again when a count changes. An edge that only grew at its
   end when the roundings went (a sector's side), or that reaches more
@@ -194,8 +199,11 @@ equal ones share a parameter.
   flange a boss' foot fillet crosses) is an arc of the turned outline:
   where most of each such ring is there, the other roundings are taken
   off first, and the rings stay where the body heals and each then goes
-  all the way round (or from one side of a sector to the other). Else
-  all go as before.
+  all the way round (or from one side of a sector to the other), and
+  where the fillets that ran over them come back: of each kind of
+  rounding that touches a ring one is taken off alone, and a fillet on
+  the edge that then stands there must give the volume back without a
+  warning. Else all go as before.
 - The **seed's dress-ups**: a boss' foot fillet and the roundings and
   chamfers of an extruded row's edges are made on the seed, as
   `<row>_Fillet`, `<row>_Chamfer` (`_Chamfer_D2`), and go into the row's
@@ -383,10 +391,13 @@ tier, a note), never a silent loss: the check measures every body.
   hole's sketch, with its own values there. A chamfer strip the body
   does not heal without stays in a plain solid.
 - **Fillets the kernel does not make as the file has them**: a foot
-  fillet that runs over another rounding's arc (the 2 mm fillet of the
-  casing's boss on the 2.5 mm arc of its flange) comes out of MitCad's
-  kernel with a warning and another volume; it is refused and stays a
-  plain solid. Roundings on a lump no feature was found for stay in that
+  fillet that runs over another rounding's arc and on up the wall behind
+  it (the 2 mm fillet of the casing's boss in `assy_reverse_flow_*`,
+  which climbs the 2.5 mm arc of the flange and fills the gap between
+  boss and flange) comes out of MitCad's kernel with a warning and
+  another volume, or only at the boss' foot; it is refused ("the fillet
+  is not where the rounding was") and stays, with the arc, one plain
+  solid. Roundings on a lump no feature was found for stay in that
   lump's plain solid ("no edge found"). A fillet whose radius changes
   other than evenly from one end to the other; a bead that is not round
   or not centred on its edge; a blend that swallowed a face (the face is

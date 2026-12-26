@@ -191,6 +191,8 @@ pub fn fillets(
     let nearer = |now: f64, before: f64| (now - info.volume).abs() < (before - info.volume).abs();
     let mut guessed: Vec<(usize, String)> = Vec::new();
     let (mut number, mut bevels, mut beads) = (0, 0, 0);
+    // The clusters a fillet was refused in.
+    let spoilt: std::cell::RefCell<Vec<usize>> = std::cell::RefCell::new(Vec::new());
     let plain = if plan.rest.is_empty() {
         ""
     } else {
@@ -231,7 +233,23 @@ pub fn fillets(
             continue;
         }
         let shape = lab.shape(body)?;
-        let (edges, none, done) = group.edges(&shape);
+        let (mut edges, mut none, done) = group.edges(&shape);
+        // What hangs together with roundings that stay sharp stays with
+        // them: the plain solid then holds the whole of it as the file
+        // has it, not a sliver beside a fillet.
+        let all = edges.len();
+        edges.retain(|e| {
+            !e.faces
+                .iter()
+                .any(|&k| spoilt.borrow().contains(&group.faces[k].cluster))
+        });
+        if edges.len() < all {
+            none += all - edges.len();
+            r.notes.push(format!(
+                "{what} of {radius:.3} mm: {} edges stay sharp: they hang together with roundings that stay sharp",
+                all - edges.len()
+            ));
+        }
         trace(&format!(
             "  {what} of {radius}: {} sharp edges, {} edges stand there, {none} have none, {done} are made; the body has {}",
             group.sharp.len(),
@@ -423,6 +441,9 @@ pub fn fillets(
             match why {
                 Some(why) => {
                     lab.back(at)?;
+                    spoilt
+                        .borrow_mut()
+                        .extend(group.were(edges).iter().map(|x| x.cluster));
                     Err(why)
                 }
                 None => Ok(()),
