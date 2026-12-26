@@ -14,8 +14,8 @@ from pathlib import Path
 from workbench.core import fsutil
 from workbench.core.registry import CellType
 
-from .base import (CellEngine, EngineContext, EngineError, EngineResult, IS_WINDOWS, check_cancel, guarded, launch_gui,
-                   read_json_atomic, run_process, upstream_output, write_json_atomic)
+from .base import (CellEngine, EngineCancelled, EngineContext, EngineError, EngineResult, IS_WINDOWS, check_cancel,
+                   guarded, launch_gui, read_json_atomic, run_process, upstream_output, write_json_atomic)
 from . import freestream as fsx
 from .foamtools import has_polymesh, patches_of, polymesh_dir
 from .oscar_common import (foamstudio_command, foamstudio_env, app_cmd, find_installation, gui_dir, load_foamstudio, native, require_installation,
@@ -622,11 +622,43 @@ class OscarSetupEngine(CellEngine):
     def save_path(self, ctx) -> Path:
         return ctx.workdir / "edit_save.json"
 
+    # Vaka yazımı (ağ kopyası + alanlar) büyük ağda uzun sürer; edit() arayüz iş parçacığında çağrıldığı için
+    # denetleyici bunu önce işçi iş parçacığında koşturur (edit_prepare), edit() hazır vakayı açar.
+    edit_prepare_label = "case hazırlanıyor"
+
+    def edit_prepare_needed(self, ctx) -> bool:
+        return self.reusable_case(ctx) is None
+
+    def edit_prepare(self, ctx) -> None:
+        self._prepared = None
+        try:
+            r = self.prepare_case(ctx, for_edit=True)
+        except EngineCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - edit() aynı iletiyle bildirir
+            r = exc
+        self._prepared = (self._prepared_key(ctx), r)
+
+    def _prepared_key(self, ctx) -> tuple:
+        case = ctx.workdir / "case"
+        return str(ctx.workdir), self._input_signature(ctx), _stamp(case / "foamstudio.json")
+
+    def _take_prepared(self, ctx) -> dict | None:
+        """edit_prepare'in sonucu (bir kez kullanılır); o zamandan beri girdi ya da vaka değiştiyse None."""
+        prepared, self._prepared = getattr(self, "_prepared", None), None
+        if prepared is None or prepared[0] != self._prepared_key(ctx):
+            return None
+        if isinstance(prepared[1], Exception):
+            raise prepared[1]
+        return prepared[1]
+
     def edit(self, ctx):
-        r = self.reusable_case(ctx)
-        if r is not None:
-            ctx.log("Vaka son yazıldığından beri değişmedi; yeniden kurulmadan açılıyor.")
-        else:
+        r = self._take_prepared(ctx)
+        if r is None:
+            r = self.reusable_case(ctx)
+            if r is not None:
+                ctx.log("Vaka son yazıldığından beri değişmedi; yeniden kurulmadan açılıyor.")
+        if r is None:
             r = self.prepare_case(ctx, for_edit=True)   # EngineError -> arayüzde anlaşılır ileti
         self.save_path(ctx).unlink(missing_ok=True)
         env = foamstudio_env(ctx.settings, r["inst"], cores=_downstream_cores(ctx))

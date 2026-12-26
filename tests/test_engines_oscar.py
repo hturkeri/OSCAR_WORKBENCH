@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from test_engines_common import (CellType, MESHER, SOLVER, make_cell, make_ctx, settings, stub_fgmengine,  # noqa: E402
                                  write_exe)
 
+from workbench.engines.base import EngineCancelled, EngineError  # noqa: E402
 from workbench.engines.external_data import ExternalDataEngine, classify  # noqa: E402
 from workbench.engines.foamtools import (has_polymesh, patches_of, read_boundary, read_counts,  # noqa: E402
                                          write_minimal_polymesh)
@@ -266,6 +267,47 @@ def test_setup_edit_reuses_unchanged_case(tmp_path, solver_dir):
     assert eng.reusable_case(ctx) is not None
     ctx.params = {"boundaries.inlet.velocity": 3.0}
     assert eng.reusable_case(ctx) is None
+
+
+def test_setup_edit_uses_case_prepared_in_worker(tmp_path, solver_dir, monkeypatch):
+    """Düzenle: vaka edit_prepare'de (işçi iş parçacığı) bir kez yazılır, edit() onu yeniden yazmadan açar."""
+    cell, ctx, r = run_setup(tmp_path, solver_dir)
+    eng = OscarSetupEngine()
+    assert eng.edit_prepare_needed(ctx) is False                     # girdiler aynı: hazırlık gerekmez
+    cell.settings = {**(cell.settings or {}), "auto_reports": False}
+    ctx.cell = cell
+    assert eng.edit_prepare_needed(ctx) is True
+    calls = []
+    real = eng.prepare_case
+    monkeypatch.setattr(eng, "prepare_case", lambda *a, **k: calls.append(1) or real(*a, **k))
+    eng.edit_prepare(ctx)
+    assert eng.edit(ctx).wait(30) == 0 and calls == [1]
+    # hazırlıktan sonra girdi değişirse eski hazırlık kullanılmaz
+    eng.edit_prepare(ctx)
+    ctx.params = {"boundaries.inlet.velocity": 3.0}
+    assert eng.edit(ctx).wait(30) == 0 and len(calls) == 3
+
+
+def test_setup_edit_prepare_error_is_reported_by_edit(tmp_path, solver_dir, monkeypatch):
+    """Hazırlık hatası yutulmaz ve vaka ikinci kez denenmez: edit() aynı iletiyi verir. İptal hata sayılmaz."""
+    cell, ctx, r = run_setup(tmp_path, solver_dir)
+    eng = OscarSetupEngine()
+    calls = []
+
+    def fail(*_a, **_k):
+        calls.append(1)
+        raise EngineError("ağ okunamadı")
+    monkeypatch.setattr(eng, "prepare_case", fail)
+    eng.edit_prepare(ctx)
+    with pytest.raises(EngineError, match="ağ okunamadı"):
+        eng.edit(ctx)
+    assert calls == [1]
+
+    def cancelled(*_a, **_k):
+        raise EngineCancelled()
+    monkeypatch.setattr(eng, "prepare_case", cancelled)
+    with pytest.raises(EngineCancelled):
+        eng.edit_prepare(ctx)
 
 
 def test_setup_edit_rebuilds_after_external_save(tmp_path, solver_dir):

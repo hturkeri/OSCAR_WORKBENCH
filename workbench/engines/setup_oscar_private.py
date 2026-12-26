@@ -455,6 +455,9 @@ class OscarPrivateSetupEngine(OscarSetupEngine):
         return cells_from_check_output(cap)
 
     # ------------------------------------------------------------------ düzenle = OSCAR Private FoamStudio kopyası
+    def edit_prepare_needed(self, ctx) -> bool:
+        return False                                  # vaka edit() içinde yazılır (hazır vaka önbelleği yok)
+
     def edit(self, ctx):
         r = self.prepare_case(ctx, strict=False)      # desteklenmeyen seçenek olsa da FoamStudio'da düzeltilebilsin
         self.save_path(ctx).unlink(missing_ok=True)

@@ -607,7 +607,8 @@ class ProjectController(QObject):
                 def _prepare(c, _cell=cell, _eng=eng):
                     _eng.edit_prepare(up.make_context(_cell, "dp0", cancel=c))
                     return True
-                ok = self._run(f"{uid} açılmadan önce geometri hazırlığı", _prepare)
+                ok = self._run(f"{uid} " + getattr(eng, "edit_prepare_label", "açılmadan önce geometri hazırlığı"),
+                               _prepare)
                 if ok:
                     self._pending_edit = uid
                     self._edit_prepared = uid
