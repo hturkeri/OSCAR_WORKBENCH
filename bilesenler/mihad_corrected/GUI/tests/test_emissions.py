@@ -63,7 +63,8 @@ def test_function_object(case):
     m.general.time = "steady"
     fo = w.function_objects()["fgmEmissions"]
     assert (fo["type"], fo["NO"], fo["CO"]) == ("fgmEmissions", "yes", "yes")
-    assert "libfgmEmissions" in fo["libs"] and fo["executeControl"] == "writeTime"
+    assert "libfgmEmissions" in fo["libs"] and (fo["executeControl"], fo["writeControl"]) == ("onEnd", "writeTime")
+    assert list(w.function_objects()).index("fgmEmissions") < list(w.function_objects()).index("writeFinal")
     assert fo["routes"] == {"promptRate": "GRI211"}
     m.models.emissions = EmissionsModel(co=True)
     fo = w.function_objects()["fgmEmissions"]

@@ -58,7 +58,8 @@ def function_objects(w, raw) -> dict:
     if not active(w):
         return {}
     e = w.m.models.emissions
-    when = "writeTime" if w.steady else "timeStep"
+    # Steady: writing solves first; the last iteration is seldom a multiple of the write interval
+    when = "onEnd" if w.steady else "timeStep"
     body = {"type": "fgmEmissions", "libs": raw(f'("{w.lib_name(LIBRARY)}")'),
             "executeControl": when, "writeControl": "writeTime",
             "NO": "yes" if e.no else "no", "CO": "yes" if e.co else "no"}
