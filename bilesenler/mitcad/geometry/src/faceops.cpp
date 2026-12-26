@@ -4438,7 +4438,11 @@ ShapePtr delete_faces(const std::string& feature, const Shape& body,
     for (int f : chosen) {
       maker.AddFaceToRemove(body.face(f));
     }
-    maker.SetRunParallel(false);
+    // In parallel: taking all roundings off a body of some hundred faces
+    // is one such call and a large part of the time of making it
+    // parametric (well under half the time on 4 cores; the same faces
+    // and names).
+    maker.SetRunParallel(true);
     maker.SetToFillHistory(true);
     detail::build(maker);
     if (!maker.IsDone() || maker.HasErrors() ||

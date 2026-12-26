@@ -454,6 +454,12 @@ phase, `--slow <ms>` lists the calls that took longer).
   ordinary one. What is removed goes before what is added there, for the
   same reason; a solid that does not go in before the sector goes after
   it as before.
+- **`delete_face` runs in parallel** (`geometry/src/faceops.cpp`,
+  `delete_faces`): taking all roundings off a large body is one such
+  call and can be the largest single item of a plan; in parallel on 4
+  cores it takes well under half the time, with the same faces, names
+  and result (`slots_rect_rounded`: 19.7 s to 13.3 s for the case, the
+  corpus 653 s to 630 s; large bodies of some hundred faces gain most).
 - **A side without material is not looked for**: the check measures what
   only the made body has and what only the imported one has
   (`unlike_sides`); a side with less than a fifth of the least a piece
