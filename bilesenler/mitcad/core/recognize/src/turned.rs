@@ -322,9 +322,12 @@ fn tangent(f: &Face, line: &Axis, r: f64) -> bool {
         }
         Surface::Cylinder { axis, radius } => {
             axis.parallel(line.dir) && {
+                // About another line: the other half of a hole's wall
+                // is no neighbour a rounding joins.
                 let d = axis.distance(line.origin);
-                (d - (radius + r)).abs() < 5.0 * LINEAR
-                    || (d - (radius - r).abs()).abs() < 5.0 * LINEAR
+                d > LINEAR
+                    && ((d - (radius + r)).abs() < 5.0 * LINEAR
+                        || (d - (radius - r).abs()).abs() < 5.0 * LINEAR)
             }
         }
         _ => false,
@@ -437,7 +440,20 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
                             .filter(|&o| o != f.index)
                     })
                     .collect();
+                // Half a turn or more between its two neighbours is no
+                // rounding of an edge: a full round, the end of a wall as
+                // thick as the cylinder. It is an arc of the wall's
+                // outline, and taken off it could not be healed.
+                let along = f
+                    .edges
+                    .iter()
+                    .map(|&e| &shape.edges[e])
+                    .filter(|e| e.line && !e.seam())
+                    .map(|e| e.length)
+                    .fold(0.0, f64::max);
+                let turn = f.area / (radius * along).max(1e-12);
                 if sides.len() >= 2
+                    && turn < 0.95 * PI
                     && sides
                         .iter()
                         .all(|&o| tangent(&shape.faces[o], &own, radius))

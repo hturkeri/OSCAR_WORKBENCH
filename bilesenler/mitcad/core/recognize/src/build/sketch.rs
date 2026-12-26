@@ -2,7 +2,7 @@
 //! Dimensioned sketches: a turned profile from an origin, and a vane's or
 //! slot's outline with its walls held as whole lines.
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use serde_json::{Value, json};
 
@@ -10,9 +10,254 @@ use crate::arrangement::{Curve, MERGE, P2, Segment, dist};
 use crate::geom::{ANGULAR, LINEAR};
 use crate::plan::{Profile, entities, tidy};
 
+use crate::plan::Plan;
+use crate::plan::dressup_off::{Rounding, references, restored, stands};
+use crate::tools::Seat;
+use crate::turned::Frame;
+
 use super::{Builder, Labels};
 
+/// What the roundings that were taken off ask of the build.
+#[derive(Debug, Clone, Default)]
+pub struct Dressing {
+    /// Where about the axis the base's faces close on themselves: an
+    /// angle no rounding lies at. A fillet over that line fails.
+    pub seam: Option<f64>,
+    /// The roundings: a row rounds its own seed.
+    pub roundings: Vec<Rounding>,
+    /// The base's dimensions: which way (0 along, 1 away, 2 a radius),
+    /// the value and its parameter. A sketch that follows the base's
+    /// outline takes them.
+    pub known: Vec<(usize, f64, String)>,
+    pub share: Share,
+}
+
+/// Whether a sketch gives its dimensions' parameters to later ones, or
+/// takes those of equal value.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Share {
+    #[default]
+    None,
+    Give,
+    Take,
+}
+
+impl Dressing {
+    pub fn of(plan: &Plan) -> Self {
+        let frame = plan.base.frame();
+        let spans: Vec<(f64, f64)> = plan
+            .roundings
+            .iter()
+            .flat_map(|r| &r.sharp)
+            .filter_map(|s| {
+                // The angles its box reaches, from that of its middle.
+                let mid: [f64; 3] = std::array::from_fn(|i| 0.5 * (s.min[i] + s.max[i]));
+                if frame.axis.distance(mid) < LINEAR {
+                    return None;
+                }
+                let at = frame.angle(mid);
+                let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+                for k in 0..8 {
+                    let p: [f64; 3] =
+                        std::array::from_fn(|i| if k >> i & 1 == 0 { s.min[i] } else { s.max[i] });
+                    if frame.axis.distance(p) < LINEAR {
+                        return Some((0.0, TAU));
+                    }
+                    let d = (frame.angle(p) - at + PI).rem_euclid(TAU) - PI;
+                    lo = lo.min(d);
+                    hi = hi.max(d);
+                }
+                Some((at + lo, at + hi))
+            })
+            .collect();
+        Self {
+            seam: free_angle(&spans),
+            roundings: plan.roundings.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Which of the places, in rising order, lie a small step after the one
+/// before that repeats among them: the step, for those. Small is a
+/// quarter of what the places span: steps as large are places of their
+/// own, alike by chance.
+pub fn repeated_steps(places: &[f64]) -> Vec<Option<f64>> {
+    let n = places.len();
+    let mut out = vec![None; n];
+    if n < 3 {
+        return out;
+    }
+    let span = places[n - 1] - places[0];
+    let step = |j: usize| tidy(places[j] - places[j - 1]);
+    for j in 1..n {
+        let s = step(j);
+        if s > 0.0 && s <= 0.25 * span && (1..n).filter(|&k| step(k) == s).count() >= 2 {
+            out[j] = Some(s);
+        }
+    }
+    out
+}
+
+/// The middle of the widest gap the spans of angles leave round the turn;
+/// none where they leave less than a twentieth of it, or where 0 is as
+/// free as any.
+pub fn free_angle(spans: &[(f64, f64)]) -> Option<f64> {
+    if spans.is_empty() {
+        return None;
+    }
+    let clear = |a: f64, by: f64| {
+        spans.iter().all(|(lo, hi)| {
+            let w = hi - lo + 2.0 * by;
+            w < TAU && (a - (lo - by)).rem_euclid(TAU) > w
+        })
+    };
+    if clear(0.0, 0.3) {
+        return None;
+    }
+    // The ends of the spans are where gaps start.
+    let mut best: Option<(f64, f64)> = None;
+    for (_, hi) in spans {
+        let gap = spans
+            .iter()
+            .map(|(lo, h)| {
+                if (hi - lo).rem_euclid(TAU) < h - lo - 1e-9 {
+                    0.0
+                } else {
+                    (lo - hi).rem_euclid(TAU)
+                }
+            })
+            .fold(TAU, f64::min);
+        if best.is_none_or(|b| gap > b.1) {
+            best = Some((hi + 0.5 * gap, gap));
+        }
+    }
+    best.filter(|b| b.1 > TAU / 20.0)
+        .map(|b| (b.0 + PI).rem_euclid(TAU) - PI)
+}
+
 impl Builder<'_, '_> {
+    /// Rounds the edges of a row's seed where roundings were taken off the
+    /// imported body: the fillets, to go into the row's pattern with the
+    /// feature that made the edges. A new place in the row then has its
+    /// rounding too. None where the row's pattern does not take them.
+    pub fn seed_fillets(&mut self, seat: &Seat, feature: &str) -> Result<Vec<String>, String> {
+        if self.dress.roundings.is_empty() {
+            return Ok(Vec::new());
+        }
+        let own = format!("{feature}:");
+        let mut out = Vec::new();
+        for body in self.pieces.clone() {
+            let Ok(shape) = self.lab.shape(&body) else {
+                continue;
+            };
+            if !shape.faces.iter().any(|f| f.name.starts_with(&own)) {
+                continue;
+            }
+            // The edges of the seed's own faces where a sharp edge was,
+            // by radius.
+            let mut sets: Vec<(f64, Vec<usize>, Vec<usize>)> = Vec::new();
+            for (k, r) in self.dress.roundings.iter().enumerate() {
+                if r.radius < LINEAR {
+                    continue;
+                }
+                for s in &r.sharp {
+                    let all = self.dress.roundings.iter().flat_map(|r| &r.sharp);
+                    let hit: Vec<usize> = stands(&shape, s, all)
+                        .into_iter()
+                        .filter(|&e| {
+                            shape.edges[e]
+                                .faces
+                                .iter()
+                                .any(|&f| shape.faces[f].name.starts_with(&own))
+                        })
+                        .collect();
+                    if hit.is_empty() {
+                        continue;
+                    }
+                    let at = match sets.iter().position(|x| (x.0 - r.radius).abs() < LINEAR) {
+                        Some(at) => at,
+                        None => {
+                            sets.push((r.radius, Vec::new(), Vec::new()));
+                            sets.len() - 1
+                        }
+                    };
+                    for e in hit {
+                        if !sets[at].1.contains(&e) {
+                            sets[at].1.push(e);
+                        }
+                    }
+                    if !sets[at].2.contains(&k) {
+                        sets[at].2.push(k);
+                    }
+                }
+            }
+            for (radius, edges, from) in sets {
+                let mark = self.lab.mark();
+                let used = self.names.used.clone();
+                let log = self.made.mark();
+                let made = (|| -> Result<String, String> {
+                    let p = self.length(
+                        &format!("{}_Fillet", seat.name),
+                        radius,
+                        "radius of the rounding at its foot",
+                    )?;
+                    let uid = self.feature(
+                        &format!("{} fillet", seat.label),
+                        json!({"type": "fillet", "body": body, "edges": references(&shape, &edges), "radius": p}),
+                    )?;
+                    let after = self.lab.shape(&body)?;
+                    let were: Vec<&Rounding> =
+                        from.iter().map(|&k| &self.dress.roundings[k]).collect();
+                    if !restored(&after, &uid, &were) {
+                        return Err("the fillet is not where the rounding was".to_owned());
+                    }
+                    // The row's pattern must take it: tried here, where a
+                    // failure costs the fillet and not the row.
+                    if seat.count > 1 {
+                        let mut all = vec![feature.to_owned()];
+                        all.extend(out.iter().cloned());
+                        all.push(uid.clone());
+                        let trial = self.lab.mark();
+                        let axis = &seat.frame.axis;
+                        let pattern = self.lab.feature(
+                            "",
+                            json!({"type": "circular_pattern", "objects": {"type": "features", "features": all},
+                                   "quantity": seat.count, "angle": "360 deg",
+                                   "axis": {"origin": axis.origin, "direction": axis.dir}}),
+                        );
+                        self.lab.back(trial)?;
+                        pattern?;
+                    }
+                    Ok(uid)
+                })();
+                match made {
+                    Ok(uid) => out.push(uid),
+                    Err(e) => {
+                        if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
+                            eprintln!("{}: no fillet on the seed: {e}", seat.label);
+                        }
+                        self.lab.back(mark)?;
+                        self.names.used = used;
+                        self.made.back(log);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The plane of the base's profile: the meridian plane, or one through
+    /// the axis at the angle the roundings leave free.
+    pub fn base_plane(&mut self, frame: &Frame) -> Result<String, String> {
+        // The base's sketch comes next.
+        self.dress.share = Share::Give;
+        match self.dress.seam {
+            None => self.meridian(frame),
+            Some(a) => self.feature("profile plane", frame.turned(a).meridian_plane().fixed()),
+        }
+    }
+
     /// A sketch whose upright and level lines, corners and arcs are
     /// dimensioned from an origin by named parameters. One the solver
     /// refuses is made without.
@@ -42,14 +287,14 @@ impl Builder<'_, '_> {
         let mark = self.lab.mark();
         let used = self.names.used.clone();
         let log = self.made.mark();
-        let made = self
-            .dimensions(curves, &ids, &points, &zero, origin, labels)
-            .and_then(|(k, d)| {
-                let mut def = plain.clone();
-                def["constraints"] = json!(k);
-                def["dimensions"] = json!(d);
-                self.feature(&format!("{name} sketch"), def)
-            });
+        let dimensioned = self.dimensions(curves, &ids, &points, &zero, origin, labels, None);
+        self.dress.share = Share::None;
+        let made = dimensioned.and_then(|(k, d)| {
+            let mut def = plain.clone();
+            def["constraints"] = json!(k);
+            def["dimensions"] = json!(d);
+            self.feature(&format!("{name} sketch"), def)
+        });
         match made {
             Ok(uid) => Ok(uid),
             Err(e) => {
@@ -67,6 +312,153 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The sketch of a profile turned about an axis that lies tilted in
+    /// the sketch's plane: the axis a line through `at`, placed from
+    /// `zero` by named distances, at a named angle to the level; the
+    /// profile's lines along it and square to it, its points at named
+    /// distances from it and from the line square to it through `at`.
+    /// The sketch and the axis' line in it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn canted_sketch(
+        &mut self,
+        name: &str,
+        plane: &str,
+        profile: &Profile,
+        zero: P2,
+        at: P2,
+        dir: P2,
+        labels: &Labels,
+    ) -> Result<(String, String), String> {
+        let (mut list, ids, points) = entities(profile);
+        let n = list.len();
+        let p = |k: usize| format!("p{}", n + k);
+        let c = |k: usize| format!("c{}", n + k);
+        let far = |d: P2| [at[0] + 10.0 * d[0], at[1] + 10.0 * d[1]];
+        let square = [-dir[1], dir[0]];
+        let line = |id: String, a: String, b: String| json!({"id": id, "type": "line", "start": a, "end": b, "construction": true});
+        list.push(json!({"id": p(1), "type": "point", "at": zero, "fixed": true}));
+        list.push(
+            json!({"id": p(2), "type": "point", "at": [zero[0] + 10.0, zero[1]], "fixed": true}),
+        );
+        list.push(line(c(3), p(1), p(2)));
+        list.push(json!({"id": p(4), "type": "point", "at": at}));
+        list.push(json!({"id": p(5), "type": "point", "at": far(dir)}));
+        list.push(line(c(6), p(4), p(5)));
+        list.push(json!({"id": p(7), "type": "point", "at": far(square)}));
+        list.push(line(c(8), p(4), p(7)));
+        let plain = json!({"type": "sketch", "plane": plane, "entities": list});
+        let mark = self.lab.mark();
+        let used = self.names.used.clone();
+        let log = self.made.mark();
+        // The points as the axis sees them.
+        let own: Vec<(String, P2)> = points
+            .iter()
+            .map(|(id, q)| {
+                let v = [q[0] - at[0], q[1] - at[1]];
+                let along = v[0] * dir[0] + v[1] * dir[1];
+                (id.clone(), [along, v[0] * square[0] + v[1] * square[1]])
+            })
+            .collect();
+        let made = (|| -> Result<String, String> {
+            let (axis, cross) = (c(6), c(8));
+            let (mut ks, mut ds) = self.dimensions(
+                &profile.curves,
+                &ids,
+                &own,
+                "",
+                [0.0, 0.0],
+                labels,
+                Some((&axis, &cross)),
+            )?;
+            let mut k = 1000;
+            let mut id = || {
+                k += 1;
+                format!("k{k}")
+            };
+            for (kind, flat, v, label, what) in [
+                (
+                    "horizontal_distance",
+                    "vertical_points",
+                    at[0] - zero[0],
+                    labels.along,
+                    "of its axis along the body's",
+                ),
+                (
+                    "vertical_distance",
+                    "horizontal_points",
+                    at[1] - zero[1],
+                    labels.away,
+                    "of its axis from the body's",
+                ),
+            ] {
+                if tidy(v) == 0.0 {
+                    ks.push(json!({"id": id(), "type": flat, "a": p(1), "b": p(4)}));
+                } else {
+                    let v =
+                        self.parameter(label, format!("{} mm", (v * 1e9).round() / 1e9), what)?;
+                    ds.push(json!({"id": id(), "type": kind, "a": p(1), "b": p(4), "value": v, "signed": true}));
+                }
+            }
+            // To the ninth decimal, as the place of its axis: a hole about
+            // the same axis is placed on its own, and where a rounder
+            // value leaves the two walls a hair apart, its cut fails.
+            let cant = self.parameter(
+                &format!("{name}_Cant"),
+                format!(
+                    "{} deg",
+                    (dir[0].clamp(-1.0, 1.0).acos().to_degrees() * 1e9).round() / 1e9
+                ),
+                "of its axis to the body's",
+            )?;
+            ds.push(json!({"id": id(), "type": "angle", "a": c(3), "b": axis, "value": cant}));
+            ks.push(json!({"id": id(), "type": "perpendicular", "a": cross, "b": axis}));
+            for end in [p(5), p(7)] {
+                ds.push(
+                    json!({"id": id(), "type": "distance", "a": p(4), "b": end, "value": "10 mm"}),
+                );
+            }
+            let mut def = plain.clone();
+            def["constraints"] = json!(ks);
+            def["dimensions"] = json!(ds);
+            self.feature(&format!("{name} sketch"), def)
+        })();
+        let uid = match made {
+            Ok(uid) => uid,
+            Err(e) => {
+                if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
+                    eprintln!("{name}: undimensioned: {e}");
+                }
+                self.lab.back(mark)?;
+                self.names.used = used;
+                self.made.back(log);
+                self.made
+                    .undimensioned
+                    .push((format!("{} {name} sketch", self.prefix), e));
+                self.feature(&format!("{name} sketch"), plain)?
+            }
+        };
+        Ok((uid, c(6)))
+    }
+
+    /// A length's parameter: the base's of that value where the sketch
+    /// takes them, else a new one.
+    fn shared(&mut self, way: usize, v: f64, name: &str, what: &str) -> Result<String, String> {
+        if self.dress.share == Share::Take
+            && let Some((_, _, p)) = self
+                .dress
+                .known
+                .iter()
+                .find(|(w, u, _)| *w == way && *u == tidy(v))
+        {
+            return Ok(p.clone());
+        }
+        let p = self.length(name, v, what)?;
+        if self.dress.share == Share::Give {
+            self.dress.known.push((way, tidy(v), p.clone()));
+        }
+        Ok(p)
+    }
+
     #[allow(clippy::type_complexity)]
     pub fn dimensions(
         &mut self,
@@ -76,6 +468,7 @@ impl Builder<'_, '_> {
         zero: &str,
         origin: P2,
         labels: &Labels,
+        tilt: Option<(&str, &str)>,
     ) -> Result<(Vec<Value>, Vec<Value>), String> {
         let (mut constraints, mut dimensions) = (Vec::new(), Vec::new());
         let mut k = 0;
@@ -97,7 +490,17 @@ impl Builder<'_, '_> {
             let (p, q) = (points[i].1, points[j].1);
             for (axis, kind) in [(0, "vertical"), (1, "horizontal")] {
                 if tidy(p[axis]) == tidy(q[axis]) {
-                    constraints.push(json!({"id": id(), "type": kind, "line": cid}));
+                    constraints.push(match tilt {
+                        None => json!({"id": id(), "type": kind, "line": cid}),
+                        Some((line, _)) => {
+                            let kind = if axis == 0 {
+                                "perpendicular"
+                            } else {
+                                "parallel"
+                            };
+                            json!({"id": id(), "type": kind, "a": cid, "b": line})
+                        }
+                    });
                     let (from, to) = (class[axis][j], class[axis][i]);
                     class[axis]
                         .iter_mut()
@@ -118,8 +521,43 @@ impl Builder<'_, '_> {
             // Lines at one place share its parameter, as an outer radius of
             // several rings.
             let mut last: Option<(f64, String)> = None;
-            for i in firsts {
+            // Small steps that repeat from one place to the next are one
+            // value: the width of equal grooves, the thickness of a sheet,
+            // the pieces of a row of teeth. Not where the sketch takes the
+            // base's values, which are places.
+            let places: Vec<f64> = firsts.iter().map(|&i| points[i].1[axis]).collect();
+            let steps = if tilt.is_none() && self.dress.share != Share::Take {
+                repeated_steps(&places)
+            } else {
+                vec![None; places.len()]
+            };
+            let mut widths: Vec<(f64, String)> = Vec::new();
+            let mut stepped = false;
+            for (j, &i) in firsts.iter().enumerate() {
                 let v = tidy(points[i].1[axis] - origin[axis]);
+                // About a tilted axis: from its line, and from the line
+                // square to it.
+                if let Some((line, cross)) = tilt {
+                    let from = if axis == 0 { cross } else { line };
+                    if v == 0.0 {
+                        constraints.push(json!({"id": id(), "type": "coincident",
+                                                "point": points[i].0, "entity": from}));
+                        continue;
+                    }
+                    let what = if axis == 0 {
+                        "position along its axis"
+                    } else {
+                        "distance from its axis"
+                    };
+                    let p = match last {
+                        Some((u, p)) if u == v => p,
+                        _ => self.length(&format!("{name}1"), v.abs(), what)?,
+                    };
+                    last = Some((v, p.clone()));
+                    dimensions.push(json!({"id": id(), "type": "point_line_distance",
+                                           "point": points[i].0, "line": from, "value": p}));
+                    continue;
+                }
                 if v == 0.0 {
                     let kind = if axis == 0 {
                         "vertical_points"
@@ -130,6 +568,41 @@ impl Builder<'_, '_> {
                         .push(json!({"id": id(), "type": kind, "a": zero, "b": points[i].0}));
                     continue;
                 }
+                if let Some(step) = steps[j] {
+                    let p = match widths.iter().find(|w| w.0 == step) {
+                        Some(w) => w.1.clone(),
+                        None => {
+                            let stem = name.trim_end_matches(['X', 'R']);
+                            let (letter, what) = if axis == 0 {
+                                ("W", "a width that repeats along the axis")
+                            } else {
+                                ("T", "a thickness that repeats")
+                            };
+                            let p = self.length(&format!("{stem}{letter}1"), step, what)?;
+                            widths.push((step, p.clone()));
+                            p
+                        }
+                    };
+                    dimensions.push(
+                        json!({"id": id(), "type": kind, "a": points[firsts[j - 1]].0,
+                                           "b": points[i].0, "value": p, "signed": true}),
+                    );
+                    last = None;
+                    stepped = true;
+                    continue;
+                }
+                // At the place of one a step led to: held there with it.
+                if stepped && j > 0 && tidy(places[j] - places[j - 1]) == 0.0 {
+                    let kind = if axis == 0 {
+                        "vertical_points"
+                    } else {
+                        "horizontal_points"
+                    };
+                    constraints.push(json!({"id": id(), "type": kind,
+                                            "a": points[firsts[j - 1]].0, "b": points[i].0}));
+                    continue;
+                }
+                stepped = false;
                 let what = if axis == 0 {
                     "position along the axis"
                 } else {
@@ -137,7 +610,7 @@ impl Builder<'_, '_> {
                 };
                 let p = match last {
                     Some((u, p)) if u == v => p,
-                    _ => self.length(&format!("{name}1"), v, what)?,
+                    _ => self.shared(axis, v, &format!("{name}1"), what)?,
                 };
                 last = Some((v, p.clone()));
                 dimensions.push(
@@ -146,19 +619,28 @@ impl Builder<'_, '_> {
                 );
             }
         }
+        // Arcs of one radius are rounded with one value.
+        let mut radii: Vec<(f64, String)> = Vec::new();
         for (cid, _, radius, i, j) in arcs {
             let chord = dist(points[i].1, points[j].1);
-            if i == j {
-                let p = self.length(&format!("{}1", labels.radius), radius, "radius")?;
-                dimensions.push(json!({"id": id(), "type": "radius", "curve": cid, "value": p}));
-            } else if (chord - 2.0 * radius).abs() > 1e-3 * radius {
-                let p = self.length(
-                    &format!("{}1", labels.radius),
-                    radius,
-                    "radius of a rounding",
-                )?;
-                dimensions.push(json!({"id": id(), "type": "radius", "curve": cid, "value": p}));
+            let whole = i == j;
+            if !whole && (chord - 2.0 * radius).abs() <= 1e-3 * radius {
+                continue;
             }
+            let p = match radii.iter().find(|r| r.0 == tidy(radius)) {
+                Some(r) => r.1.clone(),
+                None => {
+                    let what = if whole {
+                        "radius"
+                    } else {
+                        "radius of a rounding"
+                    };
+                    let p = self.shared(2, radius, &format!("{}1", labels.radius), what)?;
+                    radii.push((tidy(radius), p.clone()));
+                    p
+                }
+            };
+            dimensions.push(json!({"id": id(), "type": "radius", "curve": cid, "value": p}));
         }
         Ok((constraints, dimensions))
     }
@@ -289,8 +771,6 @@ impl Builder<'_, '_> {
                     .and_then(|e| e["center"].as_str())
                     .unwrap_or_default()
                     .to_owned();
-                let v = value(self, format!("{name}_R"), radius, false, "radius")?;
-                ds.push(json!({"id": id(), "type": "radius", "curve": ids[i].0, "value": v}));
                 // Tangent to its neighbours: they place it.
                 let mut free = 2;
                 let mut touched: Vec<usize> = Vec::new();
@@ -309,6 +789,36 @@ impl Builder<'_, '_> {
                         touched.push(j);
                     }
                 }
+                // Between two parallel walls it is their full round: its
+                // radius is half their distance, and what is left to say
+                // is where along them it lies.
+                let between = touched.len() == 2
+                    && touched.iter().all(|&j| curves[j].curve == Curve::Line)
+                    && {
+                        let (d, e) = (direction(touched[0]), direction(touched[1]));
+                        (d[0] * e[1] - d[1] * e[0]).abs() < 2.0 * ANGULAR
+                    };
+                if between {
+                    if dist(center, origin) < LINEAR {
+                        ks.push(
+                            json!({"id": id(), "type": "coincident", "point": cp, "entity": zero}),
+                        );
+                    } else {
+                        let v = value(
+                            self,
+                            format!("{name}_End_R"),
+                            dist(center, origin),
+                            false,
+                            "of the round end's centre from the axis",
+                        )?;
+                        ds.push(
+                            json!({"id": id(), "type": "distance", "a": zero, "b": cp, "value": v}),
+                        );
+                    }
+                    continue;
+                }
+                let v = value(self, format!("{name}_R"), radius, false, "radius")?;
+                ds.push(json!({"id": id(), "type": "radius", "curve": ids[i].0, "value": v}));
                 if free == 0 {
                     // Between two parallel walls it can still slide along
                     // them: how far it is along is a value of its own.
@@ -386,4 +896,38 @@ pub fn tangent(a: &Segment, b: &Segment, at: P2) -> bool {
         Curve::Arc { center, .. } => (at[1] - center[1]).atan2(at[0] - center[0]) + FRAC_PI_2,
     };
     (along(a) - along(b)).sin().abs() < 2e-3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_small_steps_are_one_value() {
+        // Two grooves 3 wide at 8 and 19 of a sleeve 30 long: the widths
+        // repeat, the lands between are as large as places.
+        let steps = repeated_steps(&[8.0, 11.0, 19.0, 22.0, 30.0]);
+        assert_eq!(steps, vec![None, Some(3.0), None, Some(3.0), None]);
+        // A sheet 0.8 thick at two radii.
+        let steps = repeated_steps(&[60.0, 60.8, 66.0, 66.8]);
+        assert_eq!(steps, vec![None, Some(0.8), None, Some(0.8)]);
+        // Three places at equal steps are places.
+        assert_eq!(repeated_steps(&[20.0, 40.0, 60.0]), vec![None; 3]);
+        assert_eq!(repeated_steps(&[1.0, 2.0]), vec![None; 2]);
+    }
+
+    #[test]
+    fn the_seam_goes_where_no_rounding_is() {
+        // Nothing at 0: the seam stays.
+        assert_eq!(free_angle(&[(1.0, 1.2), (3.0, 3.3)]), None);
+        assert_eq!(free_angle(&[]), None);
+        // A boss' foot over 0: the middle of what is free.
+        let a = free_angle(&[(-0.1, 0.1)]).unwrap();
+        assert!((a.abs() - PI).abs() < 1e-9);
+        // Feet at 0 and at half a turn: a quarter turn.
+        let a = free_angle(&[(-0.1, 0.1), (PI - 0.1, PI + 0.1)]).unwrap();
+        assert!((a.abs() - FRAC_PI_2).abs() < 1e-9);
+        // All round: nowhere.
+        assert_eq!(free_angle(&[(0.0, TAU)]), None);
+    }
 }

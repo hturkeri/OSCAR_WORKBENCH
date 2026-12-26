@@ -13,6 +13,7 @@ mod plan;
 mod tools;
 mod turned;
 
+pub use convert::set_fillet_seconds;
 pub use convert::{BodyReport, Dressup, Fallback, Feature, Options, Report, convert};
 pub use lab::{Cad, Phase};
 

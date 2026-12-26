@@ -75,6 +75,49 @@ named after its form (Liner, Swirler, Diffuser, Deflector, …). In a
 sketch `…_X1`, `…_R1` and so on are its distances along and off the axis;
 equal ones share a parameter.
 
+## Fillets, chamfers and turned outlines
+
+- **Roundings** are taken off first (`plan/dressup_off.rs`): all at once,
+  else the equal clusters round the axis together, else cluster by
+  cluster, within 40 s. The healed body tells the edges that stand where
+  they were: an edge the body had not before, between two walls that both
+  touched a face that was taken off. The fillets go on those edges
+  (`convert/dressup.rs`), one feature and one parameter `…_Fillet<n>` for
+  a radius, and a fillet is kept only where its faces lie where the
+  roundings were. Edges are named without the pieces of their walls
+  (`#k`), so a fillet finds them again when a count changes.
+- A boss' **foot fillet** is made on the seed, as `<row>_Fillet`, and goes
+  into the row's pattern with it (`build/sketch.rs`, `seed_fillets`); the
+  base's faces close on themselves at an angle no rounding lies at.
+- A radius the faces do not tell (a rounding on a saddle edge) is fitted
+  to the volume, as a fillet and, where that leaves a difference, as a
+  **chamfer** of equal distances (`…_Chamfer<n>`); the one that leaves
+  less of a difference stays. Chamfers square to the axis of a turned
+  outline or of a hole are lines of its sketch and never taken off.
+- A **full round** (a vane's or slot's end, an arc between two parallel
+  lines) is no rounding: it is an arc of the outline, placed by one
+  distance `…_End_R`.
+- A **boss that runs on through the wall** it stands on is clipped where
+  the body has nothing all round the axis: the areas of the base's
+  meridian plane the body is not in, measured, are cut off the boss
+  before the row joins it (`… end`, its lines at the base's own values).
+- A tool **tilted** in a plane through the body's axis has its axis as a
+  line of its sketch, through `…_X`, `…_R` at `…_Cant` to the body's
+  axis; its profile is dimensioned from that line.
+- In a **turned outline** small steps that repeat from one place to the
+  next are one value: `…_W<n>` along the axis (equal grooves, the pieces
+  of a row of teeth), `…_T<n>` off it (a sheet's or a ring's thickness).
+  Arcs of one radius share `…_Round<n>`. A step as large as a quarter of
+  what the outline spans is a place of its own.
+- The time the fillets of a body may take (150 s) is
+  `set_fillet_seconds`, or `MITCAD_RECOGNIZE_FILLET_SECONDS`.
+
+Not made: fillets of a radius that changes along the edge, a weld bead
+(a rounding that adds material where a concave fillet would take none: it
+stays one plain solid), a blend that swallowed a face (the face is not in
+the file; what the arc of an outline replaces is found, the rest is
+not), teeth or rings as a count (they are steps of one sketch).
+
 ## What it does not make
 
 - Free-form walls (twisted or aerofoil vanes) and bodies without a turned
