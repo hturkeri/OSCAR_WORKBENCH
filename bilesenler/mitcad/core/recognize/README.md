@@ -235,7 +235,8 @@ clock, calls and the time in them per phase (`plan` with `plan.roundings`,
 `plan.shares`, `plan.lumps`, `plan.tools`; `build`, `loose`, `fillets`,
 `check`, `retire`), the report has them per body, and
 `MITCAD_RECOGNIZE_TRACE=1` prints them and every call
-(`corpus/trace_times.py` sums a trace by kind of call).
+(`corpus/trace_times.py` sums a trace by kind of call, `--phases` per
+phase, `--slow <ms>` lists the calls that took longer).
 
 - **Plain leftovers** (`convert/loose.rs`) of a kind go into few features:
   one alone, then twice as many each time while one boolean of several is
@@ -254,9 +255,32 @@ clock, calls and the time in them per phase (`plan` with `plan.roundings`,
   centre (`refine::own_mirror`): there the others may be mirrored, and the
   first of each kind is traced. Elsewhere they have an empty `shape` and
   count as turns of the first.
-- **The imported bodies** are deleted with their feature, which computes
-  the design again; when the time left is shorter than that took, they are
-  removed by a feature at the end instead (`imported` in the report).
+- **The features go before the imported bodies** in the timeline
+  (`Lab::ahead_of`, `Lab::built`): a pattern of features reads every body
+  of the design, so with the import before it, deleting the import
+  computed every pattern and all after it again (the slowest step of a
+  large body). The import's feature and those after it must be imports
+  and the marker at the end, else the features go to the end as before.
+  Trials (`Lab::trace`, `Lab::section`) and what names an imported body
+  stay at the end; `add_feature` with `index` is one undo step, and the
+  features before it come from the recompute cache.
+- **The imported bodies** are deleted with their feature. With the
+  features before them nothing is computed again (`retire` takes
+  hundredths of a second); where a feature had to go after them the
+  design is computed again, and when the time left is shorter than that
+  took, they are removed by a feature at the end instead (`imported` in
+  the report).
+- **Plain solids before the sector**: a sector is cut from the whole ring
+  last. A plain solid that lies on the sector's planes is a boolean of
+  faces on faces after that cut, which the kernel tries several times;
+  before it (`Lab::feature_before` the sector's first plane) it is an
+  ordinary one. What is removed goes before what is added there, for the
+  same reason; a solid that does not go in before the sector goes after
+  it as before.
+- **A side without material is not looked for**: the check measures what
+  only the made body has and what only the imported one has
+  (`unlike_sides`); a side with less than a fifth of the least a piece
+  must have costs no boolean of the two whole bodies.
 
 There is one clock. Without a time (`Options::seconds` 0, the default
 of the program and of the corpus harness) only two fixed limits hold,
@@ -277,9 +301,12 @@ both limits end sooner when that share is used up.
   30 s) so that the body can be ended. In a document of this process the
   command is given up then (`core/ffi/src/parametric.rs`: a monitor with
   that deadline); the MCP server cannot stop a call, it is started with
-  `MITCAD_KERNEL_TIME_LIMIT` (a body's time, else an eighth of the
-  conversion's) instead, which bounds
-  the kernel calls that may not return (fillets, `delete_face`). An undo
+  `MITCAD_KERNEL_TIME_LIMIT` (a body's time, else a quarter of the
+  conversion's, 5 to 300 s) instead, which bounds
+  the kernel calls that may not return (fillets, `delete_face`). It is
+  not an eighth: on a loaded machine one `delete_face` of all roundings
+  of a large body ran into that, the roundings stayed on, and the plan
+  of the rounded body took several times as long. An undo
   is never limited. So a conversion ends within its time plus what a few
   last commands take; it is not cut off at the second.
 - `Options::progress` is told the body, its number and the phase at every
