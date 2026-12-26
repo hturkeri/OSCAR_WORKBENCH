@@ -273,13 +273,15 @@ class TestFacesAndPrisms(unittest.TestCase):
         self.assertAlmostEqual(cell_value(m, "fluent_equiangle_skewness")[0], 0.0, places=12)
         self.assertAlmostEqual(cell_value(m, "fluent_orthogonal_quality")[0], 1.0, places=12)
 
-    def bl_stack(self):
+    def bl_stack(self, join=False):
         # 3 layers of a regular-hexagon prism, heights h, 1.2 h, 1.44 h (growth 1.2) on patch 'wall'
         h, g = 0.1, 1.2
         z = [0.0, h, h + g * h, h + g * h + g * g * h]
         ring = [(math.cos(math.pi * k / 3), math.sin(math.pi * k / 3)) for k in range(6)]
         pts = [(x, y, zz) for zz in z for x, y in ring]
         cells = [prism_faces(list(range(6 * l, 6 * l + 6)), list(range(6 * l + 6, 6 * l + 12))) for l in range(3)]
+        if join:  # sides 0-1 and 1-2 of the ring become one face with 6 vertices
+            cells = [c[:2] + [c[2][:2] + c[3][1:3] + c[2][2:]] + c[4:] for c in cells]
 
         def patch(c, f):
             zs = [pts[i][2] for i in f]
@@ -299,6 +301,11 @@ class TestFacesAndPrisms(unittest.TestCase):
         self.assertEqual(ids.tolist(), [0, 1, 2])
         self.assertEqual(layer.tolist(), [1, 2, 3])
         self.assertEqual(Q.evaluate_cells(m, "cell_volume", Q.Scope(boundary_layer=("wall",))).n, 3)
+        # the same stack with two side quads of every cell joined (concaveFix) is still three layers
+        joined = self.bl_stack(join=True)
+        ids, layer = Q.boundary_layer_cells(joined, ("wall",))
+        self.assertEqual(ids.tolist(), [0, 1, 2])
+        self.assertEqual(layer.tolist(), [1, 2, 3])
         # Fluent skewness is not documented for polygonal prisms -> N/A with reason, never 0
         sk = Q.evaluate_cells(m, "fluent_skewness")
         self.assertEqual((sk.n_valid, sk.n_na), (0, 3))

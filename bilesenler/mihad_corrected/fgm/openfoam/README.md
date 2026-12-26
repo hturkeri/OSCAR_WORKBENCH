@@ -171,6 +171,12 @@ Zamanlı ateşleme (`FGMIgnition.H`) iki CHT çözücüsünde de vardır: `const
 
 Gri olmayan gaz ışınımı (WSGG, `wsggP1`): [kullanım ve doğrulama](src/fgmRadiation/README.md).
 
+Moss-Brookes is modeli (`fgmSoot`): [kullanım ve doğrulama](src/fgmSoot/README.md).
+
+Sprey duvar filmi (`fgmWallFilm`): [denklemler, ayarlar ve doğrulama](src/fgmLagrangian/WALL_FILM.md).
+
+NO ve CO emisyonu (`fgmEmissions`): [yöntem, kullanım ve doğrulama](src/fgmEmissions/README.md).
+
 CHT radyasyon desteği ve benchmarklar: [CHT_RADIATION.md](CHT_RADIATION.md).
 
 İki yönlü doğrudan damlacık radyasyonu, enerji korunumu ve testler: [PARCEL_RADIATION.md](PARCEL_RADIATION.md).

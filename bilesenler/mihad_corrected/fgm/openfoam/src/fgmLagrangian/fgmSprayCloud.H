@@ -3,12 +3,15 @@
 #define fgmSprayCloud_H
 #include "basicSprayCloud.H"
 #include "FGMSprayThermo.H"
+#include "fgmWallFilm.H"
 namespace Foam
 {
 // Native spray physics with conservative projections onto FGM coordinates.
 class fgmSprayCloud : public basicSprayCloud
 {
     const FGMCarrier& fgmThermo_;
+    fgmWallFilm* film_;                 // owned by the surfaceFilmModel
+    void evolveFilm();
 public:
     volScalarField massSource, ZSource, CSource, formationSource, varianceSource;
     // Positive source is power absorbed by droplets [W/m3].

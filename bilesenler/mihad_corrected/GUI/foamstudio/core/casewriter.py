@@ -36,8 +36,11 @@ from . import polymesh
 from . import decomposition
 from . import debugmode
 from . import wallthermal
+from . import emissions
 from . import radiation
+from . import soot
 from . import vof
+from . import wallfilm
 from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
@@ -116,6 +119,9 @@ class CaseWriter:
         self.radiation_lib: bool | None = None
         # libmadabhushiBreakup, likewise
         self.madabhushi_lib: bool | None = None
+        # libfgmSoot, likewise
+        self.soot_lib: bool | None = None
+        self.emissions_lib: bool | None = None
         self._table: FGMTable | None = None
         self._table_loaded = False
         self._table_error = ""
@@ -159,6 +165,11 @@ class CaseWriter:
         """The solver computes radiation (see radiation.blockers for the other cases)."""
         return self.m.models.radiation == radiation.WSGG and self.fgm and \
             not self.multi_region and self.solver in radiation.SOLVERS
+
+    @property
+    def soot_on(self) -> bool:
+        return self.m.models.soot.enabled and self.fgm and not self.multi_region and \
+            self.solver in soot.SOLVERS
 
     def fgm_solver(self) -> str:
         s = self.m.general.fgm_solver
@@ -562,11 +573,15 @@ class CaseWriter:
             if missing:
                 msgs.append(("warning", "Boundary conditions for zones not in mesh: "
                              + ", ".join(missing)))
+        if m.models.emissions.enabled:
+            msgs += emissions.check(self)
         if m.models.radiation == radiation.WSGG:
             msgs += radiation.check(self)
         elif m.models.radiation != "off":
             msgs.append(("warning", f"Unknown radiation model '{m.models.radiation}': radiation "
                                     "is off."))
+        if m.models.soot.enabled:
+            msgs += soot.check(self)
         if self.fgm:
             if m.models.vof_on:
                 msgs.append(("error", "VOF cannot be combined with the FGM species model."))
@@ -635,6 +650,9 @@ class CaseWriter:
         if not transient_particles:
             msgs.append(("error", "The Madabhushi breakup model needs Unsteady Particle Tracking "
                                   "(Discrete Phase Model dialog)."))
+        if wallfilm.walls(self):
+            msgs.append(("warning", "Madabhushi breakup with a wall film is not tested: drops that "
+                                    "splash from the unbroken jet still count as jet."))
         for j in self.m.models.dpm.injections:
             if j.diameter_dist != "uniform":
                 msgs.append(("error", f"Injection {j.name}: the Madabhushi model starts from the "
@@ -702,6 +720,7 @@ class CaseWriter:
             if len(mats) > 1:
                 msgs.append(("error", "All injections must use the same liquid material "
                                       f"(single-component FGM spray): {', '.join(sorted(mats))}."))
+            msgs += wallfilm.check(self)
             vap = [] if (self.table is not None and self.table_stale) else \
                 self.compatible_vapors()
             clean = {clean_liquid_name(v) for v in vap}
@@ -1005,7 +1024,7 @@ class CaseWriter:
                      "heatTransferModel": "RanzMarshall",
                      "compositionModel": "singlePhaseMixture",
                      "phaseChangeModel": d.evaporation,
-                     "surfaceFilmModel": "none",
+                     **wallfilm.sub_models(self, Raw, fnum),
                      "atomizationModel": "none",
                      "breakupModel": "none" if d.breakup == MADABHUSHI else d.breakup,
                      "stochasticCollisionModel": "none",
@@ -1030,6 +1049,8 @@ class CaseWriter:
                 # rotates its velocity.
                 patches.append(f'"{re.escape(boundary.name)}" {{ type none; }}')
                 continue
+            if kind == wallfilm.KEY:
+                kind = "stick"              # the film takes the droplet first
             if kind not in ("escape", "rebound", "stick"):
                 raise ValueError(f"Invalid particle interaction for {boundary.name}: {kind}")
             normal = float(settings.get("normal", 1.0))
@@ -1264,6 +1285,8 @@ class CaseWriter:
         data = asdict(self.m)
         models = data["models"]
         models.pop("wsgg")                  # radiationProperties only, no field
+        models.pop("soot")                  # its fields start from zero when they are missing
+        models.pop("emissions")             # controlDict only
         dpm = models.pop("dpm")
         # Injection rate, position, cone, size and timing affect NEW parcels only.
         # A liquid change also changes the meaning of already stored parcels.
@@ -1544,7 +1567,8 @@ class CaseWriter:
         if self._whole_multi_region:
             from . import cht
             return cht.function_objects(self)
-        fos = self.report_functions()
+        fos = {soot.NAME: soot.function_object(self)} if self.soot_on else {}
+        fos.update(self.report_functions())
         conv = self.convergence_functions()
         conv_end = conv.pop("convergenceEnd", None)
         fos.update(conv)
@@ -1560,6 +1584,7 @@ class CaseWriter:
             fos[fo_type] = {"type": fo_type, "libs": Raw("(fieldFunctionObjects)"),
                             "executeControl": "writeTime", "writeControl": "writeTime",
                             "log": "false"}
+        fos.update(emissions.function_objects(self, Raw))
         fos["foamstudioStop"] = self.stop_function()
         # Fluent always writes the data at the end of a calculation; OpenFOAM
         # only writes on writeInterval multiples -> force a final write.

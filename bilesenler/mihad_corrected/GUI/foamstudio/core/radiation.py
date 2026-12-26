@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from .dictio import fnum, uniform, write_foam_file
 from .model import SIMPLE_SPRAY_SOLVERS
+from . import soot
 
 WSGG = "wsgg-p1"
 LIBRARY = "fgmRadiation"
@@ -71,7 +72,7 @@ def check(w) -> list[tuple[str, str]]:
                                 "temperature, or internal emissivity 0 for a wall without any "
                                 "heat loss."))
     if m.models.dpm.enabled:
-        msgs.append(("info", "Radiation: only CO2 and H2O take part, the droplets do not."))
+        msgs.append(("info", "Radiation: the droplets do not take part."))
     return msgs
 
 
@@ -82,6 +83,7 @@ def properties(m) -> dict:
     s = m.models.wsgg
     return {"radiation": "on", "radiationModel": "wsggP1", "solverFreq": 1,
             "wsggP1Coeffs": {"minAbsorption": fnum(s.min_absorption),
+                             **({"soot": "yes"} if soot.radiates(m) else {}),
                              "report": "yes" if s.report else "no"},
             "absorptionEmissionModel": "none", "scatterModel": "none", "sootModel": "none",
             "transmissivityModel": "none"}

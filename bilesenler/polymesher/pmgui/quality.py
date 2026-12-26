@@ -566,44 +566,54 @@ def _faces_of_cells(mesh, cell_mask):
 def boundary_layer_cells(mesh, patches, max_layers=50):
     """(cell ids, layer index 1..) of the prismatic layer cells grown from the faces of the given patches.
 
-    Strict topological chain (as the owner's audit_h5.py): starting from a wall face, the owner cell must be a
-    prism / polygonal prism whose cap has the size of the entry face (or a hex entered through a quad); the
-    opposite cap (the other non-quad face of the same size; for hexes the quad sharing no vertex with the entry)
-    is the entry of the next layer.  Stops at the first non-prismatic cell.  Topology only: says nothing about
-    geometric thickness or growth."""
-    ct = mesh.cell_types
+    Strict topological chain (as the owner's audit_h5.py): starting from a wall face with n corners, the owner cell
+    must be a prism on that face: a second n-gon (the opposite cap) without a common vertex, 2n vertices in total, and
+    side faces with half of their vertices on either cap.  Usually these are n quads; where the mesher joined
+    neighbouring coplanar quads (cfg key concaveFix) a side face has 6 or more vertices.  The opposite cap is the entry
+    of the next layer.  Stops at the first other cell.  Topology only: says nothing about geometric thickness or
+    growth."""
     offs, cf = mesh.cell_faces
     fo, fn, sz = mesh.face_offsets, mesh.face_nodes, mesh.face_sizes
     faces = np.concatenate([np.arange(mesh.patches[mesh.patch_index(p)].start, mesh.patches[mesh.patch_index(p)].stop)
                             for p in patches]) if patches else np.zeros(0, np.int64)
     cells = mesh.owner[faces]
     seen = np.zeros(mesh.n_cells, np.int64)
+    n_pts = int(fn.max()) + 1 if len(fn) else 1
+
+    def expand(start, count):
+        """(row, index) of the ragged ranges start[i] .. start[i] + count[i] - 1."""
+        row = np.repeat(np.arange(len(start)), count)
+        return row, start[row] + np.arange(len(row)) - np.repeat(np.cumsum(count) - count, count)
+
     layer = 1
     while len(faces) and layer <= max_layers:
-        t = ct[cells]
-        ok = ((t == PRISM) & (sz[faces] == 3)) | ((t == POLYPRISM) & (sz[faces] >= 5)) | ((t == HEX) & (sz[faces] == 4))
-        ok &= seen[cells] == 0
+        ok = seen[cells] == 0
         faces, cells = faces[ok], cells[ok]
         if not len(faces):
             break
-        seen[cells] = layer
-        nfc = offs[cells + 1] - offs[cells]
-        rep = np.repeat(np.arange(len(cells)), nfc)
-        cand = cf[np.repeat(offs[cells], nfc) + (np.arange(int(nfc.sum())) - np.repeat(np.cumsum(nfc) - nfc, nfc))]
-        nonhex = ct[cells[rep]] != HEX
-        pick = nonhex & (cand != faces[rep]) & (sz[cand] == sz[faces[rep]])
+        n = sz[faces]
+        # the other faces of the cells, and how many of their vertices lie on the entry face
+        row, k = expand(offs[cells], offs[cells + 1] - offs[cells])
+        cand = cf[k]
+        keep = cand != faces[row]
+        row, cand = row[keep], cand[keep]
+        r, k = expand(fo[faces], n)
+        entry = r * n_pts + fn[k]
+        fr, k = expand(fo[cand], sz[cand])
+        common = np.bincount(fr[np.isin(row[fr] * n_pts + fn[k], entry)], minlength=len(cand))
+        cap = (common == 0) & (sz[cand] == n[row])
+        side = (sz[cand] >= 4) & (2 * common == sz[cand])
+        n_cap = np.bincount(row[cap], minlength=len(cells))
+        n_face = np.bincount(row, minlength=len(cells))
+        n_vert = 2 + (np.bincount(row, weights=sz[cand], minlength=len(cells)).astype(np.int64) + n) // 2 - (n_face + 1)
+        prism = (n_cap == 1) & (np.bincount(row[side], minlength=len(cells)) == n_face - 1) & (n_vert == 2 * n)
         exit_face = np.full(len(cells), -1, np.int64)
-        exit_face[rep[pick]] = cand[pick]
-        for i in np.flatnonzero(ct[cells] == HEX):  # hexes (rare in polyhedral meshes): Python loop
-            ent = set(fn[fo[faces[i]]:fo[faces[i] + 1]].tolist())
-            for f in cf[offs[cells[i]]:offs[cells[i] + 1]]:
-                if f != faces[i] and not ent & set(fn[fo[f]:fo[f + 1]].tolist()):
-                    exit_face[i] = f
-        good = (exit_face >= 0) & (exit_face < mesh.n_internal)
+        exit_face[row[cap]] = cand[cap]
+        seen[cells[prism]] = layer
+        good = prism & (exit_face < mesh.n_internal)
         ef = exit_face[good]
         c = cells[good]
-        nxt = np.where(mesh.owner[ef] == c, mesh.neighbour[ef], mesh.owner[ef])
-        faces, cells = ef, nxt
+        faces, cells = ef, np.where(mesh.owner[ef] == c, mesh.neighbour[ef], mesh.owner[ef])
         layer += 1
     ids = np.flatnonzero(seen)
     return ids, seen[ids]

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "fgmSprayCloud.H"
+#include "FgmWallFilmModel.H"
 namespace Foam
 {
 namespace
@@ -81,7 +82,7 @@ void registerSpraySources(basicSprayCloud& cloud)
 fgmSprayCloud::fgmSprayCloud
 (const word& name,const volScalarField& rho,const volVectorField& U,
  const dimensionedVector& g,const SLGThermo& slg,const FGMCarrier& thermo,bool transient)
-: basicSprayCloud(name,rho,U,g,slg),fgmThermo_(thermo),
+: basicSprayCloud(name,rho,U,g,slg),fgmThermo_(thermo),film_(nullptr),
 #define SOURCE_FIELD(member,dims) member(IOobject(#member,rho.time().timeName(),rho.mesh(),IOobject::NO_READ,IOobject::AUTO_WRITE),rho.mesh(),dimensionedScalar(dims,Zero))
   SOURCE_FIELD(massSource,dimMass/dimVolume/dimTime),
   SOURCE_FIELD(ZSource,dimMass/dimVolume/dimTime),
@@ -123,8 +124,18 @@ fgmSprayCloud::fgmSprayCloud
     if(solution().cellValueSourceCorrection())
         FatalErrorInFunction<<"FGM requires cellValueSourceCorrection off (table closure)"<<exit(FatalError);
     const dictionary& models=subModelProperties();
-    if(models.get<word>("surfaceFilmModel")!="none")
-        FatalErrorInFunction<<"Surface films require additional FGM energy coupling"<<exit(FatalError);
+    typedef FgmWallFilmModel<basicSprayCloud::kinematicCloudType> filmModel;
+    if(isA<filmModel>(surfaceFilm()))
+    {
+        film_=&refCast<filmModel>(surfaceFilm()).film();
+        if(!solution().transient())
+            FatalErrorInFunction<<"The wall film requires transient parcels (on a steady carrier: "
+                <<"solution.allowSteadyCarrierTransient true)"<<exit(FatalError);
+        if(solution().calcFrequency()!=1)
+            FatalErrorInFunction<<"The wall film requires solution.calcFrequency 1"<<exit(FatalError);
+    }
+    else if(models.get<word>("surfaceFilmModel")!="none")
+        FatalErrorInFunction<<"Only surfaceFilmModel none or fgmWallFilm can be used with FGM"<<exit(FatalError);
     if(radiation())
     {
         // Cell interpolation makes the accumulated optical moments exactly
@@ -164,6 +175,7 @@ void fgmSprayCloud::evolve()
     if(solution().active() && radiation())
         incident=mesh().lookupObject<volScalarField>("G").primitiveField();
     basicSprayCloud::evolve();
+    if(film_ && solution().active())evolveFilm();
     parcelRadiationSource=dimensionedScalar(parcelRadiationSource.dimensions(),Zero);
     if(solution().active() && radiation())
     {
@@ -175,6 +187,19 @@ void fgmSprayCloud::evolve()
             <<gSum(parcelRadiationSource.primitiveField()*mesh().V())<<nl;
     }
     correctRadiationCoupling();
+}
+void fgmSprayCloud::evolveFilm()
+{
+    // Film transfer joins the parcel transfer, so every projection onto the
+    // FGM coordinates below treats film vapour like droplet vapour.
+    fgmWallFilm::gasSources gas(mesh().nCells());
+    film_->evolve(mesh().time().deltaTValue(),rho(),U(),gas);
+    if(!solution().coupled())return;
+    rhoTrans(film_->vapour()).field()+=gas.mass;
+    hsTrans().field()+=gas.heat;
+    hsCoeff().field()+=gas.heatCoeff;
+    UTrans().field()+=gas.momentum;
+    UCoeff().field()+=gas.momentumCoeff;
 }
 void fgmSprayCloud::correctRadiationCoupling()
 {

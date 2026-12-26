@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from foamstudio.core.casewriter import BREAKUP_COEFFS, CaseWriter
 from foamstudio.core.model import CaseModel, DPMModel, Injection
@@ -74,6 +75,10 @@ class MadabhushiTests(unittest.TestCase):
             errors = [t for level, t in self.check(w) if level == "error"]
             self.assertEqual(len(errors), 1, errors)
             self.assertIn(text, errors[0])
+        film = writer()
+        with mock.patch("foamstudio.core.wallfilm.walls", return_value=[mock.Mock(is_wall=True)]):
+            self.assertIn("wall film", [t for level, t in self.check(film)
+                                        if level == "warning"][0])
         hollow = self.check(writer(inner_angle=30.0))
         self.assertIn("hollow-cone", [t for level, t in hollow if level == "warning"][0])
 

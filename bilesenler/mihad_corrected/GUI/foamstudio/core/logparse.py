@@ -40,7 +40,9 @@ RESIDUAL_LABELS = {
 }
 LABEL_ORDER = ["continuity", "x-velocity", "y-velocity", "z-velocity", "energy",
                "k", "epsilon", "omega", "nut", "p1", "fmean", "fvar", "premixc"]
-IGNORE_FIELDS = {"rho", "rhoU", "rhoE", "Phi", "pcorr", "cellDisplacement"}
+IGNORE_FIELDS = {"rho", "rhoU", "rhoE", "Phi", "pcorr", "cellDisplacement",
+                 # function object fgmSoot: solved after the iteration has been closed
+                 "Ysoot", "nSoot"}
 
 
 @dataclass
