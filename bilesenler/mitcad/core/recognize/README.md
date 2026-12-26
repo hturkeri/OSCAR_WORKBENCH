@@ -264,13 +264,21 @@ are named jets. Nothing but the name follows from it.
   fillet.
   Edges are named without the pieces of their walls (`#k`), so a fillet
   finds them again when a count changes. An edge that only grew at its
-  end when the roundings went (a sector's side), or that reaches more
-  than four radii past them, is no edge of theirs.
+  end when the roundings went (a sector's side, or a piece no longer
+  than a rounding is wide that begins where an old edge between the same
+  two walls ends: a fin's edge that ended on the fillet round the fin's
+  foot), or that reaches more than four radii past them, is no edge of
+  theirs. A rounding whose face a row's own fillet has brought back
+  already (a fillet's face of that radius in the rounding's box, both
+  ways) is not looked for again at the end, and edges that stay sharp
+  with their cluster are told once.
 - A fillet or chamfer **the kernel itself warns of** (one that hangs past
   the face beside it) is undone and its roundings are kept as plain
   solids, with the warning as the reason: a feature with a warning is no
   sound design. MitCad's fillet of a boss' foot that runs over the arc
-  of a flange is such a one (the casing of `assy_reverse_flow_*`).
+  of a flange is such a one (the casing of `assy_reverse_flow_*`): made
+  after the arc, on the foot's edge, with or without the tangent chain,
+  it holds 223.69 mm3 where the file's rounding holds 281.26 mm3.
 - A **ring about the axis that a rounding ran over** (the arc of a
   flange a boss' foot fillet crosses) is an arc of the turned outline:
   where most of each such ring is there, the other roundings are taken
@@ -279,15 +287,41 @@ are named jets. Nothing but the name follows from it.
   where the fillets that ran over them come back: of each kind of
   rounding that touches a ring one is taken off alone, and a fillet on
   the edge that then stands there must give the volume back without a
-  warning. Else all go as before.
+  warning. Else all go as before, and the arcs come back first:
+- **Arcs of an outline that came off as roundings** (`build/sketch.rs`,
+  `hull_fillets`): a rounding between two faces turned about the axis
+  of the base, or of a turned group's hull, is an arc of that outline
+  which another rounding ran over (a flange's arc under a boss' foot
+  fillet, the arcs of a swirler's dome under the fillets where the dome
+  meets the liners) and that would not heal without it. It is put back
+  as a fillet `<body>_Base_Arc<n>` or `<group>_Arc<n>` on the whole
+  circle of the base or the hull, between the same two walls, before
+  the rows and before the group is cut from the body, and kept where its
+  faces are rings of that radius about the axis and the kernel has no
+  warning. The fillets that ran over the arcs then find them as the
+  file has them.
 - The **seed's dress-ups**: a boss' foot fillet and the roundings and
   chamfers of an extruded row's edges are made on the seed, as
   `<row>_Fillet`, `<row>_Chamfer` (`_Chamfer_D2`), and go into the row's
   pattern with it (`build/sketch.rs`, `seed_fillets`), so a new place
   has them too; only where the pattern takes them (tried on two places
-  of the row before the whole row), else they are made at the end on
-  all places. The base's faces close on themselves at an
-  angle no rounding lies at.
+  of the row before the whole row). Where it does not (the vanes of
+  `fillet_vane_roots`: the kernel refuses the second place of a pattern
+  of the vane with its fillet, whatever way the pattern is computed), or
+  where the seed is a body of its own, the fillet is made on the seed
+  after the row and repeated by a pattern of its own, `<row> fillet
+  row` (`row_fillets`: the row's pattern with the fillet as its only
+  object, computed `optimized`), kept where the copies change the
+  volume by the seed's change times the count, within a hundredth. A
+  new place then has its rounding too. The rows of a turned group round
+  their own seeds the same way, inside the group, and so do the rims of
+  a row of holes (24 jets with rounded rims: the fillet in the pattern
+  of the hole took the kernel a hundred seconds, a pattern of the fillet
+  alone under twenty). Else they are made at the end on all places. The base's faces close on themselves at an angle no
+  rounding lies at; a group's hull is drawn where the faces it was read
+  from do not close on themselves (`Frame::clear_of_seams`: the kernel
+  cannot cut one body from another along a seam both share, and the
+  lumps then came out a micrometre short of the walls they stand on).
 - **Chamfers** (`bevels_off`): a narrow flat strip or a piece of a cone
   between two walls, with two long edges and short ends, that is neither
   square nor level to a flat neighbour nor tangent to a round one, is
@@ -607,10 +641,10 @@ tier, a note), never a silent loss: the check measures every body.
   sharp, with the note, and the body is within the check's bound
   without them or keeps the imported body beside it. Where a row fails
   in the kernel, all are tried in one as for few edges.
-- **Dress-ups in the pattern of every row**: a row whose seed is a body
-  of its own (clipped at a wall), or whose pattern the kernel does not
-  make with the fillet in it (the vanes of `fillet_vane_roots`), has its
-  fillets made at the end on all places; a new place then has none.
+- **Dress-ups in the pattern of every row**: where neither the row's
+  pattern takes the seed's fillet nor a pattern of the fillet alone
+  gives the seed's change at every place, the fillets are made at the
+  end on all places; a new place then has none.
 - **Counted motifs that are not one bump on one level**: rings stacked
   along a cone or stepping obliquely (`stacked_ring_liner`), louvres whose
   lips differ, a motif that repeats off the axis (a ring moved outward is

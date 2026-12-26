@@ -130,6 +130,7 @@ impl Group<'_> {
         let made = self.made();
         shape.faces.iter().any(|f| {
             f.name.contains(made)
+                && sized(f, self.own.abs(), made)
                 && covers(
                     (f.min, f.max),
                     (x.min, x.max),
@@ -217,10 +218,25 @@ fn rounded(shape: &Shape, s: &Sharp, radius: f64, made: &str) -> bool {
     };
     shape.faces.iter().any(|f| {
         f.name.contains(made)
+            && sized(f, radius, made)
             && (0..3).all(|i| f.min[i] < s.max[i] + m && s.min[i] < f.max[i] + m)
             && beside(f, &s.sides[0])
             && beside(f, &s.sides[1])
     })
+}
+
+/// Whether a fillet's face may be one of the radius, where its surface
+/// tells: a cylinder of it, a ring whose tube has it. A fillet of another
+/// radius between the same walls (an arc of the outline the rounding ran
+/// over) is not the rounding.
+fn sized(f: &crate::geom::Face, radius: f64, made: &str) -> bool {
+    let same = |r: f64| (r - radius).abs() < 1e-3 * radius + LINEAR;
+    match f.surface {
+        _ if made != ":fillet(" => true,
+        crate::geom::Surface::Cylinder { radius: r, .. } => same(r),
+        crate::geom::Surface::Torus { minor, .. } => same(minor),
+        _ => true,
+    }
 }
 
 /// Rounds and bevels the edges where the roundings and chamfers were,

@@ -640,29 +640,6 @@ fn ring(shape: &Shape, axis: &Axis, face: usize) -> bool {
         Surface::Torus { axis: own, .. } if axis.same_line(own.origin, own.dir))
 }
 
-/// Whether a face is a ring about another line than the axis that faces
-/// of the body go all the way round: an arc of the outline of what is
-/// turned about that line (a swirler's shroud in a flow volume, a boss).
-fn ring_beside(shape: &Shape, axis: &Axis, face: usize) -> bool {
-    matches!(shape.faces[face].surface,
-        Surface::Torus { axis: own, .. }
-            if !axis.same_line(own.origin, own.dir) && turned::whole_ring(shape, &own))
-}
-
-/// Whether a rounding of the same radius goes on from the face: the face
-/// is then a piece of that rounding (where a vane's foot fillet goes
-/// round its nose), not an arc that another rounding ran over.
-fn goes_on(shape: &Shape, found: &[(usize, f64)], face: (usize, f64)) -> bool {
-    shape.faces[face.0].edges.iter().any(|&e| {
-        shape.edges[e].faces.iter().any(|&o| {
-            o != face.0
-                && found
-                    .iter()
-                    .any(|x| x.0 == o && (x.1 - face.1).abs() < LINEAR)
-        })
-    })
-}
-
 /// Takes the roundings that are not turned about the axis and the
 /// chamfers off the body; reads the shape again when some went.
 pub fn take_off(
@@ -1340,19 +1317,13 @@ fn rounds_off(
     // body where it heals without them, and the fillet that ran over them
     // finds them again when it comes back.
     #[allow(clippy::type_complexity)]
-    let (rings, others): (Vec<(usize, f64)>, Vec<(usize, f64)>) = found.iter().partition(|x| {
-        (ring(shape, &axis, x.0) || ring_beside(shape, &axis, x.0)) && !goes_on(shape, &found, **x)
-    });
+    let (rings, others): (Vec<(usize, f64)>, Vec<(usize, f64)>) =
+        found.iter().partition(|x| ring(shape, &axis, x.0));
     let mark = lab.mark();
     // Tried only where most of each ring is there: a failed try takes as
     // long as the one after it.
     let span = turned::sector(shape, &turned::Frame::new(axis)).map_or(TAU, |s| s.1 - s.0);
-    // A ring about another line is cut by the body's own walls: how much
-    // of it is there tells nothing.
     let mostly = rings.iter().all(|x| {
-        if ring_beside(shape, &axis, x.0) {
-            return true;
-        }
         let pieces: Vec<&crate::geom::Face> = rings
             .iter()
             .map(|r| &shape.faces[r.0])
@@ -1407,9 +1378,6 @@ fn rounds_off(
         // rounding at the end of a vane's foot does not.
         let healed = lab.shape(body)?;
         let whole = rings.iter().all(|x| {
-            if ring_beside(shape, &axis, x.0) {
-                return true;
-            }
             let pieces: Vec<&crate::geom::Face> = healed
                 .faces
                 .iter()
