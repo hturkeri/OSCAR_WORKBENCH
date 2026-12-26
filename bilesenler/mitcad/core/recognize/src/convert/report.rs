@@ -33,6 +33,28 @@ pub struct Feature {
     pub verified: &'static str,
 }
 
+/// The rows of a turned group, which is one feature of its body: the
+/// vanes and openings about the group's own axis.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupRows {
+    /// The group's feature, as in `features`: `CC_Group1`.
+    pub feature: String,
+    pub rows: Vec<GroupRow>,
+}
+
+/// A row of a turned group: the same tool at places about the group's
+/// own axis.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupRow {
+    /// As its features and parameters are named: `CC_Group1_Vane1`.
+    pub name: String,
+    pub kind: &'static str,
+    /// How many about the group's axis, in each of the group's places.
+    pub count: usize,
+    pub diameter: Option<f64>,
+    pub tier: &'static str,
+}
+
 /// Something that was not made as it should be.
 #[derive(Debug, Clone, Serialize)]
 pub struct Fallback {
@@ -94,6 +116,8 @@ pub struct BodyReport {
     /// What fell back to something lesser, and why.
     pub fallbacks: Vec<Fallback>,
     pub dressups: Vec<Dressup>,
+    /// The rows of each turned group among the features.
+    pub groups: Vec<GroupRows>,
     /// The share of the body its features make: 1 less the plain solids.
     pub parametric_share: f64,
     /// How long the body took, and where.
@@ -131,6 +155,43 @@ pub struct Report {
 
 /// Plain solids of a kind listed one by one in the text; more are summed.
 const LISTED: usize = 4;
+
+impl BodyReport {
+    /// What became of the roundings, a note for each kind and size: how
+    /// many edges took the fillet (chamfer, bead) again and how many stay
+    /// sharp, summed over all that was tried for that size. The other
+    /// notes tell why; these tell how many.
+    pub fn dressup_notes(&self) -> Vec<String> {
+        // (kind, size, made, left, not tried) in the order they came.
+        let mut sums: Vec<(&str, f64, usize, usize, usize)> = Vec::new();
+        for d in &self.dressups {
+            let late = if d.not_tried { d.left } else { 0 };
+            match sums
+                .iter_mut()
+                .find(|s| s.0 == d.kind && (s.1 - d.size).abs() < 5e-4)
+            {
+                Some(s) => {
+                    s.2 += d.made;
+                    s.3 += d.left;
+                    s.4 += late;
+                }
+                None => sums.push((d.kind, d.size, d.made, d.left, late)),
+            }
+        }
+        sums.iter()
+            .map(|&(kind, size, made, left, late)| {
+                let mut note = format!(
+                    "{kind}s of {size:.3} mm: {made} of {} edges came back, {left} stay sharp",
+                    made + left
+                );
+                if late > 0 {
+                    note += &format!(" ({late} of them not tried)");
+                }
+                note
+            })
+            .collect()
+    }
+}
 
 impl Report {
     /// The report in words: a line for all, then every body with its
@@ -191,6 +252,19 @@ impl Report {
                     format!(" [{}]", f.tier)
                 };
                 out += &format!("  {}: {} x{}{d}{tier}\n", f.name, f.kind, f.count);
+                // A group's rows, each as often as told in every place
+                // of the group.
+                let rows = b.groups.iter().filter(|g| g.feature == f.name);
+                for row in rows.flat_map(|g| &g.rows) {
+                    let d = row
+                        .diameter
+                        .map(|d| format!(", diameter {d:.4} mm"))
+                        .unwrap_or_default();
+                    out += &format!(
+                        "    {}: {} x{}{d} [{}]\n",
+                        row.name, row.kind, row.count, row.tier
+                    );
+                }
             }
             for f in &b.fallbacks {
                 out += &format!("  fell back: {} -> {}: {}\n", f.what, f.to, f.why);
@@ -234,7 +308,94 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
-    use super::{BodyReport, Fallback, Feature, Loose, Report};
+    use super::{BodyReport, Dressup, Fallback, Feature, GroupRow, GroupRows, Loose, Report};
+
+    #[test]
+    fn a_groups_rows_are_listed_under_it() {
+        let report = Report {
+            bodies: vec![BodyReport {
+                name: "CC".to_owned(),
+                source_name: "cc".to_owned(),
+                result: "parametric".to_owned(),
+                copies: 1,
+                features: vec![Feature {
+                    name: "CC_Group1".to_owned(),
+                    kind: "turned group",
+                    count: 8,
+                    diameter: None,
+                    tier: "exact",
+                    parameters: Vec::new(),
+                    features: Vec::new(),
+                    miss: 0.0,
+                    verified: "trial",
+                }],
+                groups: vec![GroupRows {
+                    feature: "CC_Group1".to_owned(),
+                    rows: vec![
+                        GroupRow {
+                            name: "CC_Group1_Vane1".to_owned(),
+                            kind: "vane",
+                            count: 8,
+                            diameter: None,
+                            tier: "exact",
+                        },
+                        GroupRow {
+                            name: "CC_Group1_Hole1".to_owned(),
+                            kind: "round hole",
+                            count: 1,
+                            diameter: Some(2.5),
+                            tier: "exact",
+                        },
+                    ],
+                }],
+                ..BodyReport::default()
+            }],
+            ..Report::default()
+        };
+        let text = report.text();
+        assert!(text.contains(
+            "  CC_Group1: turned group x8 [exact]\n\
+             \x20   CC_Group1_Vane1: vane x8 [exact]\n\
+             \x20   CC_Group1_Hole1: round hole x1, diameter 2.5000 mm [exact]\n"
+        ));
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["bodies"][0]["groups"][0]["feature"], "CC_Group1");
+        let rows = &json["bodies"][0]["groups"][0]["rows"];
+        assert_eq!(rows[0]["name"], "CC_Group1_Vane1");
+        assert_eq!(rows[0]["count"], 8);
+        assert_eq!(rows[1]["diameter"], 2.5);
+    }
+
+    #[test]
+    fn dressups_are_summed_by_kind_and_size() {
+        let dressup = |kind, size, made, left, not_tried| Dressup {
+            kind,
+            size,
+            made,
+            left,
+            not_tried,
+            reason: String::new(),
+        };
+        let body = BodyReport {
+            dressups: vec![
+                dressup("fillet", 0.3, 16, 0, false),
+                dressup("fillet", 0.3, 0, 43, false),
+                dressup("fillet", 0.3, 0, 17, true),
+                dressup("fillet", 2.0, 0, 3, false),
+                dressup("chamfer", 0.3, 4, 0, false),
+            ],
+            ..BodyReport::default()
+        };
+        assert_eq!(
+            body.dressup_notes(),
+            [
+                "fillets of 0.300 mm: 16 of 76 edges came back, 60 stay sharp (17 of them not tried)",
+                "fillets of 2.000 mm: 0 of 3 edges came back, 3 stay sharp",
+                "chamfers of 0.300 mm: 4 of 4 edges came back, 0 stay sharp",
+            ]
+        );
+        assert!(BodyReport::default().dressup_notes().is_empty());
+    }
 
     #[test]
     fn text_tells_tiers_fallbacks_and_time() {

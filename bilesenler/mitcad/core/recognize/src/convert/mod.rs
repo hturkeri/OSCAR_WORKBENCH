@@ -31,7 +31,7 @@ pub use dressup::set_fillet_seconds;
 pub fn fillet_seconds() -> u64 {
     dressup::budget().as_secs()
 }
-pub use report::{BodyReport, Dressup, Fallback, Feature, Report};
+pub use report::{BodyReport, Dressup, Fallback, Feature, GroupRow, GroupRows, Report};
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -224,6 +224,10 @@ pub fn convert_planned(
         match made {
             Ok(body) => {
                 r.body = body;
+                // How many edges took their rounding again, by size: told
+                // last, the notes before these are read by the check.
+                let sums = r.dressup_notes();
+                r.notes.extend(sums);
                 if group.len() > 1
                     && let Some(axis) = &engine
                     && let Err(e) = lab.built(|lab| copies(lab, &r, group, &all, axis))
@@ -264,6 +268,7 @@ pub fn convert_planned(
                 r.features.clear();
                 r.loose.clear();
                 r.dressups.clear();
+                r.groups.clear();
                 r.fallbacks.clear();
                 r.base = "none";
                 lab.take_shortfalls();
@@ -795,6 +800,23 @@ pub fn one(
             miss: row.miss,
             verified: "trial",
         });
+        // A group is one feature: its rows are told beside it, named as
+        // the builder names their features and parameters.
+        if let crate::tools::Tool::Group(g) = &row.tool {
+            let rows = g.plan.rows.iter().zip(g.labels());
+            r.groups.push(GroupRows {
+                feature: format!("{label}_{name}"),
+                rows: rows
+                    .map(|(inner, of)| GroupRow {
+                        name: format!("{label}_{name}_{of}"),
+                        kind: inner.tool.kind().stems(inner.adds).0,
+                        count: inner.places.count(),
+                        diameter: inner.tool.kind().facts().diameter,
+                        tier: inner.tool.kind().tier(),
+                    })
+                    .collect(),
+            });
+        }
     }
     if pieces.len() > 1 {
         // What holds them together was not recognised.
