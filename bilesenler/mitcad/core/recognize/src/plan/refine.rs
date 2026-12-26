@@ -5,9 +5,7 @@
 //! found against the base with the tool on it.
 
 use crate::arrangement::Arrangement;
-use crate::geom::{
-    ANGULAR, Axis, Face, LINEAR, Shape, Surface, Vec3, cross, dot, norm, sub, turn,
-};
+use crate::geom::{ANGULAR, Axis, Face, LINEAR, Shape, Surface, Vec3, cross, dot, norm, sub, turn};
 use crate::lab::Lab;
 use crate::tools::{Prism, Tool};
 use crate::turned::face_samples;
@@ -457,6 +455,23 @@ mod tests {
         assert!(true_turn(&a, &turned, &axis));
         let k = kinds(vec![a, mirrored, turned], &axis);
         assert_eq!(k.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 1]);
+    }
+
+    #[test]
+    fn a_lump_is_its_own_mirror_image_only_across_the_plane_through_its_centre() {
+        let axis = Axis::new([0.0; 3], [1.0, 0.0, 0.0]);
+        // A flange beside the split line is not; a lug across it is.
+        let beside = lump([0.0, 0.0, 103.0], [80.0, 5.0, 118.0]);
+        let across = lump([0.0, -2.5, 103.0], [80.0, 2.5, 118.0]);
+        assert!(!own_mirror(&beside, &axis));
+        assert!(own_mirror(&across, &axis));
+        // Faces that were not read: the first of the group was its own
+        // mirror image, the others are its turns.
+        let mut unread = lump([0.0, 103.0, -2.5], [80.0, 118.0, 2.5]);
+        unread.shape = Shape::default();
+        assert!(true_turn(&across, &unread, &axis));
+        let k = kinds(vec![across, unread], &axis);
+        assert_eq!(k.len(), 1);
     }
 
     #[test]
