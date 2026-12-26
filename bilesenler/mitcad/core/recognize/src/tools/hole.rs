@@ -317,6 +317,81 @@ pub fn first_angle(b: &mut Builder, seat: &Seat, own: f64) -> Result<(f64, Strin
 /// Round holes, each cylinder of the lump one.
 pub struct Holes;
 
+/// The pipes a cylinder of a lump may be, the likeliest first: about
+/// `line` with `radius`, as long as the lump's own faces about the line,
+/// and past the walls where the line goes through them.
+pub fn pipes(
+    bench: &Bench,
+    shape: &crate::geom::Shape,
+    own: &[usize],
+    line: &Axis,
+    radius: &f64,
+) -> Vec<Tool> {
+    let points: Vec<Vec3> = own
+            .iter()
+            .filter(|&&i| matches!(shape.faces[i].surface, Surface::Cylinder { axis, .. } if axis.same_line(line.origin, line.dir)))
+            .flat_map(|&i| face_samples(shape, &shape.faces[i]))
+            .collect();
+    let hole = Hole::new(line, *radius, &points, &bench.frame);
+    // Past the wall where there is room, else as deep as it is.
+    let m = hole.diameter.max(0.2 * (hole.to - hole.from)) * 0.5;
+    let s = 0.05 * hole.diameter;
+    let mut variants = Vec::new();
+    // Where the line goes through the faces the base explains,
+    // and how far past it the rim of a slanted hole reaches.
+    let walls: Vec<&Face> = shape
+        .faces
+        .iter()
+        .filter(|f| !own.contains(&f.index))
+        .collect();
+    let dir = hole.line(&bench.frame);
+    let crossed = through(&walls, &dir, *radius, (hole.from, hole.to));
+    let hole = Hole {
+        slanted: crossed.is_some_and(|(a, b)| a.1.min(b.1) > 0.05 * radius)
+            && along_axis(&walls, &bench.frame.axis),
+        ..hole
+    };
+    let longer = |a: f64, b: f64| {
+        Tool::Hole(Hole {
+            from: hole.from - a,
+            to: hole.to + b,
+            ..hole
+        })
+    };
+    if let Some((a, b)) = crossed {
+        crate::convert::trace(&format!(
+            "    hole D {:.4}: ends {:.4} to {:.4}, through the walls {:.4} (+{:.4}) to {:.4} (+{:.4})",
+            hole.diameter, hole.from, hole.to, a.0, a.1, b.0, b.1
+        ));
+        // A slanted hole is named at the point of its line half
+        // way through the wall's thickness: the tool's middle.
+        let off = |t: f64| (hole.dir[1] * t).hypot(hole.offset);
+        let half = 0.5 * (off(a.0) + off(b.0));
+        let middle = (hole.slanted && half > hole.offset.abs())
+            .then(|| (half * half - hole.offset * hole.offset).sqrt() / hole.dir[1]);
+        let reach = |ka: f64, kb: f64, more: f64| {
+            let (mut from, mut to) = (a.0 - ka * a.1 - more, b.0 + kb * b.1 + more);
+            if let Some(m) = middle.filter(|m| *m > from && *m < to) {
+                let longer = (m - from).max(to - m);
+                (from, to) = (m - longer, m + longer);
+            }
+            Tool::Hole(Hole { from, to, ..hole })
+        };
+        if a.1.max(b.1) > s {
+            variants.push(reach(1.5, 1.5, m));
+            variants.push(reach(1.05, 1.05, s));
+        }
+    }
+    variants.extend([
+        longer(m, m),
+        longer(s, s),
+        longer(m, 0.0),
+        longer(0.0, m),
+        longer(0.0, 0.0),
+    ]);
+    variants
+}
+
 impl Recogniser for Holes {
     fn propose(
         &self,
@@ -346,68 +421,7 @@ impl Recogniser for Holes {
             // What the holes of a lump of several make, all together.
             let mut made = 0.0;
             for (line, radius) in &lines {
-                let points: Vec<Vec3> = own
-                    .iter()
-                    .filter(|&&i| matches!(shape.faces[i].surface, Surface::Cylinder { axis, .. } if axis.same_line(line.origin, line.dir)))
-                    .flat_map(|&i| face_samples(shape, &shape.faces[i]))
-                    .collect();
-                let hole = Hole::new(line, *radius, &points, &bench.frame);
-                // Past the wall where there is room, else as deep as it is.
-                let m = hole.diameter.max(0.2 * (hole.to - hole.from)) * 0.5;
-                let s = 0.05 * hole.diameter;
-                let mut variants = Vec::new();
-                // Where the line goes through the faces the base explains,
-                // and how far past it the rim of a slanted hole reaches.
-                let walls: Vec<&Face> = shape
-                    .faces
-                    .iter()
-                    .filter(|f| !own.contains(&f.index))
-                    .collect();
-                let dir = hole.line(&bench.frame);
-                let crossed = through(&walls, &dir, *radius, (hole.from, hole.to));
-                let hole = Hole {
-                    slanted: crossed.is_some_and(|(a, b)| a.1.min(b.1) > 0.05 * radius)
-                        && along_axis(&walls, &bench.frame.axis),
-                    ..hole
-                };
-                let longer = |a: f64, b: f64| {
-                    Tool::Hole(Hole {
-                        from: hole.from - a,
-                        to: hole.to + b,
-                        ..hole
-                    })
-                };
-                if let Some((a, b)) = crossed {
-                    crate::convert::trace(&format!(
-                        "    hole D {:.4}: ends {:.4} to {:.4}, through the walls {:.4} (+{:.4}) to {:.4} (+{:.4})",
-                        hole.diameter, hole.from, hole.to, a.0, a.1, b.0, b.1
-                    ));
-                    // A slanted hole is named at the point of its line half
-                    // way through the wall's thickness: the tool's middle.
-                    let off = |t: f64| (hole.dir[1] * t).hypot(hole.offset);
-                    let half = 0.5 * (off(a.0) + off(b.0));
-                    let middle = (hole.slanted && half > hole.offset.abs())
-                        .then(|| (half * half - hole.offset * hole.offset).sqrt() / hole.dir[1]);
-                    let reach = |ka: f64, kb: f64, more: f64| {
-                        let (mut from, mut to) = (a.0 - ka * a.1 - more, b.0 + kb * b.1 + more);
-                        if let Some(m) = middle.filter(|m| *m > from && *m < to) {
-                            let longer = (m - from).max(to - m);
-                            (from, to) = (m - longer, m + longer);
-                        }
-                        Tool::Hole(Hole { from, to, ..hole })
-                    };
-                    if a.1.max(b.1) > s {
-                        variants.push(reach(1.5, 1.5, m));
-                        variants.push(reach(1.05, 1.05, s));
-                    }
-                }
-                variants.extend([
-                    longer(m, m),
-                    longer(s, s),
-                    longer(m, 0.0),
-                    longer(0.0, m),
-                    longer(0.0, 0.0),
-                ]);
+                let variants = pipes(bench, shape, own, line, radius);
                 if lines.len() == 1 && !partial {
                     if let Some((tool, miss)) = bench.first(lab, variants, lump.volume) {
                         found.push(tool);

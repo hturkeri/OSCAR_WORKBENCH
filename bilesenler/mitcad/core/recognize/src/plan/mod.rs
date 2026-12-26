@@ -14,6 +14,7 @@ pub mod base;
 pub mod bench;
 pub mod dressup_off;
 pub mod lumps;
+pub mod motif;
 pub mod profile;
 pub mod refine;
 pub mod rows;

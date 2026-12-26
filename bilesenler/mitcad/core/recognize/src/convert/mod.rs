@@ -742,12 +742,26 @@ pub fn one(
         }
     };
     undimensioned(&built.base, &mut r.fallbacks);
+    // Counted motifs of the base's outline: teeth, ribs, grooves.
+    for c in built.counted {
+        r.features.push(Feature {
+            name: format!("{label}_{}", c.name),
+            kind: c.kind,
+            count: c.count,
+            diameter: None,
+            tier: "exact",
+            parameters: c.parameters,
+            features: c.features,
+            miss: 0.0,
+            verified: "body",
+        });
+    }
     for ((row, name), made) in plan.rows.iter().zip(&rows).zip(built.rows) {
         let made = made.unwrap_or_default();
         undimensioned(&made, &mut r.fallbacks);
         r.features.push(Feature {
             name: format!("{label}_{name}"),
-            kind: row.tool.kind().stems(row.adds).0,
+            kind: names::stems(plan, row).0,
             count: row.places.count(),
             diameter: row.tool.kind().facts().diameter,
             tier: if made.undimensioned.is_empty() {

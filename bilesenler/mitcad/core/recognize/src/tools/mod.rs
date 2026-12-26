@@ -179,6 +179,7 @@ pub trait Recogniser: Sync {
 pub static RECOGNISERS: &[&dyn Recogniser] = &[
     &hole::Holes,
     &bore::Bores,
+    &bore::Meetings,
     &turned::Turnings,
     &prism::Prisms,
     &freeform::FreeForms,

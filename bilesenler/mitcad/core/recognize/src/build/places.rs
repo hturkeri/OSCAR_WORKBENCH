@@ -24,7 +24,12 @@ impl Builder<'_, '_> {
                 pitch,
                 stagger,
                 skipped,
-            } => return self.field(name, frame, row, angles, *rows, *pitch, *stagger, skipped),
+                beside,
+            } => {
+                return self.field(
+                    name, frame, row, angles, *rows, *pitch, *stagger, skipped, *beside,
+                );
+            }
             Places::Around {
                 angles,
                 axis,
@@ -39,7 +44,7 @@ impl Builder<'_, '_> {
                 ..
             } => return self.grid(name, frame, row, *u, *v, *nu, *nv, missing),
         };
-        let runs = spans(angles);
+        let runs = placed(angles);
         for (k, span) in runs.iter().enumerate() {
             let label = if runs.len() == 1 {
                 name.to_owned()
@@ -144,6 +149,7 @@ impl Builder<'_, '_> {
         pitch: f64,
         stagger: f64,
         skipped: &[(usize, usize)],
+        beside: (usize, f64),
     ) -> Result<(), String> {
         let (first, count) = match runs(angles)[..] {
             [run] => run,
@@ -169,27 +175,77 @@ impl Builder<'_, '_> {
             .find(|p| p.ends_with("_Angle"))
             .cloned()
             .ok_or("the seed has no angle")?;
-        let n = self.parameter(
-            &format!("{name}_N"),
-            format!("{count}"),
-            "how many round the axis in a ring",
-        )?;
+        // One place round the axis (a row along a split line): no count
+        // round it, the copies along the axis are the row.
+        let n = if count > 1 {
+            self.parameter(
+                &format!("{name}_N"),
+                format!("{count}"),
+                "how many round the axis in a ring",
+            )?
+        } else {
+            "1".to_owned()
+        };
+        // Rows side by side: a grid, its counts and pitches numbered. One
+        // hole with others beside it: a row across the axis.
+        let across = rows == 1 && beside.0 > 1;
+        let (rows, pitch, beside) = if across {
+            (beside.0, beside.1, (1, 0.0))
+        } else {
+            (rows, pitch, beside)
+        };
+        let side = || -> Result<crate::geom::Vec3, String> {
+            let own = match &row.tool {
+                crate::tools::Tool::Hole(h) => h.angle,
+                crate::tools::Tool::Bore(b) => b.line.angle,
+                _ => return Err("rows side by side of this kind of tool".to_owned()),
+            };
+            Ok(frame.turned(own + first).side())
+        };
+        let grid = beside.0 > 1;
         let rings = self.parameter(
-            &format!("{name}_Row_N"),
+            &format!("{name}_{}", if grid { "N1" } else { "Row_N" }),
             format!("{rows}"),
-            "how many rings along the axis",
+            if across {
+                "how many in the row"
+            } else {
+                "how many along the axis"
+            },
         )?;
         let step = self.length(
-            &format!("{name}_Pitch"),
+            &format!("{name}_{}", if grid { "Pitch1" } else { "Pitch" }),
             pitch,
-            "from ring to ring along the axis",
+            "from one to the next",
         )?;
-        let axis = json!({"origin": frame.axis.origin, "direction": frame.axis.dir});
+        let axis = if across {
+            json!({"origin": frame.axis.origin, "direction": side()?})
+        } else {
+            json!({"origin": frame.axis.origin, "direction": frame.axis.dir})
+        };
+        let second = if grid {
+            let direction = side()?;
+            let n = self.parameter(
+                &format!("{name}_N2"),
+                format!("{}", beside.0),
+                "how many rows side by side",
+            )?;
+            let d = self.length(&format!("{name}_Pitch2"), beside.1, "from row to row")?;
+            Some(
+                json!({"axis": {"origin": frame.axis.origin, "direction": direction},
+                        "quantity": n, "distance": d}),
+            )
+        } else {
+            None
+        };
         let along = |features: &[String], quantity: String, distance: String| {
-            json!({"type": "rectangular_pattern",
+            let mut def = json!({"type": "rectangular_pattern",
                    "objects": {"type": "features", "features": features},
                    "direction1": {"axis": axis, "quantity": quantity, "distance": distance},
-                   "distance_type": "spacing"})
+                   "distance_type": "spacing"});
+            if let Some(second) = &second {
+                def["direction2"] = second.clone();
+            }
+            def
         };
         let mut lines = Vec::new();
         if stagger == 0.0 {
@@ -237,6 +293,9 @@ impl Builder<'_, '_> {
                     format!("2 * {step}"),
                 ),
             )?);
+        }
+        if count == 1 && skipped.is_empty() {
+            return Ok(());
         }
         let mut round = json!({"type": "circular_pattern",
             "objects": {"type": "features", "features": lines},
@@ -466,6 +525,39 @@ pub fn spans(angles: &[f64]) -> Vec<Span> {
     out
 }
 
+/// The angles as the spans a row is built of: those of [`spans`], but
+/// each place on its own, in rising order, where the spans tell less
+/// than the angles do: more than half as many spans as places are equal
+/// steps by chance (two of eight holes half a turn apart), and a row of
+/// seeds with an angle each says what the row is.
+pub fn placed(angles: &[f64]) -> Vec<Span> {
+    let found = spans(angles);
+    let places: usize = found
+        .iter()
+        .map(|s| match s {
+            Span::Turn { count, missing, .. } => count - missing.len(),
+            Span::Arc { count, .. } => *count,
+        })
+        .sum();
+    if found.len() < 2 || 2 * found.len() <= places {
+        return found;
+    }
+    let mut each: Vec<f64> = Vec::new();
+    for a in angles {
+        if !each.iter().any(|b| near(*a, *b)) {
+            each.push(*a);
+        }
+    }
+    each.sort_by(|a, b| a.rem_euclid(TAU).total_cmp(&b.rem_euclid(TAU)));
+    each.into_iter()
+        .map(|first| Span::Turn {
+            first,
+            count: 1,
+            missing: Vec::new(),
+        })
+        .collect()
+}
+
 /// The angles as runs of equal pitch round the whole turn, the longest
 /// first: where each starts and how many it has.
 pub fn runs(angles: &[f64]) -> Vec<(f64, usize)> {
@@ -544,6 +636,21 @@ mod tests {
             matches!(s[0], Span::Arc { count: 5, pitch, first } if (pitch - deg(7.0)).abs() < 1e-12 && (first - deg(10.0)).abs() < 1e-12)
         );
         assert_eq!(s.len(), 2);
+        // Eight with nothing regular but by chance: eight seeds, in order.
+        let odd8: Vec<f64> = [0.0, 25.0, 70.0, 110.0, 180.0, 200.0, 275.0, 330.0]
+            .iter()
+            .map(|d| deg(*d))
+            .collect();
+        let each = placed(&odd8);
+        assert_eq!(each.len(), 8);
+        assert!(
+            each.iter()
+                .all(|s| matches!(s, Span::Turn { count: 1, .. }))
+        );
+        assert!(matches!(each[2], Span::Turn { first, .. } if (first - deg(70.0)).abs() < 1e-12));
+        // The bolt circle stays one ring and the moved one; a whole ring one.
+        assert_eq!(placed(&bolts).len(), 2);
+        assert_eq!(placed(&full).len(), 1);
         // Nothing regular: each on its own.
         let odd: Vec<f64> = [0.0, 25.0, 70.0, 110.0, 180.0, 200.0, 275.0, 330.0]
             .iter()

@@ -3,6 +3,7 @@
 //! at an angle about the axis, pipes, extrusions and circular patterns,
 //! their values named parameters.
 
+pub mod motif;
 pub mod places;
 pub mod sketch;
 
@@ -112,6 +113,8 @@ pub struct Built {
     pub failed: Vec<String>,
     /// What the base made, and each row (none for a row that failed).
     pub base: Made,
+    /// The counted motifs of the base's outline (`motif.rs`).
+    pub counted: Vec<motif::Counted>,
     pub rows: Vec<Option<Made>>,
 }
 
@@ -129,6 +132,8 @@ pub struct Builder<'l, 'a> {
     pub made: Made,
     /// What the roundings ask of the build (`sketch.rs`).
     pub dress: sketch::Dressing,
+    /// The counted motifs made of the base's outline (`motif.rs`).
+    pub counted: Vec<motif::Counted>,
 }
 
 /// How a sketch's values are named.
@@ -149,6 +154,7 @@ impl<'l, 'a> Builder<'l, 'a> {
             before: Vec::new(),
             made: Made::default(),
             dress: sketch::Dressing::default(),
+            counted: Vec::new(),
         }
     }
 
@@ -230,6 +236,10 @@ impl<'l, 'a> Builder<'l, 'a> {
 impl Builder<'_, '_> {
     /// The body turned about the axis: its name.
     pub fn base(&mut self, frame: &Frame, profile: &Profile) -> Result<(), String> {
+        // Teeth, ribs and grooves that repeat: one and a count.
+        if self.base_motifs(frame, profile)? {
+            return Ok(());
+        }
         let plane = self.base_plane(frame)?;
         let labels = Labels {
             along: "X",
@@ -256,6 +266,10 @@ impl Builder<'_, '_> {
         from: f64,
         to: f64,
     ) -> Result<(), String> {
+        // A band of equal waves: one wave and a count.
+        if self.extruded_cells(frame, profile, from, to)? {
+            return Ok(());
+        }
         let cross = frame.cross_plane();
         let start = Plane {
             origin: crate::geom::add(cross.origin, crate::geom::mul(frame.axis.dir, from)),
@@ -321,6 +335,7 @@ impl Builder<'_, '_> {
             pieces: self.pieces.clone(),
             failed,
             base,
+            counted: std::mem::take(&mut self.counted),
             rows,
         })
     }
