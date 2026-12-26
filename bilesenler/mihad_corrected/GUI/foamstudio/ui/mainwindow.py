@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QSplitter, QStackedWidget, 
 
 from .. import __version__, APP_TITLE
 from ..core import cht, emissions, polymesh, radiation, solidprops, soot, vof
-from ..core.casewriter import CaseWriter, STOP_FILE
+from ..core.casewriter import CaseWriter, MADABHUSHI_LIBRARY, STOP_FILE
 from ..core.decomposition import transfer_environment
 from ..core.meshreplace import install_mesh, result_paths
 from ..core.dictio import set_entry_in_file, foam_file
@@ -433,6 +433,7 @@ class MainWindow(FGMActions, QMainWindow):
         w.live_lib = bool(self.inst and self.inst.has_lib("oscarLive"))
         w.emissions_lib = self.inst.has_lib(emissions.LIBRARY) if self.inst else None
         w.radiation_lib = self.inst.has_lib(radiation.LIBRARY) if self.inst else None
+        w.madabhushi_lib = self.inst.has_lib(MADABHUSHI_LIBRARY) if self.inst else None
         w.soot_lib = self.inst.has_lib(soot.LIBRARY) if self.inst else None
         return w
 

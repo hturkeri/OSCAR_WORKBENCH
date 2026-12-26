@@ -172,7 +172,7 @@ Konsoldaki residual tablosu Fluent adlarını kullanır: `fmean`, `fvar`, `premi
   her SIMPLE iterasyonu sprey zamanını *Particle Time Step Size* kadar ilerletir.
 * Fiziksel modeller: küresel sürükleme, Ranz-Marshall ısı transferi, buharlaşma
   (`liquidEvaporation` / `liquidEvaporationBoil`), parçalanma (Reitz-Diwakar, KHRT, TAB,
-  Pilch-Erdman), duvar: escape / reflect (rebound) / trap (stick).
+  Pilch-Erdman, çapraz akımdaki sıvı jeti için Madabhushi: `docs/KULLANIM.md` 5m), duvar: escape / reflect (rebound) / trap (stick).
 * Enjeksiyon (Set Injection Properties): cone (dolu / içi boş koni), konum, eksen, hız, iç/dış yarı
   açı, sıcaklık, toplam debi, başlangıç/bitiş zamanı, uniform ya da Rosin-Rammler çap dağılımı,
   parsel sayısı. Malzeme OpenFOAM `liquidProperties` adıdır (C7H16, C12H26, CH3OH, C2H5OH, ...).

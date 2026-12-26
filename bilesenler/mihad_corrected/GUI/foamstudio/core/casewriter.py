@@ -59,7 +59,14 @@ BREAKUP_COEFFS = {
                   "msLimit": 0.2, "WeberLimit": 6},
     "TAB": TAB_COEFFS,
     "PilchErdman": {"solveOscillationEq": "no", "B1": 0.375, "B2": 0.2274},
+    # Liquid jet in crossflow; values of Lambert et al., ILASS-Europe 2019
+    "Madabhushi": {"C0": 3.44, "CdColumn": 1.48, "CdDisc": 1.2, "ligamentFactor": 0.4,
+                   "B0": 2.44, "B1": 10},
 }
+# Madabhushi is not one of OpenFOAM's breakup models: a cloud function and a drag force of
+# this library (fgm/openfoam/src/madabhushiBreakup) do the work.
+MADABHUSHI = "Madabhushi"
+MADABHUSHI_LIBRARY = "madabhushiBreakup"
 # Published coefficient sets offered in the Discrete Phase dialog: model -> {label: changes
 # from BREAKUP_COEFFS}. Both were compared with the ECN Spray G experiment (gasoline
 # direct injection, 200 bar, 6 bar gas); they are not general defaults.
@@ -67,6 +74,7 @@ BREAKUP_PRESETS = {
     "ReitzDiwakar": {"Literature, GDI spray (SAE 2018-01-0281)":
                      {"Cbag": 12, "Cb": 1.0, "Cstrip": 0.5, "Cs": 4.1}},
     "ReitzKHRT": {"Literature, GDI spray, B1 = 5 (10.3389/fmech.2022.880635)": {"B1": 5}},
+    MADABHUSHI: {"Original model, no ligament factor": {"ligamentFactor": 1}},
 }
 
 
@@ -77,7 +85,8 @@ def breakup_coefficients(model: str, overrides: dict | None = None) -> dict:
         if key not in coeffs or isinstance(coeffs[key], str):
             raise ValueError(f"Unknown {model} breakup coefficient: {key}")
         value = float(value)
-        may_be_zero = key in ("y0", "yDot0")        # initial state, not a model constant
+        # initial state, not a model constant; B1 = 0 switches the wave shedding off
+        may_be_zero = key in ("y0", "yDot0") or (model, key) == (MADABHUSHI, "B1")
         if not math.isfinite(value) or value < 0 or (value == 0 and not may_be_zero):
             raise ValueError(f"{model} breakup coefficient {key} must be a positive number")
         coeffs[key] = value
@@ -108,6 +117,8 @@ class CaseWriter:
         self.live_lib = False
         # libfgmRadiation in the installation: True / False, None = not known
         self.radiation_lib: bool | None = None
+        # libmadabhushiBreakup, likewise
+        self.madabhushi_lib: bool | None = None
         # libfgmSoot, likewise
         self.soot_lib: bool | None = None
         self.emissions_lib: bool | None = None
@@ -224,6 +235,12 @@ class CaseWriter:
         if tracking is None:
             tracking = self.solver in SIMPLE_SPRAY_SOLVERS
         return tracking or (ig.enabled and self.solver in IGNITION_SOLVERS)
+
+    @property
+    def madabhushi(self) -> bool:
+        """The spray breaks up as a liquid jet in crossflow."""
+        dpm = self.m.models.dpm
+        return self.spray and dpm.enabled and bool(dpm.injections) and dpm.breakup == MADABHUSHI
 
     @property
     def liquid(self) -> str:
@@ -625,6 +642,33 @@ class CaseWriter:
             errors.append("Matched diffusivity requires standard k-epsilon, standard walls and positive finite Sct.")
         return errors
 
+    def check_madabhushi(self, transient_particles: bool) -> list[tuple[str, str]]:
+        msgs: list[tuple[str, str]] = []
+        if self.madabhushi_lib is False:
+            msgs.append(("error", f"{self.lib_name(MADABHUSHI_LIBRARY)} is not in the MiHAD CFD "
+                                  "installation. Install it or choose another breakup model."))
+        if not transient_particles:
+            msgs.append(("error", "The Madabhushi breakup model needs Unsteady Particle Tracking "
+                                  "(Discrete Phase Model dialog)."))
+        if wallfilm.walls(self):
+            msgs.append(("warning", "Madabhushi breakup with a wall film is not tested: drops that "
+                                    "splash from the unbroken jet still count as jet."))
+        for j in self.m.models.dpm.injections:
+            if j.diameter_dist != "uniform":
+                msgs.append(("error", f"Injection {j.name}: the Madabhushi model starts from the "
+                                      "unbroken jet. Use a uniform diameter equal to the hole "
+                                      "diameter."))
+            else:
+                msgs.append(("info", f"Injection {j.name}: Madabhushi breakup takes the drop "
+                                     f"diameter ({j.diameter * 1e3:.4g} mm) as the diameter of "
+                                     "the injector hole. Keep the cells around the jet smaller "
+                                     "than that; on a coarse mesh the jet bends too early."))
+            if j.inner_angle > 0:
+                msgs.append(("warning", f"Injection {j.name}: the Madabhushi model describes a "
+                                        "round liquid jet in crossflow, not the sheet of a "
+                                        "hollow-cone injector."))
+        return msgs
+
     def check_fgm(self) -> list[tuple[str, str]]:
         msgs: list[tuple[str, str]] = []
         m = self.m
@@ -661,13 +705,17 @@ class CaseWriter:
             for j in inj:
                 d = j.d_mean if j.diameter_dist == "rosin-rammler" else j.diameter
                 drop = 700.0 * math.pi / 6.0 * d ** 3          # ~liquid density 700 kg/m3
-                if transient_p and j.parcels > 0:
+                # A jet is one drop wide: its parcels are parts of a drop, which
+                # libfgmLagrangian injects as well.
+                if transient_p and j.parcels > 0 and not self.madabhushi:
                     per_parcel = j.mass_flow * max(j.duration, 1e-30) / j.parcels
                     if per_parcel < drop:
                         msgs.append(("warning", f"Injection {j.name}: one parcel carries "
                                      f"{per_parcel:.3g} kg, less than one {d * 1e6:.3g} um "
                                      "droplet - OpenFOAM will not inject. Reduce the number "
                                      "of parcels or increase mass flow / duration."))
+            if self.madabhushi:
+                msgs += self.check_madabhushi(transient_p)
             mats = {clean_liquid_name(i.material) for i in inj}
             if len(mats) > 1:
                 msgs.append(("error", "All injections must use the same liquid material "
@@ -978,7 +1026,7 @@ class CaseWriter:
                      "phaseChangeModel": d.evaporation,
                      **wallfilm.sub_models(self, Raw, fnum),
                      "atomizationModel": "none",
-                     "breakupModel": d.breakup,
+                     "breakupModel": "none" if d.breakup == MADABHUSHI else d.breakup,
                      "stochasticCollisionModel": "none",
                      "radiation": "off",
                      "standardWallInteractionCoeffs": {"type": d.wall_interaction},
@@ -1021,7 +1069,13 @@ class CaseWriter:
             sub["patchInteractionModel"] = "localInteraction"
             sub.pop("standardWallInteractionCoeffs")
             sub["localInteractionCoeffs"] = {"patches": Raw("(\n" + "\n".join(patches) + "\n)")}
-        if d.breakup in BREAKUP_COEFFS:
+        functions: dict = {}
+        if d.breakup == MADABHUSHI:
+            values = breakup_coefficients(MADABHUSHI, d.breakup_coeffs.get(MADABHUSHI))
+            sub["particleForces"] = {"madabhushiDrag": {
+                key: values.pop(key) for key in ("CdColumn", "CdDisc")}}
+            functions["madabhushi"] = {"type": "madabhushiBreakup", **values}
+        elif d.breakup in BREAKUP_COEFFS:
             sub[f"{d.breakup}Coeffs"] = breakup_coefficients(d.breakup,
                                                              d.breakup_coeffs.get(d.breakup))
             if BREAKUP_COEFFS[d.breakup]["solveOscillationEq"] == "yes":
@@ -1029,7 +1083,7 @@ class CaseWriter:
         return {"solution": sol,
                 "constantProperties": {"T0": fnum(t0), "rho0": 1000, "Cp0": 4187,
                                        "constantVolume": "false"},
-                "subModels": sub, "cloudFunctions": {}}
+                "subModels": sub, "cloudFunctions": functions}
 
     def injection_dict(self, j, transient: bool) -> dict:
         n = [float(x) for x in j.direction]
@@ -1432,6 +1486,8 @@ class CaseWriter:
             libs.append(self.lib_name("fgmEnhancedWallTreatment"))
         if self.radiation_on:
             libs.append(self.lib_name(radiation.LIBRARY))
+        if self.madabhushi:
+            libs.append(self.lib_name(MADABHUSHI_LIBRARY))
         if self.windows and self.m.run.cores > 1 and self.decomposition_method == "scotch":
             # Windows derlemesinde decomposePar scotchDecomp'u kendiliğinden yüklemez ("Unknown decompositionMethod
             # type scotch"); controlDict libs'i decomposePar / redistributePar da okur.

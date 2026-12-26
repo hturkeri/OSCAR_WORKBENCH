@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QMessageBox
-from foamstudio.core.casewriter import (BREAKUP_COEFFS, BREAKUP_PRESETS, CaseWriter,
+from foamstudio.core.casewriter import (BREAKUP_COEFFS, BREAKUP_PRESETS, MADABHUSHI, CaseWriter,
                                         breakup_coefficients)
 from foamstudio.core.model import CaseModel, DPMModel, Injection
 from foamstudio.ui.dialogs.fgm_dialogs import DiscretePhaseDialog
@@ -27,6 +27,8 @@ def cloud(dpm):
 class CoefficientTests(unittest.TestCase):
     def test_defaults_are_unchanged(self):
         for model, coeffs in BREAKUP_COEFFS.items():
+            if model == MADABHUSHI:             # no OpenFOAM breakup model, own test file
+                continue
             self.assertEqual(cloud(DPMModel(breakup=model))[f"{model}Coeffs"], coeffs)
 
     def test_changes_are_written_for_the_selected_model_only(self):

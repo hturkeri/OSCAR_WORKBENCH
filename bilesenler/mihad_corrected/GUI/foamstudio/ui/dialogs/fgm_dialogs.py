@@ -896,7 +896,9 @@ Unsteady Particle Tracking          transient particles; with the steady solver
                                     iteration advances the spray by the particle time step
 Drag                                sphereDrag;  Heat transfer RanzMarshall
 Evaporation                         liquidEvaporation / liquidEvaporationBoil
-Breakup                             ReitzDiwakar, ReitzKHRT, TAB, PilchErdman
+Breakup                             ReitzDiwakar, ReitzKHRT, TAB, PilchErdman,
+                                    Madabhushi (liquid jet in crossflow: the injection
+                                    diameter must be the hole diameter; sets the drag)
 Breakup Coefficients                constants of the chosen model; pick a set or type
                                     values (Coefficient Set then shows Custom)
 
@@ -977,7 +979,8 @@ class DiscretePhaseDialog(FluentDialog):
         ml.addRow(self.breakup_on)
         self.breakup = combo([("ReitzDiwakar", "Reitz-Diwakar"),
                               ("ReitzKHRT", "KHRT (Kelvin-Helmholtz / Rayleigh-Taylor)"),
-                              ("TAB", "TAB"), ("PilchErdman", "Pilch-Erdman")],
+                              ("TAB", "TAB"), ("PilchErdman", "Pilch-Erdman"),
+                              ("Madabhushi", "Madabhushi (liquid jet in crossflow)")],
                              self.d.breakup if self.d.breakup != "none" else "TAB")
         ml.addRow("Breakup Model", self.breakup)
         self.evap = combo([("liquidEvaporation", "Evaporation (liquidEvaporation)"),

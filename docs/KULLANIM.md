@@ -672,6 +672,21 @@ Sınırlar: tek bileşenli sıvı. Film keskin kenardan kopup damlaya dönmez, �
 filmin soğutmasını görmez. Yüksek basınçlı spreyde duvarda kalan yakıt ölçümden fazla çıkar. Denklemler, doğrulama ve hata
 payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmLagrangian/WALL_FILM.md`.
 
+## 5m. Çapraz akımda sıvı jeti (Madabhushi parçalanması)
+
+Düz delikten hava akımına dik püskürtülen dolu yakıt jeti içindir. Jet önce bütün bir sütun gibi eğilir, sonra damlalara ayrılır.
+
+1. **Models > Discrete Phase > Physical Models** sekmesinde **Breakup** işaretleyin, modeli **Madabhushi (liquid jet in crossflow)** seçin.
+2. **Unsteady Particle Tracking** açık olmalı. Steady ve transient sprey çözücülerinde çalışır.
+3. Enjeksiyonda çapı **uniform** seçip **delik çapını** yazın (damla çapını değil). Hız ve debi bu delikle tutarlı olmalı.
+4. Jetin çevresinde hücre boyunu delik çapından küçük tutun. Kaba ağda jet erken eğilir, sprey duvara yaklaşır.
+
+Sürükleme yasasını model kendisi yazar. Katsayılar aynı sekmededir: `ligamentFactor` sütundan ayrılan ilk damlaların boy
+çarpanıdır (0,4; özgün modelde 1), `B1 = 0` sütun yüzeyinden kopan küçük damlaları kapatır.
+
+İçi boş koni (simpleks) enjektörde denenmedi, Check Case bunun için uyarır. Kurulumda `libmadabhushiBreakup.dll` yoksa Check Case hata
+verir. Denklemler ve deneyle karşılaştırma: `bilesenler/mihad_corrected/fgm/openfoam/src/madabhushiBreakup/README.md`.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.
