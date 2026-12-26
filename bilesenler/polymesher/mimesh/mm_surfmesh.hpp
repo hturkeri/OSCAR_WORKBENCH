@@ -807,10 +807,10 @@ class FaceMesher
             }
             if (!seam(g)) e[1] = e[0];
         }
-        auto far = [](const tri2d::V2& p, const tri2d::V2& q) { return std::hypot(p.u - q.u, p.v - q.v); };
+        auto uvDist = [](const tri2d::V2& p, const tri2d::V2& q) { return std::hypot(p.u - q.u, p.v - q.v); };
         // smallGap measures in 3D and so also accepts the jump over the period: it counts only for a small step in (u, v)
         auto joined = [&](const tri2d::V2& p, const tri2d::V2& q) {
-            return far(p, q) <= tol ||
+            return uvDist(p, q) <= tol ||
                    (std::abs(p.u - q.u) < 0.1 * (hi[0] - lo[0]) && std::abs(p.v - q.v) < 0.1 * (hi[1] - lo[1]) && smallGap(tag, p, q));
         };
         // side of g that starts nearer to p; the second pass over a seam takes the side that the first one left (otherwise the
@@ -819,7 +819,7 @@ class FaceMesher
         auto side = [&](const Seg& g, const tri2d::V2& p, const Taken& taken) {
             if (const auto it = taken.find(std::abs(g.c)); it != taken.end()) return 1u - it->second;
             const auto& e = ends.at(g.c);
-            return far(e[1].a, p) < far(e[0].a, p) ? 1u : 0u;
+            return uvDist(e[1].a, p) < uvDist(e[0].a, p) ? 1u : 0u;
         };
         auto continuous = [&](std::vector<Seg> L) {
             const auto k0 = std::find_if(L.begin(), L.end(), [&](const Seg& g) { return !seam(g) && !deg(g); });
@@ -867,7 +867,7 @@ class FaceMesher
                     if (used[k] || pool[k].a != L.back().b) continue;
                     if (deg(pool[k])) { if (atPole == pool.size()) atPole = k; continue; }
                     const tri2d::V2 a = ends.at(pool[k].c)[side(pool[k], at, taken)].a;
-                    if (const double d = far(a, at); d < best && (pole || joined(at, a))) best = d, next = k;
+                    if (const double d = uvDist(a, at); d < best && (pole || joined(at, a))) best = d, next = k;
                 }
                 if (next == pool.size()) next = atPole;
                 if (next == pool.size()) return; // no better chain: the caller reports the face
