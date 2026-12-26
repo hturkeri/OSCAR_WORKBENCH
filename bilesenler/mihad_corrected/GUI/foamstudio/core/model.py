@@ -178,7 +178,7 @@ class DPMModel:
     max_track_time: float = 0.02            # s (steady tracking)
     max_courant: float = 0.3
     drag: str = "sphereDrag"
-    breakup: str = "none"                   # none | ReitzDiwakar | ReitzKHRT | TAB | PilchErdman
+    breakup: str = "none"                   # none | ReitzDiwakar | ReitzKHRT | TAB | PilchErdman | Madabhushi
     # breakup model -> {coefficient: value}; only values that differ from the defaults
     breakup_coeffs: dict = field(default_factory=dict)
     wall_interactions: dict = field(default_factory=dict)  # patch -> type, normal, tangent
