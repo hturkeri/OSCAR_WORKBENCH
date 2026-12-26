@@ -521,8 +521,13 @@ impl ToolKind for Hole {
             angle: a - lead,
             ..*self
         };
+        let mut uids = b.hole(seat.name, seat.frame, &hole, shared, &angle, seat.adds)?;
+        // The roundings of its rims go with it into the row.
+        if let Some(last) = uids.last().cloned() {
+            uids.extend(b.seed_fillets(seat, &last)?);
+        }
         Ok(Seeds {
-            uids: b.hole(seat.name, seat.frame, &hole, shared, &angle, seat.adds)?,
+            uids,
             bodies: false,
         })
     }

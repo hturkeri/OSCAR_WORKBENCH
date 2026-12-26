@@ -162,6 +162,14 @@ impl Group {
             clip: None,
         };
         b.turned(label, parent, &hull, 0.0, None)?;
+        // The arcs of its outline that came off the body as roundings.
+        let turned: Vec<String> = b
+            .lab
+            .uids()?
+            .into_iter()
+            .filter(|u| !before.contains(u))
+            .collect();
+        b.hull_fillets(label, &turned, &frame.axis)?;
         let own = |b: &mut Builder| -> Result<Vec<String>, String> {
             Ok(b.lab
                 .uids()?
@@ -227,6 +235,9 @@ impl Group {
             std::mem::replace(&mut b.prefix, prefix),
             std::mem::take(&mut b.dress),
         );
+        // The roundings of the body go with the group's rows: a row
+        // rounds its own seed.
+        b.dress.roundings.clone_from(&saved.3.roundings);
         let mut result = Ok(());
         for ((row, name), folded) in self.plan.rows.iter().zip(self.labels()).zip(folded) {
             if folded {

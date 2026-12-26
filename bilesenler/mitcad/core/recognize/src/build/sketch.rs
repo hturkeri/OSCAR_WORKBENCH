@@ -7,12 +7,13 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use serde_json::{Value, json};
 
 use crate::arrangement::{Curve, MERGE, P2, Segment, dist};
-use crate::geom::{ANGULAR, LINEAR};
+use crate::geom::{ANGULAR, Axis, LINEAR, Surface};
 use crate::plan::{Profile, entities, tidy};
 
+use crate::geom::Shape;
 use crate::plan::Plan;
 use crate::plan::dressup_off::{
-    NOT_THERE, Rounding, alike, bevel_def, doubt, even, references, restored, stands,
+    NOT_THERE, Rounding, alike, bevel_def, doubt, even, references, restored, stands, unparted,
 };
 use crate::tools::Seat;
 use crate::turned::Frame;
@@ -139,131 +140,178 @@ pub fn free_angle(spans: &[(f64, f64)]) -> Option<f64> {
         .map(|b| (b.0 + PI).rem_euclid(TAU) - PI)
 }
 
+/// The faces of a row's seed: those its features made, by the features
+/// (`F8:`), and those of its tool bodies, by name.
+#[derive(Debug, Clone, Default)]
+pub struct Own {
+    pub prefixes: Vec<String>,
+    pub names: Vec<String>,
+}
+
+impl Own {
+    pub fn of_feature(feature: &str) -> Self {
+        Self {
+            prefixes: vec![format!("{feature}:")],
+            names: Vec::new(),
+        }
+    }
+    fn is(&self, name: &str) -> bool {
+        self.prefixes.iter().any(|p| name.starts_with(p))
+            || (!self.names.is_empty() && self.names.contains(&unparted(name)))
+    }
+}
+
+/// The edges of a seed to round or bevel with one size: the radius, a
+/// chamfer's two distances, each edge with a chamfer's distances on its
+/// two faces, and the roundings of the imported body that were there.
+struct Set {
+    radius: f64,
+    bevel: Option<[f64; 2]>,
+    edges: Vec<(usize, [f64; 2])>,
+    from: Vec<usize>,
+}
+
 impl Builder<'_, '_> {
+    /// The edges of the seed's own faces where a sharp edge was, by
+    /// radius, or by a chamfer's two distances.
+    fn seed_sets(&self, shape: &Shape, own: &Own) -> Vec<Set> {
+        let mut sets: Vec<Set> = Vec::new();
+        for (k, r) in self.dress.roundings.iter().enumerate() {
+            // A radius that changes along the edge is put back at the
+            // end: which end is which is told by the whole body.
+            if r.radius < LINEAR || r.varied.is_some() || r.bead {
+                continue;
+            }
+            for s in &r.sharp {
+                let all = self.dress.roundings.iter().flat_map(|r| &r.sharp);
+                let hit: Vec<usize> = stands(shape, s, all)
+                    .into_iter()
+                    .filter(|&e| {
+                        shape.edges[e]
+                            .faces
+                            .iter()
+                            .any(|&f| own.is(&shape.faces[f].name))
+                    })
+                    .collect();
+                if hit.is_empty() {
+                    continue;
+                }
+                let same = |x: &Set| match (x.bevel, r.bevel) {
+                    (Some(a), Some(b)) => even([a[0], b[0]]) && even([a[1], b[1]]),
+                    (None, None) => (x.radius - r.radius).abs() < LINEAR,
+                    _ => false,
+                };
+                let at = match sets.iter().position(same) {
+                    Some(at) => at,
+                    None => {
+                        sets.push(Set {
+                            radius: r.radius,
+                            bevel: r.bevel,
+                            edges: Vec::new(),
+                            from: Vec::new(),
+                        });
+                        sets.len() - 1
+                    }
+                };
+                for e in hit {
+                    if !sets[at].edges.iter().any(|x| x.0 == e) {
+                        let first = &shape.faces[shape.edges[e].faces[0]].surface;
+                        let d = s.bevel.unwrap_or_default();
+                        let d = if alike(first, &s.sides[0]) {
+                            d
+                        } else {
+                            [d[1], d[0]]
+                        };
+                        sets[at].edges.push((e, d));
+                    }
+                }
+                if !sets[at].from.contains(&k) {
+                    sets[at].from.push(k);
+                }
+            }
+        }
+        sets
+    }
+
+    /// The fillet or chamfer of one set of a seed's edges, kept where it
+    /// is sound and lies where the roundings were; the caller undoes it
+    /// where it is not.
+    fn seed_dress(
+        &mut self,
+        seat: &Seat,
+        body: &str,
+        shape: &Shape,
+        set: &Set,
+    ) -> Result<String, String> {
+        let uid = match set.bevel {
+            None => {
+                let p = self.length(
+                    &format!("{}_Fillet", seat.name),
+                    set.radius,
+                    "radius of the rounding at its foot",
+                )?;
+                let ids: Vec<usize> = set.edges.iter().map(|x| x.0).collect();
+                self.feature(
+                    &format!("{} fillet", seat.label),
+                    json!({"type": "fillet", "body": body, "edges": references(shape, &ids), "radius": p}),
+                )?
+            }
+            Some(d) => {
+                let p = self.length(
+                    &format!("{}_Chamfer", seat.name),
+                    d[0],
+                    "distance of the chamfer of its edges",
+                )?;
+                let q = if even(d) {
+                    p.clone()
+                } else {
+                    self.length(
+                        &format!("{}_Chamfer_D2", seat.name),
+                        d[1],
+                        "the larger distance of the chamfer of its edges",
+                    )?
+                };
+                self.feature(
+                    &format!("{} chamfer", seat.label),
+                    bevel_def(shape, body, &set.edges, [json!(p), json!(q)]),
+                )?
+            }
+        };
+        let after = self.lab.shape(body)?;
+        let were: Vec<&Rounding> = set.from.iter().map(|&k| &self.dress.roundings[k]).collect();
+        if let Some(warning) = doubt(self.lab, &uid)? {
+            return Err(warning);
+        }
+        if !restored(&after, &uid, &were, &self.dress.roundings) {
+            return Err(NOT_THERE.to_owned());
+        }
+        Ok(uid)
+    }
+
     /// Rounds the edges of a row's seed where roundings were taken off the
     /// imported body: the fillets, to go into the row's pattern with the
     /// feature that made the edges. A new place in the row then has its
-    /// rounding too. None where the row's pattern does not take them.
+    /// rounding too. None where the row's pattern does not take them:
+    /// those come after the row ([`Builder::row_fillets`]).
     pub fn seed_fillets(&mut self, seat: &Seat, feature: &str) -> Result<Vec<String>, String> {
         if self.dress.roundings.is_empty() {
             return Ok(Vec::new());
         }
-        let own = format!("{feature}:");
+        let own = Own::of_feature(feature);
         let mut out = Vec::new();
         for body in self.pieces.clone() {
             let Ok(shape) = self.lab.shape(&body) else {
                 continue;
             };
-            if !shape.faces.iter().any(|f| f.name.starts_with(&own)) {
+            if !shape.faces.iter().any(|f| own.is(&f.name)) {
                 continue;
             }
-            // The edges of the seed's own faces where a sharp edge was,
-            // by radius, or by a chamfer's two distances: each edge with
-            // a chamfer's distances on its two faces.
-            #[allow(clippy::type_complexity)]
-            let mut sets: Vec<(
-                f64,
-                Option<[f64; 2]>,
-                Vec<(usize, [f64; 2])>,
-                Vec<usize>,
-            )> = Vec::new();
-            for (k, r) in self.dress.roundings.iter().enumerate() {
-                // A radius that changes along the edge is put back at the
-                // end: which end is which is told by the whole body.
-                if r.radius < LINEAR || r.varied.is_some() || r.bead {
-                    continue;
-                }
-                for s in &r.sharp {
-                    let all = self.dress.roundings.iter().flat_map(|r| &r.sharp);
-                    let hit: Vec<usize> = stands(&shape, s, all)
-                        .into_iter()
-                        .filter(|&e| {
-                            shape.edges[e]
-                                .faces
-                                .iter()
-                                .any(|&f| shape.faces[f].name.starts_with(&own))
-                        })
-                        .collect();
-                    if hit.is_empty() {
-                        continue;
-                    }
-                    let same = |x: &(f64, Option<[f64; 2]>, _, _)| match (x.1, r.bevel) {
-                        (Some(a), Some(b)) => even([a[0], b[0]]) && even([a[1], b[1]]),
-                        (None, None) => (x.0 - r.radius).abs() < LINEAR,
-                        _ => false,
-                    };
-                    let at = match sets.iter().position(same) {
-                        Some(at) => at,
-                        None => {
-                            sets.push((r.radius, r.bevel, Vec::new(), Vec::new()));
-                            sets.len() - 1
-                        }
-                    };
-                    for e in hit {
-                        if !sets[at].2.iter().any(|x| x.0 == e) {
-                            let first = &shape.faces[shape.edges[e].faces[0]].surface;
-                            let d = s.bevel.unwrap_or_default();
-                            let d = if alike(first, &s.sides[0]) {
-                                d
-                            } else {
-                                [d[1], d[0]]
-                            };
-                            sets[at].2.push((e, d));
-                        }
-                    }
-                    if !sets[at].3.contains(&k) {
-                        sets[at].3.push(k);
-                    }
-                }
-            }
-            for (radius, bevel, edges, from) in sets {
+            for set in self.seed_sets(&shape, &own) {
                 let mark = self.lab.mark();
                 let used = self.names.used.clone();
                 let log = self.made.mark();
                 let made = (|| -> Result<String, String> {
-                    let uid = match bevel {
-                        None => {
-                            let p = self.length(
-                                &format!("{}_Fillet", seat.name),
-                                radius,
-                                "radius of the rounding at its foot",
-                            )?;
-                            let ids: Vec<usize> = edges.iter().map(|x| x.0).collect();
-                            self.feature(
-                                &format!("{} fillet", seat.label),
-                                json!({"type": "fillet", "body": body, "edges": references(&shape, &ids), "radius": p}),
-                            )?
-                        }
-                        Some(d) => {
-                            let p = self.length(
-                                &format!("{}_Chamfer", seat.name),
-                                d[0],
-                                "distance of the chamfer of its edges",
-                            )?;
-                            let q = if even(d) {
-                                p.clone()
-                            } else {
-                                self.length(
-                                    &format!("{}_Chamfer_D2", seat.name),
-                                    d[1],
-                                    "the larger distance of the chamfer of its edges",
-                                )?
-                            };
-                            self.feature(
-                                &format!("{} chamfer", seat.label),
-                                bevel_def(&shape, &body, &edges, [json!(p), json!(q)]),
-                            )?
-                        }
-                    };
-                    let after = self.lab.shape(&body)?;
-                    let were: Vec<&Rounding> =
-                        from.iter().map(|&k| &self.dress.roundings[k]).collect();
-                    if let Some(warning) = doubt(self.lab, &uid)? {
-                        return Err(warning);
-                    }
-                    if !restored(&after, &uid, &were, &self.dress.roundings) {
-                        return Err(NOT_THERE.to_owned());
-                    }
+                    let uid = self.seed_dress(seat, &body, &shape, &set)?;
                     // The row's pattern must take it: tried here, where a
                     // failure costs the fillet and not the row.
                     if seat.count > 1 {
@@ -296,9 +344,10 @@ impl Builder<'_, '_> {
                 match made {
                     Ok(uid) => out.push(uid),
                     Err(e) => {
-                        if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
-                            eprintln!("{}: no fillet on the seed: {e}", seat.label);
-                        }
+                        crate::convert::trace(&format!(
+                            "{}: no fillet on the seed in its pattern: {e}",
+                            seat.label
+                        ));
                         self.lab.back(mark)?;
                         self.names.used = used;
                         self.made.back(log);
@@ -307,6 +356,222 @@ impl Builder<'_, '_> {
             }
         }
         Ok(out)
+    }
+
+    /// The faces of a row's seed, to find its edges by after the row is
+    /// made: the seed's features, and the faces of its tool bodies.
+    pub fn own(&mut self, seeds: &[String], bodies: bool) -> Own {
+        if self.dress.roundings.is_empty() {
+            return Own::default();
+        }
+        if !bodies {
+            return Own {
+                prefixes: seeds.iter().map(|s| format!("{s}:")).collect(),
+                names: Vec::new(),
+            };
+        }
+        let mut names = Vec::new();
+        for body in seeds {
+            if let Ok(shape) = self.lab.shape(body) {
+                names.extend(shape.faces.iter().map(|f| unparted(&f.name)));
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        Own {
+            prefixes: Vec::new(),
+            names,
+        }
+    }
+
+    /// Rounds the edges of a row's seed after the row is made, where they
+    /// could not go into the row's own pattern: the seed is a body of its
+    /// own whose edges with the body stand only after the row is joined
+    /// (a vane kept to its ring), or the kernel does not make the fillet
+    /// in a copy of the seed's feature. The fillet is made on the seed's
+    /// edges and has a pattern of its own, with the row's count, that
+    /// copies the faces it made (`"compute": "optimized"`): a new place
+    /// in the row has its rounding too. `pattern`: the row's pattern;
+    /// `copies`: how many places it makes with the seed.
+    ///
+    /// Kept where the seed's fillet lies where the roundings were, as
+    /// [`Builder::seed_fillets`] has it, and where all the copies
+    /// together change the volume as many times as the seed's does.
+    pub fn row_fillets(
+        &mut self,
+        seat: &Seat,
+        own: &Own,
+        pattern: Option<&Value>,
+        copies: usize,
+    ) -> Result<(), String> {
+        if self.dress.roundings.is_empty() || (own.prefixes.is_empty() && own.names.is_empty()) {
+            return Ok(());
+        }
+        for body in self.pieces.clone() {
+            let Ok(shape) = self.lab.shape(&body) else {
+                continue;
+            };
+            if !shape.faces.iter().any(|f| own.is(&f.name)) {
+                continue;
+            }
+            for set in self.seed_sets(&shape, own) {
+                let mark = self.lab.mark();
+                let used = self.names.used.clone();
+                let log = self.made.mark();
+                let made = (|| -> Result<(), String> {
+                    let before = self.lab.volume(&body)?;
+                    let uid = self.seed_dress(seat, &body, &shape, &set)?;
+                    let Some(pattern) = pattern.filter(|_| copies > 1) else {
+                        return Ok(());
+                    };
+                    let one = self.lab.volume(&body)? - before;
+                    let mut def = pattern.clone();
+                    def["objects"] = json!({"type": "features", "features": [uid]});
+                    def["compute"] = json!("optimized");
+                    let row = self.feature(&format!("{} fillet row", seat.label), def)?;
+                    if let Some(warning) = doubt(self.lab, &row)? {
+                        return Err(warning);
+                    }
+                    let all = self.lab.volume(&body)? - before;
+                    crate::convert::trace(&format!(
+                        "{}: the seed's fillet changes the volume by {one:.6} mm3, its {copies} copies by {all:.6}",
+                        seat.label
+                    ));
+                    if (all - copies as f64 * one).abs() > 0.01 * (copies as f64 * one).abs() {
+                        return Err(format!(
+                            "the copies of the seed's fillet change the volume by {all:.6} mm3, not {copies} times {one:.6}"
+                        ));
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = made {
+                    crate::convert::trace(&format!(
+                        "{}: no fillet on the seed after its row: {e}",
+                        seat.label
+                    ));
+                    self.lab.back(mark)?;
+                    self.names.used = used;
+                    self.made.back(log);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Rounds the edges of a turned hull where roundings were taken off
+    /// the imported body between two faces turned about the hull's own
+    /// axis: arcs of its outline that another rounding ran over (a
+    /// swirler's dome where the liner's fillet crosses it), which had to
+    /// come off with that one. On the hull the edge is a whole circle,
+    /// whatever cuts the hull later; the fillet between the same two
+    /// walls with the same radius is the arc. Where the kernel doubts it,
+    /// it is undone, and the edge is tried at the end like any other.
+    pub fn hull_fillets(
+        &mut self,
+        label: &str,
+        pieces: &[String],
+        axis: &Axis,
+    ) -> Result<(), String> {
+        let about = |s: &Surface| match s {
+            Surface::Plane { normal, .. } => axis.parallel(*normal),
+            Surface::Cylinder { axis: own, .. }
+            | Surface::Cone { axis: own, .. }
+            | Surface::Torus { axis: own, .. } => axis.same_line(own.origin, own.dir),
+            _ => false,
+        };
+        let mut number = 0;
+        for body in pieces {
+            let Ok(shape) = self.lab.shape(body) else {
+                continue;
+            };
+            let mut sets: Vec<(f64, Vec<usize>)> = Vec::new();
+            for r in &self.dress.roundings {
+                if r.radius < LINEAR || r.varied.is_some() || r.bead || r.bevel.is_some() {
+                    continue;
+                }
+                for s in r
+                    .sharp
+                    .iter()
+                    .filter(|s| about(&s.sides[0]) && about(&s.sides[1]))
+                {
+                    // The hull's edge is the whole circle the sharp edge
+                    // was an arc of: between the same two walls, through
+                    // its box.
+                    let circle = shape.edges.iter().enumerate().filter(|(_, e)| {
+                        if e.seam() || e.faces.len() != 2 || e.circle.is_none() {
+                            return false;
+                        }
+                        let (a, b) = (
+                            &shape.faces[e.faces[0]].surface,
+                            &shape.faces[e.faces[1]].surface,
+                        );
+                        ((alike(a, &s.sides[0]) && alike(b, &s.sides[1]))
+                            || (alike(a, &s.sides[1]) && alike(b, &s.sides[0])))
+                            && (0..3)
+                                .all(|i| e.min[i] < s.max[i] + 0.05 && s.min[i] < e.max[i] + 0.05)
+                    });
+                    for (e, _) in circle {
+                        let at = match sets.iter().position(|x| (x.0 - r.radius).abs() < LINEAR) {
+                            Some(at) => at,
+                            None => {
+                                sets.push((r.radius, Vec::new()));
+                                sets.len() - 1
+                            }
+                        };
+                        if !sets[at].1.contains(&e) {
+                            sets[at].1.push(e);
+                        }
+                    }
+                }
+            }
+            for (radius, edges) in sets {
+                let mark = self.lab.mark();
+                let used = self.names.used.clone();
+                let log = self.made.mark();
+                number += 1;
+                let made = (|| -> Result<(), String> {
+                    let before = self.lab.volume(body)?;
+                    let p = self.length(
+                        &format!("{label}_Arc{number}"),
+                        radius,
+                        "radius of an arc of its outline",
+                    )?;
+                    let uid = self.feature(
+                        &format!("{label} arc {number}"),
+                        json!({"type": "fillet", "body": body, "edges": references(&shape, &edges), "radius": p}),
+                    )?;
+                    if let Some(warning) = doubt(self.lab, &uid)? {
+                        return Err(warning);
+                    }
+                    // Its faces: rings about the axis of that radius.
+                    let after = self.lab.shape(body)?;
+                    let own = format!("{uid}:");
+                    let rings = after.faces.iter().filter(|f| f.name.starts_with(&own)).all(|f| {
+                        matches!(f.surface, Surface::Torus { axis: own, minor, .. }
+                            if axis.same_line(own.origin, own.dir) && (minor - radius).abs() < LINEAR)
+                    });
+                    let change = self.lab.volume(body)? - before;
+                    crate::convert::trace(&format!(
+                        "{label}: an arc of {radius} mm on {} edges of the hull changes its volume by {change:.4} mm3",
+                        edges.len()
+                    ));
+                    if !rings || change.abs() < 1e-9 {
+                        return Err("the fillet is no ring about the hull's axis".to_owned());
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = made {
+                    crate::convert::trace(&format!(
+                        "{label}: no arc of {radius} mm on the hull: {e}"
+                    ));
+                    self.lab.back(mark)?;
+                    self.names.used = used;
+                    self.made.back(log);
+                    number -= 1;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The plane of the base's profile: the meridian plane, or one through

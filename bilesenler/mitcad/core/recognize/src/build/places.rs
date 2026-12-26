@@ -70,6 +70,10 @@ impl Builder<'_, '_> {
                 uids: seeds,
                 bodies,
             } = row.tool.kind().build(self, &seat, &mut shared)?;
+            // The seed's faces: its roundings come after the row where
+            // they could not go into its pattern (`sketch.rs`).
+            let own = self.own(&seeds, bodies);
+            let mut copied = None;
             let mut pattern = None;
             if count > 1 {
                 let n = self.parameter(
@@ -98,8 +102,13 @@ impl Builder<'_, '_> {
                     }
                     Span::Turn { .. } => {}
                 }
-                let uid = self.feature(&format!("{label} row"), def)?;
+                let uid = self.feature(&format!("{label} row"), def.clone())?;
                 pattern = Some(uid);
+                let missing = match span {
+                    Span::Turn { missing, .. } => missing.len(),
+                    Span::Arc { .. } => 0,
+                };
+                copied = Some((def, count - missing));
             }
             if bodies {
                 // One boolean for the row; every piece of the body takes part.
@@ -113,21 +122,27 @@ impl Builder<'_, '_> {
                     json!({"type": "combine", "target": target, "tools": tools,
                            "operation": if row.adds { "join" } else { "cut" }})
                 };
-                let Some(pattern) = pattern else {
-                    self.feature(&title, def(&tools))?;
-                    continue;
-                };
-                // The copies through their pattern: the boolean follows its
-                // quantity. MitCad before 0.86 takes them one by one only.
-                let mut follows = def(&tools);
-                follows["tool_features"] = json!([pattern]);
-                let mark = self.lab.mark();
-                if self.feature(&title, follows).is_err() {
-                    self.lab.back(mark)?;
-                    tools.extend(self.lab.made(&pattern)?);
-                    self.feature(&title, def(&tools))?;
+                match pattern {
+                    None => {
+                        self.feature(&title, def(&tools))?;
+                    }
+                    Some(pattern) => {
+                        // The copies through their pattern: the boolean
+                        // follows its quantity. MitCad before 0.86 takes
+                        // them one by one only.
+                        let mut follows = def(&tools);
+                        follows["tool_features"] = json!([pattern]);
+                        let mark = self.lab.mark();
+                        if self.feature(&title, follows).is_err() {
+                            self.lab.back(mark)?;
+                            tools.extend(self.lab.made(&pattern)?);
+                            self.feature(&title, def(&tools))?;
+                        }
+                    }
                 }
             }
+            let (def, copies) = copied.map_or((None, 1), |(def, n)| (Some(def), n));
+            self.row_fillets(&seat, &own, def.as_ref(), copies)?;
         }
         Ok(())
     }

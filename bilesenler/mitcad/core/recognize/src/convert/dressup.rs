@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::geom::{LINEAR, Shape};
 use crate::lab::{BodyInfo, Lab};
 use crate::plan::dressup_off::{
-    NOT_THERE, Rounding, Sharp, Varied, alike, bead_def, bevel_def, doubt, even, joined, outside,
+    NOT_THERE, Rounding, Sharp, Varied, alike, bead_def, bevel_def, covers, doubt, even, outside,
     pieces, references, restored, restored_by, stands, whole,
 };
 use crate::plan::{self, Plan};
@@ -76,19 +76,24 @@ impl Group<'_> {
     /// are rounded already (a row's own fillet).
     fn edges(&self, shape: &Shape) -> (Vec<Hit>, usize, usize) {
         let (mut edges, mut none, mut done): (Vec<Hit>, _, _) = (Vec::new(), 0, 0);
+        // The rounding faces a row's own fillet has brought back already:
+        // an edge that stands between the same two walls beside one is
+        // none of theirs.
+        let back: Vec<bool> = self.faces.iter().map(|x| self.back(shape, x)).collect();
+        let mut counted = vec![false; back.len()];
         for (s, face) in &self.sharp {
+            if back[*face] {
+                // Once for the face, however many edges stood for it.
+                done += usize::from(!std::mem::replace(&mut counted[*face], true));
+                continue;
+            }
             let hit = stands(shape, s, self.sharp.iter().map(|x| x.0));
             if hit.is_empty() {
-                if rounded(
-                    shape,
-                    s,
-                    &joined(s, self.sharp.iter().map(|x| x.0)),
-                    self.own.abs(),
-                    self.made(),
-                ) {
+                if rounded(shape, s, self.own.abs(), self.made()) {
                     done += 1;
                 } else {
                     none += 1;
+                    nearest(shape, s);
                 }
             }
             for e in hit {
@@ -119,6 +124,20 @@ impl Group<'_> {
         }
         (edges, none, done)
     }
+    /// Whether a face a fillet made (a chamfer for a chamfer) lies where
+    /// the rounding's face was: the box of one in the other's, both ways.
+    fn back(&self, shape: &Shape, x: &Rounding) -> bool {
+        let made = self.made();
+        shape.faces.iter().any(|f| {
+            f.name.contains(made)
+                && covers(
+                    (f.min, f.max),
+                    (x.min, x.max),
+                    (x.min, x.max),
+                    self.own.abs(),
+                )
+        })
+    }
     /// The rounding faces that were where the edges are.
     fn were(&self, edges: &[Hit]) -> Vec<&Rounding> {
         let mut list: Vec<usize> = edges.iter().flat_map(|e| e.faces.iter().copied()).collect();
@@ -128,15 +147,79 @@ impl Group<'_> {
     }
 }
 
-/// Whether a fillet's face is where the sharp edge was: within the box
-/// of all the sharp edges between its two walls, and at its own.
-fn rounded(shape: &Shape, s: &Sharp, all: &Sharp, radius: f64, made: &str) -> bool {
+/// Tells, in a trace, how near the edges between a sharp edge's two walls
+/// come to its box: why none stands there.
+fn nearest(shape: &Shape, s: &Sharp) {
+    if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_none() {
+        return;
+    }
+    let between: Vec<f64> = shape
+        .edges
+        .iter()
+        .filter(|e| !e.seam() && e.faces.len() == 2)
+        .filter(|e| {
+            let (a, b) = (
+                &shape.faces[e.faces[0]].surface,
+                &shape.faces[e.faces[1]].surface,
+            );
+            (alike(a, &s.sides[0]) && alike(b, &s.sides[1]))
+                || (alike(a, &s.sides[1]) && alike(b, &s.sides[0]))
+        })
+        .map(|e| outside(e.min, e.max, s.min, s.max))
+        .collect();
+    let on = |k: usize| {
+        shape
+            .faces
+            .iter()
+            .filter(|f| alike(&f.surface, &s.sides[k]))
+            .count()
+    };
+    // The fillets and chamfers that reach into its box, and how far each
+    // is from lying in it.
+    for f in shape.faces.iter().filter(|f| {
+        (f.name.contains(":fillet(") || f.name.contains(":chamfer("))
+            && (0..3).all(|i| f.min[i] < s.max[i] + 0.5 && s.min[i] < f.max[i] + 0.5)
+    }) {
+        trace(&format!(
+            "      beside it {:.60} at {:.3?}..{:.3?}, {:.4} outside",
+            f.name,
+            f.min,
+            f.max,
+            outside(f.min, f.max, s.min, s.max)
+        ));
+    }
+    trace(&format!(
+        "    no edge at {:.3?}..{:.3?}: {} faces on the first wall, {} on the second; {} edges between such, the nearest {:.4} outside",
+        s.min,
+        s.max,
+        on(0),
+        on(1),
+        between.len(),
+        between.iter().copied().fold(f64::INFINITY, f64::min)
+    ));
+}
+
+/// Whether a fillet's face is where the sharp edge was: a face a fillet
+/// (or chamfer) made that reaches into the edge's box and lies between
+/// its two walls, sharing an edge with a face of each. A box alone does
+/// not tell: a fillet runs on past the end of its edge by more than its
+/// radius where the walls meet at a sharp angle there, and a neighbour's
+/// fillet reaches into the box too.
+fn rounded(shape: &Shape, s: &Sharp, radius: f64, made: &str) -> bool {
     let m = 1.5 * radius + 0.05;
-    let (lo, hi) = (all.min.map(|v| v - m), all.max.map(|v| v + m));
+    let beside = |f: &crate::geom::Face, wall: &crate::geom::Surface| {
+        f.edges.iter().any(|&e| {
+            shape.edges[e]
+                .faces
+                .iter()
+                .any(|&o| o != f.index && alike(&shape.faces[o].surface, wall))
+        })
+    };
     shape.faces.iter().any(|f| {
         f.name.contains(made)
-            && outside(f.min, f.max, lo, hi) <= 0.0
             && (0..3).all(|i| f.min[i] < s.max[i] + m && s.min[i] < f.max[i] + m)
+            && beside(f, &s.sides[0])
+            && beside(f, &s.sides[1])
     })
 }
 
@@ -243,8 +326,10 @@ pub fn fillets(
                 .iter()
                 .any(|&k| spoilt.borrow().contains(&group.faces[k].cluster))
         });
-        if edges.len() < all {
-            none += all - edges.len();
+        // Those are told once, not again as edges that were not found.
+        let hung = all - edges.len();
+        if hung > 0 {
+            none += hung;
             r.notes.push(format!(
                 "{what} of {radius:.3} mm: {} edges stay sharp: they hang together with roundings that stay sharp",
                 all - edges.len()
@@ -257,7 +342,7 @@ pub fn fillets(
             shape.edges.len()
         ));
         if edges.is_empty() {
-            if none > 0 {
+            if none > hung {
                 r.notes
                     .push(format!("{what} of {radius:.3} mm: no edge found{plain}"));
             }
@@ -265,7 +350,13 @@ pub fn fillets(
                 r.dressups.push(dressup(
                     done,
                     none,
-                    if none > 0 { ": no edge found" } else { "" },
+                    if none > hung {
+                        ": no edge found"
+                    } else if hung > 0 {
+                        ": they hang together with roundings that stay sharp"
+                    } else {
+                        ""
+                    },
                 ));
             }
             continue;
@@ -541,9 +632,10 @@ pub fn fillets(
                 Ok(()) => {
                     r.features.push(feature(edges.len()));
                     r.dressups.push(dressup(edges.len() + done, none, ""));
-                    if none > 0 {
+                    if none > hung {
                         r.notes.push(format!(
-                            "{what} of {radius:.3} mm: {none} edges stay sharp: no edge found{plain}"
+                            "{what} of {radius:.3} mm: {} edges stay sharp: no edge found{plain}",
+                            none - hung
                         ));
                     }
                     continue;
