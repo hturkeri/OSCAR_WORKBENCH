@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QSplitter, QStackedWidget, 
                                QInputDialog, QCheckBox, QApplication, QStatusBar)
 
 from .. import __version__, APP_TITLE
-from ..core import cht, polymesh, radiation, solidprops, vof
+from ..core import cht, emissions, polymesh, radiation, solidprops, vof
 from ..core.casewriter import CaseWriter, STOP_FILE
 from ..core.decomposition import transfer_environment
 from ..core.meshreplace import install_mesh, result_paths
@@ -328,6 +328,7 @@ class MainWindow(FGMActions, QMainWindow):
         g.add_button("Calculate PDF Table", "table", lambda: self._fgm_ribbon("pdf"))
         g.add_button("FGM + PDF", "run", lambda: self._fgm_ribbon("both"))
         g.add_button("Import PDF Table...", "import", lambda: self._fgm_ribbon("import"))
+        g.add_button("Emissions...", "flame", lambda: self.edit_model("emissions"))
         g.add_button("Display FGM...", "xyplot", lambda: self.fgm_display("fgm"))
         g.add_button("Display PDF Table...", "xyplot", lambda: self.fgm_display("pdf"))
         g.add_button("Spark Ignition...", "light", lambda: self.edit_model("ignition"))
@@ -429,6 +430,7 @@ class MainWindow(FGMActions, QMainWindow):
                        windows=self.inst.windows_binaries if self.inst else True,
                        patch_area=self._patch_area)
         w.live_lib = bool(self.inst and self.inst.has_lib("oscarLive"))
+        w.emissions_lib = self.inst.has_lib(emissions.LIBRARY) if self.inst else None
         w.radiation_lib = self.inst.has_lib(radiation.LIBRARY) if self.inst else None
         return w
 
@@ -518,7 +520,7 @@ class MainWindow(FGMActions, QMainWindow):
                    "energy": "models", "viscous": "models", "multiphase": "models",
                    "radiation": "models", "species": "models", "dpm": "models",
                    "injections": "models",
-                   "ignition": "models",
+                   "ignition": "models", "emissions": "models",
                    "materials-fluid": "materials", "materials-solid": "materials",
                    "operating": "cellzones", "residuals": "monitors",
                    "report-plots": "monitors", "graphics-mesh": "graphics",
@@ -549,7 +551,8 @@ class MainWindow(FGMActions, QMainWindow):
         self.show_page(mapping.get(key, key))
 
     def _outline_double(self, key: str):
-        if key in ("energy", "viscous", "multiphase", "radiation", "species", "dpm", "ignition"):
+        if key in ("energy", "viscous", "multiphase", "radiation", "species", "dpm", "ignition",
+                   "emissions"):
             self.edit_model(key)
         elif key == "injections":
             self.edit_injections()
@@ -1525,6 +1528,8 @@ class MainWindow(FGMActions, QMainWindow):
             self.edit_radiation()
         elif key == "ignition":
             self.edit_ignition()
+        elif key == "emissions":
+            self.edit_emissions()
         elif key == "viscous":
             dlg = ViscousDialog(self.model.models.viscous, self.model.models.energy, self,
                                 fgm=self.model.models.fgm_on)
@@ -1537,6 +1542,22 @@ class MainWindow(FGMActions, QMainWindow):
         else:
             QMessageBox.information(self, "Models", f"The {key} model is not available in this "
                                                     "version of FoamStudio.")
+
+    def edit_emissions(self):
+        from .dialogs.emissions_dialog import EmissionsDialog
+        w = self.writer()
+        dlg = EmissionsDialog(w, self, self.case_dir)
+        if not dlg.exec():
+            return
+        e = self.model.models.emissions = dlg.result()
+        names = [n for on, n in ((e.no, "NOx"), (e.co, "CO")) if on]
+        self.console.write(f"Emissions: {', '.join(names) or 'off'}")
+        if e.enabled:
+            for level, text in emissions.check(w):
+                (self.console.error if level == "error" else self.console.warn
+                 if level == "warning" else self.console.write)(text)
+        self.set_dirty()
+        self.refresh_all()
 
     def edit_radiation(self):
         from .dialogs.radiation_dialog import RadiationDialog

@@ -178,6 +178,7 @@ class ModelsPage(TaskPage):
         sp = "Partially Premixed Combustion (FGM)" if m.fgm_on else "Off"
         dpm = (f"On ({len(m.dpm.injections)} injection(s))" if m.dpm.enabled else "Off")
         ign = "On" if m.ignition.enabled else "Off"
+        emis = " and ".join(n for on, n in ((m.emissions.no, "NOx"), (m.emissions.co, "CO")) if on)
         for key, label in (("multiphase", f"Multiphase - {'Volume of Fluid' if m.vof_on else 'Off'}"),
                            ("energy", f"Energy - {'On' if m.energy else 'Off'}"),
                            ("viscous", f"Viscous - {m.viscous.label()}"),
@@ -185,6 +186,7 @@ class ModelsPage(TaskPage):
                            ("heat-exchanger", "Heat Exchanger - Off"),
                            ("species", f"Species - {sp}"),
                            ("ignition", f"Spark Ignition - {ign}"),
+                           ("emissions", f"Emissions - {emis or 'Off'}"),
                            ("dpm", f"Discrete Phase - {dpm}"),
                            ("solidification", "Solidification & Melting - Off"),
                            ("acoustics", "Acoustics - Off"),
@@ -193,10 +195,10 @@ class ModelsPage(TaskPage):
             it = QListWidgetItem(label)
             it.setData(Qt.UserRole, key)
             if key not in ("multiphase", "energy", "viscous", "radiation", "species", "dpm",
-                           "ignition"):
+                           "ignition", "emissions"):
                 it.setForeground(Qt.gray)
                 it.setToolTip("Not available in this version")
-            if key in ("radiation", "dpm", "ignition") and not m.fgm_on:
+            if key in ("radiation", "dpm", "ignition", "emissions") and not m.fgm_on:
                 it.setForeground(Qt.gray)
                 it.setToolTip("Needs Species > Partially Premixed Combustion (FGM)")
             self.list.addItem(it)

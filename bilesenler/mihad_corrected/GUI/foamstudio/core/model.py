@@ -248,6 +248,18 @@ class WSGGModel:
 
 
 @dataclass
+class EmissionsModel:
+    """NO and CO transport equations of an FGM solution (core/emissions.py)."""
+    no: bool = False
+    co: bool = False
+    prompt_rate: str = "GRI211"             # GRI211 | GRI30, rate of CH + N2
+
+    @property
+    def enabled(self) -> bool:
+        return self.no or self.co
+
+
+@dataclass
 class Models:
     energy: bool = False
     viscous: Viscous = field(default_factory=Viscous)
@@ -259,6 +271,7 @@ class Models:
     fgm: FGMModel = field(default_factory=FGMModel)
     dpm: DPMModel = field(default_factory=DPMModel)
     ignition: IgnitionModel = field(default_factory=IgnitionModel)
+    emissions: EmissionsModel = field(default_factory=EmissionsModel)
 
     @property
     def fgm_on(self) -> bool:
@@ -657,7 +670,7 @@ class CaseModel:
         m.general = build(General, d.get("general", {}))
         md = d.get("models", {})
         visc = build(Viscous, md.get("viscous", {}))
-        sub = ("viscous", "wsgg", "vof", "fgm", "dpm", "ignition")
+        sub = ("viscous", "wsgg", "vof", "fgm", "dpm", "ignition", "emissions")
         m.models = build(Models, {k: v for k, v in md.items() if k not in sub})
         m.models.viscous = visc
         m.models.wsgg = build(WSGGModel, md.get("wsgg", {}))
@@ -668,6 +681,7 @@ class CaseModel:
         m.models.dpm = build(DPMModel, dpm)
         m.models.dpm.injections = [build(Injection, x) for x in inj]
         m.models.ignition = build(IgnitionModel, md.get("ignition", {}))
+        m.models.emissions = build(EmissionsModel, md.get("emissions", {}))
         m.materials = [build(Material, x) for x in d.get("materials", [])] or [Material()]
         m.cell_zones = [build(CellZone, x) for x in d.get("cell_zones", [])] or [CellZone()]
         m.boundaries = [build(BoundaryCondition, x) for x in d.get("boundaries", [])]
