@@ -106,8 +106,13 @@ parameter, twice one, or a feature's diameter. It does not tell whether
 the right feature carries the value. `vol` is the kernel's volume of the
 imported body against the truth's: where it is large (walls with many
 small holes) the converter's own volume checks are as wrong. `--edit`
-sets up to three count parameters (`_N`, `_N1`, `_N2`) to N + 1 and
-tells how many rebuilt without a failed feature and with another volume;
+sets up to three count parameters (`--edits <n>` for more; `_N`, `_N1`,
+`_N2`, `_Count`, and `_N_Sector` in place of the `_N` it drives) to N + 1
+and tells how many rebuilt without a failed feature and with another
+volume. `=k` are those whose step is one feature's worth: the step to
+N + 2 is the same again (1e-3 of it), and where the truth tells the
+feature's worth (`expected_step`: the holes of
+`sector_45_liner_half_holes`) the step is that within 1e-3;
 `+k sector` are those that rebuilt with the same volume in a body that is
 a sector (the new place lies outside it), which are told apart from
 failures. A truth count is also found as a product of two count

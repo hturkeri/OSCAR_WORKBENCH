@@ -245,6 +245,44 @@ are named jets. Nothing but the name follows from it.
   its own `_D`, `_Depth`, `_Tilt`.
 - A lump cut by a sector plane keeps its angle from its tool, not from its
   centre, so half holes at a sector's sides stay in their row.
+- **Counts in a sector** (`Builder::sector_span`, `round_count`): a body
+  that is a whole share of the turn (360° over a whole number, within
+  2e-6 rad) has `<Body>_Sectors` and `<Body>_Sector_Angle = 360 deg /
+  <Body>_Sectors`. A row about the body's axis whose count round the
+  whole ring is a multiple of the sectors then has `…_N_Sector`, how many
+  the one sector holds, and `…_N = …_N_Sector * <Body>_Sectors`: one more
+  in `_N_Sector` is one more feature in the sector (half holes at the
+  sides counted as halves), where `_N` plus one moved all places and
+  could leave the volume as it was. The first angle is written from the
+  sector's start where the file shows it so: `<Body>_Sector_Start`, or
+  `<Body>_Sector_Start + 0.5 * 360 deg / …_N` for a row that starts half
+  a step in (a quarter or three in a staggered field); any other first
+  angle stays a number. A sector that is no whole share (43°) has no
+  `_Sectors`, and its rows keep their plain `_N`. A row inside a turned
+  group has its own axis and keeps `_N`; the group itself has
+  `…_Group<n>_N_Sector` and an explicit angle.
+- **A row centred on its part** (`rows::centred`): where a row along the
+  axis, or a line of holes on a plate, starts as far from one end of the
+  base as it ends from the other (2e-5), the pitch is not a value of its
+  own: `…_Margin` is, with `…_Span` (the base's length less two margins
+  and the feature's width), and the pattern takes the span as its extent,
+  so one more copy closes the others up and none leaves the part. A row
+  that is not centred keeps `_Pitch`; where one more copy would lie past
+  the end of the part the comment of its count says so.
+- **A ring with places left out** has the row's one count: `…_N` is the
+  count of the lattice, the comment names the places left out
+  (suppressed elements). A single place a little off a left-out place is
+  tied to it: `…_b_Angle = …_Angle + k * 360 deg / …_N + …_b_Shift`, so
+  `_Shift = 0` puts it back on the lattice (`flange_unequal_missing_bolt`:
+  one `_N` of 12, two places suppressed, one hole 5° off its place).
+  Places at chance angles stay seeds, each with its angle.
+- **Of two readings that are the same solid, the one with fewer
+  features** (`rows::drillings`): an even ring of radial holes that all
+  run from the outside into an open bore on the axis is the same solid as
+  half as many drillings through. It is read as the drillings: `…_N` is
+  how many go through (a pattern over half a turn), the hole runs from
+  wall to wall. Holes that stop in the wall, an odd ring, or a bore that
+  is not open between them stay radial holes.
 
 ## Fillets, chamfers and turned outlines
 
@@ -344,10 +382,30 @@ are named jets. Nothing but the name follows from it.
   plain outline's, shares all of it with that body (1e-7 of it) and its
   sketches are fully held; else all of it is undone and the outline is
   made as before. `MITCAD_RECOGNIZE_NO_MOTIFS` turns it off.
+- **Stacked rings** (`motif::stack`, `Builder::rings`): three or more
+  rings of one thickness, each a step along the axis and a step outward
+  from the one before and joined to it by a web, the last of a length of
+  its own. A ring moved outward is no turn of the same sketch, so no
+  pattern of a revolve makes them. Their sections are made as a slab
+  1 mm thick in the meridian plane instead: the first ring, the one
+  after it with a linear pattern along the slant (`…_Ring_N - 2`,
+  spacing the root of `…_Ring_Step_X` and `…_Ring_Step_R` squared), the
+  last at `(…_Ring_N - 1)` steps; the slab's one face in that plane is
+  turned about the axis and the slab removed. Values: `_Ring_N`, `_X`,
+  `_R`, `_T`, `_Step_X`, `_Step_R`, `_L`, `_Last_L`, `_Web_W`. Taken on
+  the same terms as a counted motif: held sketches, the turned outline's
+  volume, all of it shared.
 - A **wavy band** (a pushed outline of two loops that both repeat round
   one point, a corrugated strip) is cut between two corners into one
   cell; the cell is pushed and turned `…_Wave_N` times about the centre
-  and the copies joined. The cell and the band are each taken where
+  and the copies joined. A band folded of straight flanks with round
+  bends at crest and root (`motif::zigzag`) is drawn from its values
+  first, every point by an expression of `…_Wave_N`: `_Wave_Crest_R`,
+  `_Wave_Root_R`, `_Wave_Crest_Bend`, `_Wave_Root_Bend`, `_Wave_T`,
+  `_Wave_Angle`, with the half step 180°/N, the flank's lean and the two
+  bend centres derived from them, so the band closes for any N. Any other
+  wave keeps the file's cell, and the comment of its `_Wave_N` says that
+  the cell does not follow. The cell and the band are each taken where
   their measured volume, area and centre are the plain outline's within
   5e-6 (a boolean of faces that lie within the sixth decimal on one
   another gives no volume to trust; these are the measures of the check
@@ -561,12 +619,18 @@ Fields are only added.
 | … `features[]` | `name`, `kind`, `count`, `diameter`, `tier` (`exact`, `section`, `undimensioned`, `approximate`, `frozen`), `parameters`, `features` (kinds in timeline order), `miss` (the trial's), `verified` (`trial`, `body`) |
 | … `fallbacks[]` | `what`, `to` (`plain solid`, `left out`, `undimensioned`), `why` |
 | … `dressups[]` | `kind` (`fillet`, `chamfer`, `bead`), `size`, `made`, `left`, `not_tried`, `reason` |
+| … `parts[]` | the rows inside a feature: `of`, `name`, `kind`, `count` (left out where there are none) |
 | … `loose[]` | plain solids: `kind` (`added`, `removed`), `center`, `volume` |
 | … `notes[]` | what was tried and left |
 | … `volume`, `made_volume`, `area`, `made_area`, `difference` | of the imported and the new body; the material in only one of them over the body's volume |
 | … `parametric_share` | 1 less the plain solids' share of the volume |
 | … `seconds`, `phases[]` | what the body took, and where |
 | … `budget`, `out_of_time` | the seconds it was given (0: no limit) and whether new work was stopped for them |
+
+A feature made of rows of its own (a turned group with its slots or
+vanes) has them in `bodies[].parts[]`: `of` (the feature), `name`,
+`kind`, `count` (in each copy); the text shows them under the feature
+(`Air_Group1_Slot1: slot x10 in each`).
 
 `Report::text` is the same to read: a line for all (bodies by result,
 parameters, features, plain solids, seconds), then per body its result,
@@ -611,22 +675,27 @@ tier, a note), never a silent loss: the check measures every body.
   of its own (clipped at a wall), or whose pattern the kernel does not
   make with the fillet in it (the vanes of `fillet_vane_roots`), has its
   fillets made at the end on all places; a new place then has none.
-- **Counted motifs that are not one bump on one level**: rings stacked
-  along a cone or stepping obliquely (`stacked_ring_liner`), louvres whose
-  lips differ, a motif that repeats off the axis (a ring moved outward is
-  no revolve of the same sketch) and bumps of a pushed outline along a
-  straight line stay steps of one outline with shared values (`_W<n>`,
-  `_T<n>`). A wave's `_Wave_N` is not tied to the cell's angle: another N
-  rebuilds with cells that overlap or gap, the cell's own values must
-  follow by hand. A copy of a tooth or groove past the end of the part
-  rebuilds without changing it.
-- **Unequal spacing as one count**: a full turn with places left out is
-  one `_N` with suppressed elements, but a place off the lattice is a row
-  of its own (`flange_unequal_missing_bolt`: 12 with 2 left out, and one
-  apart), and places at chance angles are seeds, each with its angle.
-- **Two through drillings told from four radial holes**: holes that
-  meet on the axis of a turned body are the same solid either way; they
-  stay a ring of N radial holes (`injector_body`).
+- **Counted motifs that are not one bump on one level**: stacked rings
+  are a count only as three or more rings of straight sides stepping
+  outward along the axis; two rings (`louvre_splash_ring`: nothing
+  repeats), rings with rounded corners, stepping inward or with lips that
+  differ, and bumps of a pushed outline along a straight line stay steps
+  of one outline with shared values (`_W<n>`, `_T<n>`). The rows of
+  holes in the webs of stacked rings are rows of their own: a new ring
+  has no holes. A wave that is not a folded band of flanks and bends has
+  a `_Wave_N` its cell does not follow.
+- **A row that is not centred and ends near the end of its part**
+  (`ribs_circumferential`): the pitch stays a value, one more copy lies
+  past the end and rebuilds without changing the part; the count's
+  comment says so.
+- **Unequal spacing as one count**: places at chance angles are seeds,
+  each with its angle (`holes_unequal_spacing`); only a ring with places
+  left out, and one place shifted from a left-out place, is one count.
+- **Sector counts for every row**: a row inside a turned group, a sector
+  that is no whole share of the turn and a first angle that is neither on
+  the sector's start nor half a step in keep `_N` or a number. Some
+  counts the kernel does not rebuild (a boss row or a group at three in
+  a sector that held one: the sector cut turns inside out).
 - **Free-form walls as driven values**: a section's splines are fixed
   points; chord and thickness are measured and told, not driven. MitCad
   has no sketch dimension that scales a held spline: `sketch.scale` is an
@@ -663,5 +732,6 @@ tier, a note), never a silent loss: the check measures every body.
 - **Large assemblies within five minutes**: a casing or liner of some
   hundred faces takes minutes of booleans; with a time it ends as far as
   it came (`corpus/RESULTS.md`).
-- A count edited in a sector can rebuild without moving the volume (the
+- A count edited in a sector that is no whole share of the turn, or in
+  a row without `_N_Sector`, can rebuild without moving the volume (the
   new place lies outside the sector).
