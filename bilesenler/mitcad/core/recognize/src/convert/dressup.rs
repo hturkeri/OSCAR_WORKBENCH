@@ -81,6 +81,8 @@ impl Group<'_> {
         // none of theirs.
         let back: Vec<bool> = self.faces.iter().map(|x| self.back(shape, x)).collect();
         let mut counted = vec![false; back.len()];
+        // An edge that stands for several faces is missed once.
+        let mut missed: Vec<(crate::geom::Vec3, crate::geom::Vec3)> = Vec::new();
         for (s, face) in &self.sharp {
             if back[*face] {
                 // Once for the face, however many edges stood for it.
@@ -91,7 +93,8 @@ impl Group<'_> {
             if hit.is_empty() {
                 if rounded(shape, s, self.own.abs(), self.made()) {
                     done += 1;
-                } else {
+                } else if !missed.contains(&(s.min, s.max)) {
+                    missed.push((s.min, s.max));
                     none += 1;
                     nearest(shape, s);
                 }

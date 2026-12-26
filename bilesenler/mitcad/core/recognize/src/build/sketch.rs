@@ -33,6 +33,10 @@ pub struct Dressing {
     /// outline takes them.
     pub known: Vec<(usize, f64, String)>,
     pub share: Share,
+    /// The rows whose seed's fillet of a radius was made and refused
+    /// (beside the rounding, or one the kernel warns of): it would be
+    /// the same after the row.
+    pub refused: Vec<(String, f64)>,
 }
 
 /// Whether a sketch gives its dimensions' parameters to later ones, or
@@ -160,6 +164,10 @@ impl Own {
             || (!self.names.is_empty() && self.names.contains(&unparted(name)))
     }
 }
+
+/// More edges than this are no fillet of one seed
+/// (`convert::dressup`'s bound for one fillet of several rows).
+const MANY: usize = 32;
 
 /// The edges of a seed to round or bevel with one size: the radius, a
 /// chamfer's two distances, each edge with a chamfer's distances on its
@@ -311,7 +319,13 @@ impl Builder<'_, '_> {
                 let used = self.names.used.clone();
                 let log = self.made.mark();
                 let made = (|| -> Result<String, String> {
-                    let uid = self.seed_dress(seat, &body, &shape, &set)?;
+                    let uid = match self.seed_dress(seat, &body, &shape, &set) {
+                        Ok(uid) => uid,
+                        Err(e) => {
+                            self.dress.refused.push((seat.label.to_owned(), set.radius));
+                            return Err(e);
+                        }
+                    };
                     // The row's pattern must take it: tried here, where a
                     // failure costs the fillet and not the row.
                     if seat.count > 1 {
@@ -415,6 +429,16 @@ impl Builder<'_, '_> {
                 continue;
             }
             for set in self.seed_sets(&shape, own) {
+                // Many edges are those of the rows inside a seed (the
+                // vanes of a group): one fillet of them takes the kernel
+                // minutes; they are rounded row after row at the end.
+                if set.edges.len() > MANY
+                    || self.dress.refused.iter().any(|(label, radius)| {
+                        label == seat.label && (radius - set.radius).abs() < LINEAR
+                    })
+                {
+                    continue;
+                }
                 let mark = self.lab.mark();
                 let used = self.names.used.clone();
                 let log = self.made.mark();
@@ -484,9 +508,25 @@ impl Builder<'_, '_> {
             let Ok(shape) = self.lab.shape(body) else {
                 continue;
             };
-            let mut sets: Vec<(f64, Vec<usize>)> = Vec::new();
+            let ring = |r: &Rounding| matches!(r.surface, Surface::Torus { axis: own, .. } if axis.same_line(own.origin, own.dir));
+            // By radius: the edges, and the rings the file has there.
+            let mut sets: Vec<(f64, Vec<usize>, Vec<Surface>)> = Vec::new();
             for r in &self.dress.roundings {
-                if r.radius < LINEAR || r.varied.is_some() || r.bead || r.bevel.is_some() {
+                if r.radius < LINEAR
+                    || r.varied.is_some()
+                    || r.bead
+                    || r.bevel.is_some()
+                    || !ring(r)
+                {
+                    continue;
+                }
+                // A ring that goes on as a rounding of its radius over
+                // other faces is a piece of that fillet (where a dome
+                // meets a liner: about the axis on the plate, free over
+                // the swirler's flare), not an arc of the outline.
+                if self.dress.roundings.iter().any(|q| {
+                    q.cluster == r.cluster && (q.radius - r.radius).abs() < LINEAR && !ring(q)
+                }) {
                     continue;
                 }
                 for s in r
@@ -514,17 +554,20 @@ impl Builder<'_, '_> {
                         let at = match sets.iter().position(|x| (x.0 - r.radius).abs() < LINEAR) {
                             Some(at) => at,
                             None => {
-                                sets.push((r.radius, Vec::new()));
+                                sets.push((r.radius, Vec::new(), Vec::new()));
                                 sets.len() - 1
                             }
                         };
                         if !sets[at].1.contains(&e) {
                             sets[at].1.push(e);
                         }
+                        if !sets[at].2.iter().any(|o| alike(o, &r.surface)) {
+                            sets[at].2.push(r.surface);
+                        }
                     }
                 }
             }
-            for (radius, edges) in sets {
+            for (radius, edges, were) in sets {
                 let mark = self.lab.mark();
                 let used = self.names.used.clone();
                 let log = self.made.mark();
@@ -543,20 +586,24 @@ impl Builder<'_, '_> {
                     if let Some(warning) = doubt(self.lab, &uid)? {
                         return Err(warning);
                     }
-                    // Its faces: rings about the axis of that radius.
+                    // Its faces lie on the very rings the file has there:
+                    // the same circle, the same tube.
                     let after = self.lab.shape(body)?;
                     let own = format!("{uid}:");
-                    let rings = after.faces.iter().filter(|f| f.name.starts_with(&own)).all(|f| {
-                        matches!(f.surface, Surface::Torus { axis: own, minor, .. }
-                            if axis.same_line(own.origin, own.dir) && (minor - radius).abs() < LINEAR)
-                    });
+                    let rings = after
+                        .faces
+                        .iter()
+                        .filter(|f| f.name.starts_with(&own))
+                        .all(|f| were.iter().any(|o| alike(o, &f.surface)));
                     let change = self.lab.volume(body)? - before;
                     crate::convert::trace(&format!(
                         "{label}: an arc of {radius} mm on {} edges of the hull changes its volume by {change:.4} mm3",
                         edges.len()
                     ));
                     if !rings || change.abs() < 1e-9 {
-                        return Err("the fillet is no ring about the hull's axis".to_owned());
+                        return Err(
+                            "the fillet does not lie on the ring the file has there".to_owned()
+                        );
                     }
                     Ok(())
                 })();

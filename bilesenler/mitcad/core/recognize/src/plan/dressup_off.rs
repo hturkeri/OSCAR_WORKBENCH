@@ -34,6 +34,8 @@ pub struct Rounding {
     pub radius: f64,
     pub min: Vec3,
     pub max: Vec3,
+    /// The surface its face lay on.
+    pub surface: Surface,
     pub sharp: Vec<Sharp>,
     /// The roundings it hangs together with share this number: a fillet
     /// along an edge, its corners and where it runs out.
@@ -93,7 +95,13 @@ impl Varied {
 /// walls as faces of the body before, and the face that went.
 #[derive(Debug, Clone)]
 pub struct Stood {
+    /// The face that went from between the walls, the nearest to the
+    /// edge where several did.
     pub face: usize,
+    /// The others of them the edge runs beside: one edge stands for
+    /// all the faces of a fillet that something else parts (the two
+    /// halves of a dome's fillet on either side of a swirler).
+    pub along: Vec<usize>,
     pub edge: usize,
     pub walls: [usize; 2],
     pub sharp: Sharp,
@@ -364,8 +372,18 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
             d(p).total_cmp(&d(q))
         });
         if let Some(f) = from {
+            let along = between
+                .iter()
+                .filter(|x| x.0 != f)
+                .filter(|x| {
+                    let (o, m) = (&before.faces[x.0], x.1.abs() + 0.05);
+                    (0..3).all(|i| e.min[i] < o.max[i] + m && o.min[i] < e.max[i] + m)
+                })
+                .map(|x| x.0)
+                .collect();
             out.push(Stood {
                 face: f,
+                along,
                 edge: at,
                 walls: [a, b],
                 sharp: Sharp {
@@ -819,6 +837,7 @@ fn beads_off(lab: &mut Lab, body: &str, shape: &mut Shape) -> Result<Vec<Roundin
                         radius,
                         min: f.min,
                         max: f.max,
+                        surface: f.surface,
                         sharp: stood
                             .iter()
                             .filter(|s| s.face == face)
@@ -932,6 +951,7 @@ fn varied_off(
                     radius: larger,
                     min: f.min,
                     max: f.max,
+                    surface: f.surface,
                     sharp: stood.into_iter().map(|s| s.sharp).collect(),
                     cluster,
                     bevel: None,
@@ -1135,6 +1155,7 @@ fn bevels_off(
                         radius: *w,
                         min: f.min,
                         max: f.max,
+                        surface: f.surface,
                         sharp: Vec::new(),
                         cluster: cluster
                             + groups
@@ -1437,6 +1458,7 @@ fn rounds_off(
                 radius: *r,
                 min: f.min,
                 max: f.max,
+                surface: f.surface,
                 sharp: Vec::new(),
                 cluster: clusters
                     .iter()
@@ -1450,12 +1472,17 @@ fn rounds_off(
         .collect();
     let faces: Vec<usize> = off.iter().map(|x| x.0).collect();
     for stood in sharp_edges(&before, shape, &off) {
+        for f in &stood.along {
+            if let Some(at) = faces.iter().position(|x| x == f) {
+                roundings[at].sharp.push(stood.sharp.clone());
+            }
+        }
         if let Some(at) = faces.iter().position(|x| *x == stood.face) {
             roundings[at].sharp.push(stood.sharp);
         }
     }
     crate::convert::trace(&format!(
-        "  {} sharp edges where they were",
+        "  {} sharp edges where they were, each counted with every face it stands for",
         roundings.iter().map(|r| r.sharp.len()).sum::<usize>()
     ));
     Ok(roundings)

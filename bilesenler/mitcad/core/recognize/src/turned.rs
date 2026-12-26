@@ -374,7 +374,7 @@ fn tangent(f: &Face, line: &Axis, r: f64) -> bool {
 
 /// Whether faces go all the way round an axis: a boss or an opening, not
 /// the nose of a vane.
-pub fn whole_ring(shape: &Shape, axis: &Axis) -> bool {
+fn whole_ring(shape: &Shape, axis: &Axis) -> bool {
     let mut rings: Vec<(P2, f64)> = Vec::new();
     for e in &shape.edges {
         let Some((c, r, n)) = e.circle else { continue };
@@ -598,8 +598,7 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
 /// ends. Not a cone about the axis (a line of the turned outline), not a
 /// cone that goes all the way
 /// round its own line (a countersink, the bevelled rim of a pin: a line of
-/// that tool's outline) or is a piece of what does (a swirler's shroud that
-/// a liner cuts across), not a flat strip square to a flat wall beside it
+/// that tool's outline), not a flat strip square to a flat wall beside it
 /// (a step), between two parallel ones (the end of a sheet) or tangent to
 /// a cylinder beside it (the flat of a wall with a round end).
 pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
@@ -616,8 +615,7 @@ pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
             Surface::Plane { normal, .. } => Some(normal),
             Surface::Cone { axis: own, .. }
                 if !axis.same_line(own.origin, own.dir)
-                    && !edges().any(|e| e.seam() || e.full_circle())
-                    && !whole_ring(shape, &own) =>
+                    && !edges().any(|e| e.seam() || e.full_circle()) =>
             {
                 None
             }
