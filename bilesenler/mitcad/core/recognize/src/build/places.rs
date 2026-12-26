@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 use serde_json::json;
 
-use crate::plan::rows::{GAPS, near};
+use crate::plan::rows::{GAPS, centred, half_turn, near, past_end};
 use crate::plan::{Places, Row};
 use crate::tools::{Seat, Seeds};
 use crate::turned::Frame;
@@ -44,17 +44,33 @@ impl Builder<'_, '_> {
                 ..
             } => return self.grid(name, frame, row, *u, *v, *nu, *nv, missing),
         };
-        let runs = placed(angles);
+        // Drillings through the axis lie evenly over half a turn.
+        let through = match &row.tool {
+            crate::tools::Tool::Hole(h) if (h.from + h.to).abs() < 1e-9 && !row.adds => {
+                half_turn(angles)
+            }
+            _ => None,
+        };
+        let runs = match through {
+            Some((first, count)) => vec![Span::Half { first, count }],
+            None => placed(angles),
+        };
+        // A ring and single places beside it: the ring is the row and has
+        // its name, the single ones are told from it.
+        let lead = led(&runs);
+        // The ring's angle and count, and its places that are left out
+        // and no single place was told from yet.
+        let mut ring: Option<(String, String, f64, usize, Vec<usize>)> = None;
         for (k, span) in runs.iter().enumerate() {
-            let label = if runs.len() == 1 {
+            let label = if runs.len() == 1 || lead && k == 0 {
                 name.to_owned()
             } else {
                 format!("{name}_{}", (b'a' + k as u8 % 26) as char)
             };
             let (first, count) = match span {
-                Span::Turn { first, count, .. } | Span::Arc { first, count, .. } => {
-                    (*first, *count)
-                }
+                Span::Turn { first, count, .. }
+                | Span::Arc { first, count, .. }
+                | Span::Half { first, count } => (*first, *count),
             };
             // The seed stays the first of a run that is not all there.
             let whole = matches!(span, Span::Turn { missing, .. } if missing.is_empty());
@@ -66,17 +82,56 @@ impl Builder<'_, '_> {
                 count: if whole { count } else { 1 },
                 adds: row.adds,
             };
+            let from = self.made.parameters.len();
             let Seeds {
                 uids: seeds,
                 bodies,
             } = row.tool.kind().build(self, &seat, &mut shared)?;
+            // A single place near one the ring leaves out is that one
+            // moved: its angle is the ring's place and how far it is off.
+            if let (Some((angle, n, start, places, left)), Some(own)) =
+                (&mut ring, self.angle_of(&label, from).filter(|_| k > 0))
+                && let Some((at, shift)) = moved(first - *start, *places, left)
+            {
+                left.retain(|m| *m != at);
+                let shift = self.angle(
+                    &format!("{label}_Shift"),
+                    shift,
+                    &format!(
+                        "how far it is moved from place {at} of the ring, which is left out there"
+                    ),
+                )?;
+                self.lab.run(json!({"cmd": "set_parameter", "name": own,
+                    "expression": format!("{angle} + {at} * 360 deg / {n} + {shift}")}))?;
+            }
             let mut pattern = None;
             if count > 1 {
-                let n = self.parameter(
-                    &format!("{label}_N"),
-                    format!("{count}"),
-                    "how many round the axis",
-                )?;
+                let n = if matches!(span, Span::Half { .. }) {
+                    self.parameter(
+                        &format!("{label}_N"),
+                        format!("{count}"),
+                        "how many drillings through the axis, evenly round it: each opens on both sides",
+                    )?
+                } else if whole {
+                    // A group does not follow its angle: it stays.
+                    let angle = self
+                        .angle_of(&label, from)
+                        .filter(|_| !matches!(row.tool, crate::tools::Tool::Group(_)));
+                    self.round_count(
+                        &label,
+                        frame,
+                        count,
+                        "how many round the axis",
+                        angle.as_deref(),
+                        false,
+                    )?
+                } else {
+                    self.parameter(
+                        &format!("{label}_N"),
+                        format!("{count}"),
+                        "how many round the axis",
+                    )?
+                };
                 let objects = if bodies {
                     json!({"type": "bodies", "bodies": &seeds})
                 } else {
@@ -87,6 +142,16 @@ impl Builder<'_, '_> {
                 match span {
                     Span::Turn { missing, .. } if !missing.is_empty() => {
                         def["suppressed_elements"] = json!(missing);
+                        let list: Vec<String> = missing.iter().map(|m| format!("{m}")).collect();
+                        self.lab.run(json!({"cmd": "set_parameter", "name": n,
+                            "comment": format!("how many round the axis; of these places (the first is 0) \
+                                none is at {}: the pattern's suppressed elements", list.join(", "))}))?;
+                        if lead
+                            && k == 0
+                            && let Some(angle) = self.angle_of(&label, from)
+                        {
+                            ring = Some((angle, n.clone(), first, count, missing.clone()));
+                        }
                     }
                     Span::Arc { pitch, .. } => {
                         let step = self.angle(
@@ -95,6 +160,10 @@ impl Builder<'_, '_> {
                             "from one to the next about the axis",
                         )?;
                         def["angle"] = json!(format!("({n} - 1) * {step}"));
+                    }
+                    Span::Half { .. } => {
+                        // Half a turn less one step, whatever the count.
+                        def["angle"] = json!(format!("({n} - 1) * 180 deg / {n}"));
                     }
                     Span::Turn { .. } => {}
                 }
@@ -134,6 +203,89 @@ impl Builder<'_, '_> {
 }
 
 impl Builder<'_, '_> {
+    /// The parameter of a seed's angle about the axis, among those made
+    /// since `from`.
+    fn angle_of(&self, label: &str, from: usize) -> Option<String> {
+        let name = format!("{}_{label}_Angle", self.prefix);
+        self.made.parameters[from..]
+            .iter()
+            .find(|p| **p == name)
+            .cloned()
+    }
+
+    /// A place along the axis as an expression: the base's own value of
+    /// it where its sketch has one, else the number.
+    pub(super) fn along(&self, v: f64) -> String {
+        let t = crate::plan::tidy(v);
+        self.dress
+            .known
+            .iter()
+            .find(|(way, value, _)| *way == 0 && *value == t)
+            .map_or_else(|| format!("{t} mm"), |(_, _, p)| p.clone())
+    }
+
+    /// The values of a row that keeps equal margins to both ends of the
+    /// length `lo..hi` it is on: `<label>_Margin`, and `<label>_Span`
+    /// (both with `tail`, the number of the direction where the row has
+    /// two)
+    /// from its first place to its last as what the margins (and `width`,
+    /// what one takes of the length) leave of the length, so that
+    /// another count spaces the row anew between the same margins.
+    /// `start`: the parameter of the first one's place, which then is
+    /// the length's start and the margin. `length`: the length as an
+    /// expression where it is a value of its own (how far a pushed base
+    /// goes), else the base's values of its ends are taken.
+    pub(super) fn margins(
+        &mut self,
+        (label, tail): (&str, &str),
+        margin: f64,
+        (lo, hi): (f64, f64),
+        start: &str,
+        width: Option<&str>,
+        length: Option<String>,
+    ) -> Result<String, String> {
+        let gap = self.length(
+            &format!("{label}_Margin{tail}"),
+            margin,
+            "from each end of the length the row is on to the row: it is centred on it",
+        )?;
+        let from = self.along(lo);
+        let length = length.unwrap_or_else(|| {
+            if lo == 0.0 {
+                self.along(hi)
+            } else {
+                format!("({} - {from})", self.along(hi))
+            }
+        });
+        let first = if lo == 0.0 {
+            gap.clone()
+        } else {
+            format!("{from} + {gap}")
+        };
+        self.lab
+            .run(json!({"cmd": "set_parameter", "name": start, "expression": first}))?;
+        let width = width.map_or_else(String::new, |w| format!(" - {w}"));
+        self.parameter(
+            &format!("{label}_Span{tail}"),
+            format!("{length} - 2 * {gap}{width}"),
+            "from the first to the last: what the margins leave of the length, whatever the count",
+        )
+    }
+
+    /// The value of a parameter as the document has it (mm, radians).
+    pub(super) fn value_of(&mut self, name: &str) -> Result<f64, String> {
+        let list = self.lab.cad.query(&json!({"query": "parameters"}))?;
+        let list = list
+            .as_array()
+            .or_else(|| list["parameters"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        list.iter()
+            .find(|p| p["name"] == name)
+            .and_then(|p| p["value"].as_f64())
+            .ok_or_else(|| format!("{name} has no value"))
+    }
+
     /// A field: the seed, its copies along the axis and all of them round
     /// it. With a stagger a second seed one pitch on, turned by the share
     /// of the angle between two places, and each seed's copies two pitches
@@ -178,10 +330,15 @@ impl Builder<'_, '_> {
         // One place round the axis (a row along a split line): no count
         // round it, the copies along the axis are the row.
         let n = if count > 1 {
-            self.parameter(
-                &format!("{name}_N"),
-                format!("{count}"),
+            // Some left out: the seed stays where it is.
+            let first = skipped.is_empty().then_some(angle.as_str());
+            self.round_count(
+                name,
+                frame,
+                count,
                 "how many round the axis in a ring",
+                first,
+                (stagger - 0.5).abs() < 1e-6,
             )?
         } else {
             "1".to_owned()
@@ -212,11 +369,48 @@ impl Builder<'_, '_> {
                 "how many along the axis"
             },
         )?;
-        let step = self.length(
-            &format!("{name}_{}", if grid { "Pitch1" } else { "Pitch" }),
-            pitch,
-            "from one to the next",
-        )?;
+        // A row along the axis that keeps equal margins to the base's two
+        // ends is spaced between them: its span is a value, not its
+        // pitch, and one more place lies in the part.
+        let fits = if across || stagger != 0.0 || !skipped.is_empty() || rows < 2 {
+            None
+        } else {
+            match (self.reach, shared.get(1).cloned()) {
+                (Some((lo, hi, pushed)), Some(x)) => {
+                    let first = self.value_of(&x)?;
+                    centred(first, pitch, rows, (lo, hi)).map(|m| (m, lo, hi, pushed, x))
+                }
+                _ => None,
+            }
+        };
+        let rings = match (&fits, self.reach, shared.get(1).cloned()) {
+            (None, Some((_, hi, _)), Some(x))
+                if !across && rows >= 2 && past_end(self.value_of(&x)?, pitch, rows, hi) =>
+            {
+                self.lab.run(json!({"cmd": "set_parameter", "name": rings,
+                    "comment": "how many along the axis: one more lies past the end of the part \
+                                (the row is not centred on it, its pitch is kept)"}))?;
+                rings
+            }
+            _ => rings,
+        };
+        let (step, by) = match fits {
+            Some((margin, lo, hi, pushed, x)) => {
+                let height = format!("{}_H", self.prefix);
+                let length = (pushed && self.made.parameters.contains(&height)).then_some(height);
+                let tail = if grid { "1" } else { "" };
+                let span = self.margins((name, tail), margin, (lo, hi), &x, None, length)?;
+                (span, "extent")
+            }
+            None => (
+                self.length(
+                    &format!("{name}_{}", if grid { "Pitch1" } else { "Pitch" }),
+                    pitch,
+                    "from one to the next",
+                )?,
+                "spacing",
+            ),
+        };
         let axis = if across {
             json!({"origin": frame.axis.origin, "direction": side()?})
         } else {
@@ -230,6 +424,13 @@ impl Builder<'_, '_> {
                 "how many rows side by side",
             )?;
             let d = self.length(&format!("{name}_Pitch2"), beside.1, "from row to row")?;
+            // Where the first direction is told by its span, this one is
+            // too: from its first row to its last.
+            let d = if by == "extent" {
+                format!("({n} - 1) * {d}")
+            } else {
+                d
+            };
             Some(
                 json!({"axis": {"origin": frame.axis.origin, "direction": direction},
                         "quantity": n, "distance": d}),
@@ -241,7 +442,7 @@ impl Builder<'_, '_> {
             let mut def = json!({"type": "rectangular_pattern",
                    "objects": {"type": "features", "features": features},
                    "direction1": {"axis": axis, "quantity": quantity, "distance": distance},
-                   "distance_type": "spacing"});
+                   "distance_type": by});
             if let Some(second) = &second {
                 def["direction2"] = second.clone();
             }
@@ -393,10 +594,13 @@ impl Builder<'_, '_> {
             format!("{}", inner.len()),
             "how many round each seat",
         )?;
-        let n = self.parameter(
-            &format!("{name}_N"),
-            format!("{}", angles.len()),
+        let n = self.round_count(
+            name,
+            frame,
+            angles.len(),
             "how many seats round the axis",
+            None,
+            false,
         )?;
         let ring = self.feature(
             &format!("{name} ring"),
@@ -431,6 +635,9 @@ pub enum Span {
         count: usize,
         pitch: f64,
     },
+    /// `count` lines through the axis from `first`, evenly over half a
+    /// turn (each is itself again half a turn on).
+    Half { first: f64, count: usize },
 }
 
 /// The angles as spans, the one with the most places first: whole turns
@@ -525,6 +732,27 @@ pub fn spans(angles: &[f64]) -> Vec<Span> {
     out
 }
 
+/// Whether the spans are one ring of several places and beside it only
+/// single places.
+pub fn led(spans: &[Span]) -> bool {
+    let single = |s: &Span| matches!(s, Span::Turn { count: 1, .. });
+    spans.len() > 1
+        && matches!(&spans[0], Span::Turn { count, .. } if *count > 1)
+        && spans[1..].iter().all(single)
+}
+
+/// The place a ring leaves out that a single place is moved from: `a`
+/// is the single place's angle from the ring's first, `count` the
+/// ring's places and `left` those it leaves out. The place and how far
+/// the single one is off it, where that is less than half a step.
+pub fn moved(a: f64, count: usize, left: &[usize]) -> Option<(usize, f64)> {
+    let step = TAU / count as f64;
+    left.iter()
+        .map(|k| (*k, super::positive_angle(a - step * *k as f64)))
+        .filter(|(_, d)| d.abs() < 0.5 * step - 1e-6)
+        .min_by(|x, y| x.1.abs().total_cmp(&y.1.abs()))
+}
+
 /// The angles as the spans a row is built of: those of [`spans`], but
 /// each place on its own, in rising order, where the spans tell less
 /// than the angles do: more than half as many spans as places are equal
@@ -536,7 +764,7 @@ pub fn placed(angles: &[f64]) -> Vec<Span> {
         .iter()
         .map(|s| match s {
             Span::Turn { count, missing, .. } => count - missing.len(),
-            Span::Arc { count, .. } => *count,
+            Span::Arc { count, .. } | Span::Half { count, .. } => *count,
         })
         .sum();
     if found.len() < 2 || 2 * found.len() <= places {
@@ -650,6 +878,15 @@ mod tests {
         assert!(matches!(each[2], Span::Turn { first, .. } if (first - deg(70.0)).abs() < 1e-12));
         // The bolt circle stays one ring and the moved one; a whole ring one.
         assert_eq!(placed(&bolts).len(), 2);
+        // The ring leads, and the single hole is its place 6 moved by 5
+        // degrees; place 3 is only left out.
+        assert!(led(&placed(&bolts)) && !led(&each) && !led(&placed(&full)));
+        let (at, shift) = moved(deg(185.0), 12, &[3, 6]).unwrap();
+        assert_eq!(at, 6);
+        assert!((shift - deg(5.0)).abs() < 1e-12);
+        assert!(moved(deg(185.0), 12, &[3]).is_none());
+        assert_eq!(moved(deg(-10.0), 12, &[3, 11]).map(|m| m.0), None);
+        assert_eq!(moved(deg(-25.0), 12, &[3, 11]).map(|m| m.0), Some(11));
         assert_eq!(placed(&full).len(), 1);
         // Nothing regular: each on its own.
         let odd: Vec<f64> = [0.0, 25.0, 70.0, 110.0, 180.0, 200.0, 275.0, 330.0]
@@ -661,7 +898,7 @@ mod tests {
                 .iter()
                 .map(|s| match s {
                     Span::Turn { count, missing, .. } => count - missing.len(),
-                    Span::Arc { count, .. } => *count,
+                    Span::Arc { count, .. } | Span::Half { count, .. } => *count,
                 })
                 .sum::<usize>(),
             8

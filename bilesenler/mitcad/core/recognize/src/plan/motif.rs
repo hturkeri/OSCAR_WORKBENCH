@@ -148,6 +148,27 @@ fn area(ring: &[P2]) -> f64 {
         .sum::<f64>()
 }
 
+/// The area a loop of lines and arcs encloses, with its sign (positive
+/// run counter-clockwise): the corners' polygon and what each arc cuts
+/// off its chord.
+fn enclosed(ring: &[Edge]) -> f64 {
+    ring.iter()
+        .map(|e| {
+            let (p, q) = (e.start(), e.end());
+            let chord = 0.5 * (p[0] * q[1] - q[0] * p[1]);
+            match e.seg.curve {
+                Curve::Line => chord,
+                Curve::Arc { center, radius } => {
+                    let t = |p: P2| (p[1] - center[1]).atan2(p[0] - center[0]);
+                    let turn = (t(e.seg.b) - t(e.seg.a)).rem_euclid(TAU);
+                    let bow = 0.5 * radius * radius * (turn - turn.sin());
+                    chord + if e.forward { bow } else { -bow }
+                }
+            }
+        })
+        .sum()
+}
+
 /// Whether the point is in the ring: crossings of a ray, counted.
 fn within(ring: &[P2], p: P2) -> bool {
     let n = ring.len();
@@ -246,6 +267,48 @@ impl Motif {
             free: Vec::new(),
             inside: vec![self.inside],
         }
+    }
+    /// Where the first one starts on its level and how wide it is there.
+    pub fn foot(&self) -> (f64, f64) {
+        let (a, b) = (
+            self.chain[0].start()[self.way],
+            self.chain[self.chain.len() - 1].end()[self.way],
+        );
+        (a.min(b), (a - b).abs())
+    }
+    /// The length the row stands on: the stretch of the envelope's lines
+    /// on the motif's level that holds all of the row, from where to
+    /// where along the motif's coordinate. None where no such stretch
+    /// holds it.
+    pub fn length(&self, envelope: &Profile) -> Option<(f64, f64)> {
+        let (w, o) = (self.way, 1 - self.way);
+        let mut pieces: Vec<(f64, f64)> = envelope
+            .curves
+            .iter()
+            .filter(|c| {
+                c.curve == Curve::Line
+                    && (c.a[o] - self.level).abs() < SAME
+                    && (c.b[o] - self.level).abs() < SAME
+            })
+            .map(|c| (c.a[w].min(c.b[w]), c.a[w].max(c.b[w])))
+            .collect();
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut joined: Vec<(f64, f64)> = Vec::new();
+        for p in pieces {
+            match joined.last_mut() {
+                Some(last) if p.0 <= last.1 + SAME => last.1 = last.1.max(p.1),
+                _ => joined.push(p),
+            }
+        }
+        let (start, width) = self.foot();
+        let (lo, hi) = if self.pitch >= 0.0 {
+            (start, start + self.pitch * (self.count - 1) as f64 + width)
+        } else {
+            (start + self.pitch * (self.count - 1) as f64, start + width)
+        };
+        joined
+            .into_iter()
+            .find(|(a, b)| *a <= lo + SAME && hi <= *b + SAME)
     }
     /// How far it reaches from the level, with its sign.
     pub fn height(&self) -> f64 {
@@ -715,6 +778,418 @@ pub fn cells(profile: &Profile) -> Option<Cells> {
     })
 }
 
+/// Rings stacked along a slant: sheets of one thickness, each a step
+/// further along the axis and off it than the one before and joined to
+/// it by a web at its start, so that a slot stays between two sheets.
+/// The first has no web; the last may be of another length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stack {
+    pub count: usize,
+    /// Where the first sheet starts along the axis and its inner radius.
+    pub start: P2,
+    pub thickness: f64,
+    /// From one sheet to the next: along the axis, off it.
+    pub step: P2,
+    /// How long a sheet is, and the last one.
+    pub length: f64,
+    pub last: f64,
+    /// How wide the web is, before its sheet's start.
+    pub web: f64,
+}
+
+impl Stack {
+    /// The corners of the sheet `k` with its web (none for the first):
+    /// counter-clockwise from its inner corner at its start.
+    pub fn ring(&self, k: usize) -> Vec<P2> {
+        let (x, r) = (
+            self.start[0] + self.step[0] * k as f64,
+            self.start[1] + self.step[1] * k as f64,
+        );
+        let (t, l) = (
+            self.thickness,
+            if k + 1 == self.count {
+                self.last
+            } else {
+                self.length
+            },
+        );
+        if k == 0 {
+            return vec![[x, r], [x + l, r], [x + l, r + t], [x, r + t]];
+        }
+        let foot = r + t - self.step[1];
+        vec![
+            [x, r],
+            [x + l, r],
+            [x + l, r + t],
+            [x - self.web, r + t],
+            [x - self.web, foot],
+            [x, foot],
+        ]
+    }
+    /// The corners of the whole outline, counter-clockwise.
+    pub fn outline(&self) -> Vec<P2> {
+        let (n, t) = (self.count, self.thickness);
+        let at = |k: usize| {
+            [
+                self.start[0] + self.step[0] * k as f64,
+                self.start[1] + self.step[1] * k as f64,
+            ]
+        };
+        let mut out = Vec::new();
+        for k in 0..n {
+            let [x, r] = at(k);
+            out.push([x, r]);
+            if k + 1 < n {
+                let next = at(k + 1);
+                out.extend([
+                    [x + self.length, r],
+                    [x + self.length, r + t],
+                    [next[0], r + t],
+                ]);
+            } else {
+                out.extend([[x + self.last, r], [x + self.last, r + t]]);
+            }
+        }
+        for k in (1..n).rev() {
+            let [x, r] = at(k);
+            out.extend([[x - self.web, r + t], [x - self.web, r + t - self.step[1]]]);
+        }
+        out.push([self.start[0], self.start[1] + t]);
+        out
+    }
+}
+
+/// A loop's corners without those on a straight run.
+fn corners(points: &[P2]) -> Vec<P2> {
+    let n = points.len();
+    (0..n)
+        .filter(|&i| {
+            let (a, b, c) = (points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
+            let cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+            cross.abs() > SAME * (dist(a, b) + dist(b, c)).max(1.0)
+        })
+        .map(|i| points[i])
+        .collect()
+}
+
+/// Whether two loops have the same corners in the same order, from
+/// wherever each starts and whichever way round it runs.
+fn same_loop(a: &[P2], b: &[P2]) -> bool {
+    let n = a.len();
+    n == b.len()
+        && (0..n).any(|shift| {
+            (0..n).all(|i| dist(a[i], b[(i + shift) % n]) < 50.0 * SAME)
+                || (0..n).all(|i| dist(a[i], b[(shift + n - i) % n]) < 50.0 * SAME)
+        })
+}
+
+/// A turned outline as stacked rings, where it is such: one loop of
+/// lines along and across the axis whose levels are those of three or
+/// more sheets of one thickness at equal steps, and whose corners are
+/// those of such a stack.
+pub fn stack(profile: &Profile) -> Option<Stack> {
+    if !profile.free.is_empty() {
+        return None;
+    }
+    let rings = loops(&profile.curves)?;
+    let [ring] = &rings[..] else { return None };
+    if ring.iter().any(|e| e.seg.curve != Curve::Line) {
+        return None;
+    }
+    let points = corners(&polygon(ring));
+    let n = points.len();
+    // The lines along the axis: (level, from, to).
+    let mut level: Vec<[f64; 3]> = Vec::new();
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        if (a[1] - b[1]).abs() < SAME {
+            level.push([a[1], a[0].min(b[0]), a[0].max(b[0])]);
+        } else if (a[0] - b[0]).abs() > SAME {
+            return None;
+        }
+    }
+    let mut levels: Vec<f64> = level.iter().map(|l| l[0]).collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|a, b| (*a - *b).abs() < SAME);
+    let count = levels.len() / 2;
+    if count < 3 || levels.len() != 2 * count {
+        return None;
+    }
+    let on = |r: f64| -> Vec<[f64; 3]> {
+        level
+            .iter()
+            .filter(|l| (l[0] - r).abs() < SAME)
+            .copied()
+            .collect()
+    };
+    // The sheets' inner sides: one line on each of their levels.
+    let (first, second) = (on(levels[0]), on(levels[2]));
+    let ([first], [second]) = (&first[..], &second[..]) else {
+        return None;
+    };
+    let last = on(levels[2 * count - 2]);
+    let [last] = &last[..] else { return None };
+    let web = second[1]
+        - on(levels[3])
+            .iter()
+            .map(|l| l[1])
+            .fold(f64::INFINITY, f64::min);
+    let found = Stack {
+        count,
+        start: [first[1], levels[0]],
+        thickness: levels[1] - levels[0],
+        step: [second[1] - first[1], levels[2] - levels[0]],
+        length: first[2] - first[1],
+        last: last[2] - last[1],
+        web,
+    };
+    let sound = found.thickness > SAME
+        && found.step[0] > SAME
+        && found.step[1] > found.thickness
+        && found.web > SAME;
+    (sound && same_loop(&corners(&found.outline()), &points)).then_some(found)
+}
+
+/// A wavy band that is one wall of even thickness folded to and fro
+/// about a point: its centre line has sharp corners in turn on two
+/// circles (crests on the outer, roots on the inner), evenly round the
+/// point, each rounded by a bend. With these values the band closes for
+/// any count of waves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Zigzag {
+    pub center: P2,
+    pub count: usize,
+    /// Where the centre line's corners would be, were they sharp: from
+    /// the centre.
+    pub crest: f64,
+    pub root: f64,
+    /// The radii of the centre line's bends there.
+    pub crest_bend: f64,
+    pub root_bend: f64,
+    pub thickness: f64,
+    /// The angle of a root about the centre.
+    pub angle: f64,
+}
+
+impl Zigzag {
+    /// Half a wave's angle about the centre.
+    pub fn half(&self, count: usize) -> f64 {
+        0.5 * TAU / count as f64
+    }
+    /// The angle of a wall to the ray through the root it starts from.
+    pub fn lean(&self, count: usize) -> f64 {
+        let a = self.half(count);
+        (self.crest * a.sin()).atan2(self.crest * a.cos() - self.root)
+    }
+    /// How far the centres of the bends are from the band's centre: the
+    /// crests' and the roots'.
+    pub fn bends(&self, count: usize) -> (f64, f64) {
+        let (a, lean) = (self.half(count), self.lean(count));
+        (
+            self.crest - self.crest_bend / (lean - a).sin(),
+            self.root + self.root_bend / lean.sin(),
+        )
+    }
+    /// The points of one wave's outline, from the ray through one crest
+    /// to that through the next, the root between them: the centres of
+    /// the bends at the first crest, the root and the second crest; then
+    /// for the outer side and the inner side each: where it starts on
+    /// the first ray, the ends of its first wall, the ends of its second
+    /// wall, where it ends on the second ray.
+    pub fn points(&self, count: usize) -> ([P2; 3], [[P2; 6]; 2]) {
+        let (a, lean) = (self.half(count), self.lean(count));
+        let (ca, cb) = self.bends(count);
+        let at = |r: f64, t: f64| {
+            [
+                self.center[0] + r * (self.angle + t).cos(),
+                self.center[1] + r * (self.angle + t).sin(),
+            ]
+        };
+        let from = |c: P2, r: f64, t: f64| {
+            [
+                c[0] + r * (self.angle + t).cos(),
+                c[1] + r * (self.angle + t).sin(),
+            ]
+        };
+        let quarter = 0.25 * TAU;
+        let centers = [at(ca, -a), at(cb, 0.0), at(ca, a)];
+        let side = |sign: f64| {
+            let (ra, rb) = (
+                self.crest_bend + sign * 0.5 * self.thickness,
+                self.root_bend - sign * 0.5 * self.thickness,
+            );
+            [
+                at(ca + ra, -a),
+                from(centers[0], ra, quarter - lean),
+                from(centers[1], rb, -quarter - lean),
+                from(centers[1], rb, quarter + lean),
+                from(centers[2], ra, lean - quarter),
+                at(ca + ra, a),
+            ]
+        };
+        (centers, [side(1.0), side(-1.0)])
+    }
+    /// One wave's outline for a count, closed along the two rays, and a
+    /// point in it.
+    pub fn cell(&self, count: usize) -> Profile {
+        let (c, [o, i]) = self.points(count);
+        let arc = |center: P2, a: P2, b: P2| {
+            // The short way round, counter-clockwise from its start.
+            let (u, v) = (
+                [a[0] - center[0], a[1] - center[1]],
+                [b[0] - center[0], b[1] - center[1]],
+            );
+            let (a, b) = if u[0] * v[1] - u[1] * v[0] > 0.0 {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            Segment {
+                a,
+                b,
+                curve: Curve::Arc {
+                    center,
+                    radius: dist(center, a),
+                },
+            }
+        };
+        let side = |p: &[P2; 6]| {
+            [
+                arc(c[0], p[0], p[1]),
+                Segment::line(p[1], p[2]),
+                arc(c[1], p[2], p[3]),
+                Segment::line(p[3], p[4]),
+                arc(c[2], p[4], p[5]),
+            ]
+        };
+        let mut curves: Vec<Segment> = side(&o).to_vec();
+        curves.push(Segment::line(o[5], i[5]));
+        curves.extend(side(&i));
+        curves.push(Segment::line(i[0], o[0]));
+        let mid = |a: P2, b: P2| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+        Profile {
+            curves,
+            free: Vec::new(),
+            inside: vec![mid(mid(o[3], o[4]), mid(i[3], i[4]))],
+        }
+    }
+}
+
+/// The band of an outline of cells as a folded wall, where it is one:
+/// both loops are lines and arcs in turn; every arc of the outer loop
+/// has one of the inner about the same point, a thickness apart; those
+/// with the larger radius outside (crests) and those with the larger
+/// inside (roots) are each alike and lie in turn, evenly round the
+/// centre; and the walls are those of such a band (the lean the bends'
+/// places give is the lean the file's walls have).
+pub fn zigzag(profile: &Profile, cells: &Cells) -> Option<Zigzag> {
+    let rings = loops(&profile.curves)?;
+    let [a, b] = &rings[..] else { return None };
+    let (outer, inner) = if area(&polygon(a)).abs() >= area(&polygon(b)).abs() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let (center, count) = (cells.center, cells.count);
+    let arcs = |ring: &[Edge]| -> Vec<(P2, f64)> {
+        ring.iter()
+            .filter_map(|e| match e.seg.curve {
+                Curve::Arc { center, radius } => Some((center, radius)),
+                Curve::Line => None,
+            })
+            .collect()
+    };
+    let (out, inn) = (arcs(outer), arcs(inner));
+    if out.len() != 2 * count
+        || inn.len() != 2 * count
+        || outer.len() != 4 * count
+        || inner.len() != 4 * count
+    {
+        return None;
+    }
+    // (angle about the centre, from the centre, radius outside, inside).
+    let mut crests: Vec<[f64; 4]> = Vec::new();
+    let mut roots: Vec<[f64; 4]> = Vec::new();
+    for (c, r) in &out {
+        let (_, q) = inn.iter().find(|(d, _)| dist(*c, *d) < 50.0 * SAME)?;
+        let v = [c[0] - center[0], c[1] - center[1]];
+        let found = [v[1].atan2(v[0]), v[0].hypot(v[1]), *r, *q];
+        if r > q {
+            crests.push(found);
+        } else {
+            roots.push(found);
+        }
+    }
+    if crests.len() != count || roots.len() != count {
+        return None;
+    }
+    let alike = |list: &[[f64; 4]]| {
+        list.iter()
+            .all(|x| (1..4).all(|k| (x[k] - list[0][k]).abs() < 50.0 * SAME))
+    };
+    if !alike(&crests) || !alike(&roots) {
+        return None;
+    }
+    let (crest, root) = (crests[0], roots[0]);
+    let thickness = crest[2] - crest[3];
+    if thickness <= 0.0 || (root[3] - root[2] - thickness).abs() > 50.0 * SAME {
+        return None;
+    }
+    // Evenly round: every bend half a wave from the root it is counted
+    // from, crests at the odd halves.
+    let half = 0.5 * TAU / count as f64;
+    let on = |list: &[[f64; 4]], odd: bool| {
+        list.iter().all(|x| {
+            let t = (x[0] - root[0]) / half;
+            let k = t.round();
+            (t - k).abs() * half * x[1] < 50.0 * SAME && (k as i64).rem_euclid(2) == i64::from(odd)
+        })
+    };
+    if !on(&crests, true) || !on(&roots, false) {
+        return None;
+    }
+    let (crest_bend, root_bend) = (0.5 * (crest[2] + crest[3]), 0.5 * (root[2] + root[3]));
+    // The lean of the walls for which the bends are where the file has
+    // them: found between a wall along the ray and one square to it.
+    let places = |lean: f64| {
+        let h = crest[1] + crest_bend / (lean - half).sin();
+        let l = root[1] - root_bend / lean.sin();
+        (h, l)
+    };
+    let off = |lean: f64| {
+        let (h, l) = places(lean);
+        (h * half.sin()).atan2(h * half.cos() - l) - lean
+    };
+    let (mut lo, mut hi) = (half + 1e-6, 0.5 * TAU - 1e-6);
+    if off(lo) * off(hi) > 0.0 {
+        return None;
+    }
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if off(lo) * off(mid) <= 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let (h, l) = places(0.5 * (lo + hi));
+    let found = Zigzag {
+        center,
+        count,
+        crest: h,
+        root: l,
+        crest_bend,
+        root_bend,
+        thickness,
+        angle: root[0],
+    };
+    // The file's band is that band: as much area in every wave.
+    let all = (enclosed(outer).abs() - enclosed(inner).abs()) / count as f64;
+    let made = loops(&found.cell(count).curves)?;
+    let [ring] = &made[..] else { return None };
+    ((enclosed(ring).abs() - all).abs() < 1e-6 * all).then_some(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,6 +1215,217 @@ mod tests {
         }
         p.push([0.0, 34.0]);
         outline(&p)
+    }
+
+    /// The band of the corpus' wiggle strip: a polygon of `n` crests at
+    /// 65 and roots at 62 between, its corners rounded by 1, as a wall
+    /// 0.4 thick; drawn here from its lines and arcs.
+    fn band(n: usize) -> (Zigzag, Profile) {
+        let z = Zigzag {
+            center: [3.0, -2.0],
+            count: n,
+            crest: 65.0,
+            root: 62.0,
+            crest_bend: 1.0,
+            root_bend: 1.0,
+            thickness: 0.4,
+            angle: 0.3,
+        };
+        let step = TAU / n as f64;
+        let mut curves = Vec::new();
+        for k in 0..n {
+            let turned = Zigzag {
+                angle: z.angle + step * k as f64,
+                ..z
+            };
+            // Without the two cuts along the rays.
+            let cell = turned.cell(n).curves;
+            curves.extend(cell[..5].iter().chain(&cell[6..11]).copied());
+        }
+        // The arcs at the crests are in two halves: joined as a file has them.
+        let mut joined: Vec<Segment> = Vec::new();
+        for c in curves {
+            let other = joined.iter().position(|d| match (c.curve, d.curve) {
+                (
+                    Curve::Arc { center, radius },
+                    Curve::Arc {
+                        center: e,
+                        radius: r,
+                    },
+                ) => {
+                    dist(center, e) < 1e-9
+                        && (radius - r).abs() < 1e-9
+                        && (dist(c.a, d.b) < 1e-9 || dist(c.b, d.a) < 1e-9)
+                }
+                _ => false,
+            });
+            match other {
+                Some(i) => {
+                    let d = joined[i];
+                    let (a, b) = if dist(c.a, d.b) < 1e-9 {
+                        (d.a, c.b)
+                    } else {
+                        (c.a, d.b)
+                    };
+                    joined[i] = Segment { a, b, ..d };
+                }
+                None => joined.push(c),
+            }
+        }
+        let inside = z.cell(n).inside;
+        (
+            z,
+            Profile {
+                curves: joined,
+                free: Vec::new(),
+                inside,
+            },
+        )
+    }
+
+    /// The corpus' stacked ring liner: `n` rings 1.2 thick, 26 on and
+    /// 3.7 out each, 34 long with their lips (the last 26), webs 1.2 wide.
+    fn rings(n: usize) -> Stack {
+        Stack {
+            count: n,
+            start: [0.0, 60.0],
+            thickness: 1.2,
+            step: [26.0, 3.7],
+            length: 34.0,
+            last: 26.0,
+            web: 1.2,
+        }
+    }
+
+    #[test]
+    fn stacked_rings_are_read_with_their_step_and_their_last() {
+        // As the generator draws the three: its own list of corners.
+        let p = [
+            [0.0, 60.0],
+            [34.0, 60.0],
+            [34.0, 61.2],
+            [26.0, 61.2],
+            [26.0, 63.7],
+            [60.0, 63.7],
+            [60.0, 64.9],
+            [52.0, 64.9],
+            [52.0, 67.4],
+            [78.0, 67.4],
+            [78.0, 68.6],
+            [50.8, 68.6],
+            [50.8, 64.9],
+            [24.8, 64.9],
+            [24.8, 61.2],
+            [0.0, 61.2],
+        ];
+        // The other way round, from another corner, and one run in two.
+        let mut q: Vec<P2> = p.iter().rev().copied().collect();
+        q.rotate_left(5);
+        q.insert(
+            0,
+            [
+                0.5 * (q[0][0] + q[q.len() - 1][0]),
+                0.5 * (q[0][1] + q[q.len() - 1][1]),
+            ],
+        );
+        let found = stack(&outline(&q)).unwrap();
+        let want = rings(3);
+        assert_eq!(found.count, 3);
+        for (a, b) in [
+            (found.start[0], want.start[0]),
+            (found.start[1], want.start[1]),
+            (found.thickness, want.thickness),
+            (found.step[0], want.step[0]),
+            (found.step[1], want.step[1]),
+            (found.length, want.length),
+            (found.last, want.last),
+            (found.web, want.web),
+        ] {
+            assert!((a - b).abs() < 1e-9, "{a} for {b}");
+        }
+        // Five rings are read as five; the rings' own corners are theirs.
+        assert_eq!(stack(&outline(&rings(5).outline())).unwrap().count, 5);
+        assert_eq!(want.ring(0).len(), 4);
+        assert_eq!(want.ring(1)[4], [24.8, 61.2]);
+        assert_eq!(want.ring(2)[1], [78.0, 67.4]);
+        // Two rings repeat nothing; a ring out of step is no stack; the
+        // louvre ring of the corpus (two walls, one web) is none.
+        assert!(stack(&outline(&rings(2).outline())).is_none());
+        let mut off = p;
+        off[5][0] += 0.5;
+        off[6][0] += 0.5;
+        assert!(stack(&outline(&off)).is_none());
+        let louvre = [
+            [0.0, 60.0],
+            [40.0, 60.0],
+            [40.0, 61.5],
+            [28.0, 61.5],
+            [28.0, 65.0],
+            [70.0, 65.0],
+            [70.0, 66.5],
+            [26.0, 66.5],
+            [26.0, 61.5],
+            [0.0, 61.5],
+        ];
+        assert!(stack(&outline(&louvre)).is_none());
+    }
+
+    #[test]
+    fn a_folded_band_is_read_with_its_corners_bends_and_thickness() {
+        let (z, profile) = band(40);
+        let cells = cells(&profile).unwrap();
+        assert_eq!(cells.count, 40);
+        let found = zigzag(&profile, &cells).unwrap();
+        assert!((found.crest - 65.0).abs() < 1e-6 && (found.root - 62.0).abs() < 1e-6);
+        assert!((found.crest_bend - 1.0).abs() < 1e-6 && (found.root_bend - 1.0).abs() < 1e-6);
+        assert!((found.thickness - 0.4).abs() < 1e-6);
+        // A root's ray, whichever.
+        let turn = ((found.angle - z.angle) / (TAU / 40.0)).rem_euclid(1.0);
+        assert!(turn < 1e-6 || turn > 1.0 - 1e-6);
+        // The values the corpus' strip has: the bends' centres.
+        let (ca, cb) = found.bends(40);
+        assert!((ca - 63.804029).abs() < 1e-5 && (cb - 63.140772).abs() < 1e-5);
+        // Another count closes too: its cell ends on the rays of its
+        // own half angle, at the same distance from the centre.
+        for n in [39, 41] {
+            let (_, [o, i]) = found.points(n);
+            let r = |p: P2| dist(p, found.center);
+            assert!((r(o[0]) - r(o[5])).abs() < 1e-9 && (r(i[0]) - r(i[5])).abs() < 1e-9);
+            let t = |p: P2| (p[1] - found.center[1]).atan2(p[0] - found.center[0]);
+            assert!(((t(o[5]) - t(o[0])).rem_euclid(TAU) - TAU / n as f64).abs() < 1e-9);
+            // And is the band of that count: as much area in a wave.
+            let (_, other) = band(n);
+            let rings = loops(&other.curves).unwrap();
+            let all = (enclosed(&rings[0]).abs() - enclosed(&rings[1]).abs()).abs() / n as f64;
+            let cell = loops(&found.cell(n).curves).unwrap();
+            assert!((enclosed(&cell[0]).abs() - all).abs() < 1e-9 * all);
+        }
+        // A band whose roots are not half way between its crests is none.
+        let mut moved = profile.clone();
+        for c in &mut moved.curves {
+            if let Curve::Arc { center, radius } = &mut c.curve
+                && (dist(*center, z.center) - cb).abs() < 1e-6
+            {
+                *radius += 0.01;
+            }
+        }
+        assert!(zigzag(&moved, &cells).is_none());
+    }
+
+    #[test]
+    fn a_row_of_teeth_stands_on_a_length_of_the_envelope() {
+        // Five teeth 2 wide, 5 apart from 4, on the level from 0 to 30.
+        let s = split(&labyrinth(5), &[0]).unwrap();
+        let m = &s.motifs[0];
+        let (start, width) = m.foot();
+        assert!((start - 4.0).abs() < 1e-9 && (width - 2.0).abs() < 1e-9);
+        let (lo, hi) = m.length(&s.envelope).unwrap();
+        assert!(lo.abs() < 1e-9 && (hi - 30.0).abs() < 1e-9);
+        // 4 before the first, 4 after the last: centred on it.
+        assert_eq!(
+            crate::plan::rows::centred(start, m.pitch, m.count, (lo, hi - width)),
+            Some(4.0)
+        );
     }
 
     #[test]

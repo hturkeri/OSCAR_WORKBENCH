@@ -93,6 +93,7 @@ impl Places {
 /// check of the whole body covers it.
 pub fn merge(plan: &mut Plan) {
     split_plane(plan);
+    drillings(plan);
     fields(plan);
     side_by_side(plan);
     let frame = plan.base.frame();
@@ -149,6 +150,106 @@ fn split_plane(plan: &mut Plan) {
             angles.retain(|a| in_sector(at + a, span));
         }
     }
+}
+
+/// Whether a hole's line crosses the body's axis squarely and the hole
+/// lies on one side of it: turned half round it is the same line.
+pub fn radial(h: &crate::tools::Hole) -> bool {
+    h.offset.abs() < LINEAR
+        && h.dir[0].abs() < ANGULAR
+        && h.foot[1].abs() < LINEAR
+        && h.from > 0.0
+        && h.to > h.from
+}
+
+/// Whether nothing of a turned outline lies where a drilling of the
+/// diameter `d` square through the axis at `s` along it runs between
+/// its two openings, which are `from` off the axis: no curve of the
+/// outline enters that stretch of the meridian plane and it is not
+/// material. Then one drilling through is the same solid as two holes
+/// from both sides.
+pub fn open_between(profile: &super::Profile, s: f64, d: f64, from: f64) -> bool {
+    let (half, top) = (0.5 * d, from.hypot(0.5 * d));
+    let within = |p: [f64; 2]| (p[0] - s).abs() < half - LINEAR && p[1].abs() < top - LINEAR;
+    let enters = profile
+        .curves
+        .iter()
+        .any(|c| (0..=32).any(|k| within(c.at(f64::from(k) / 32.0))));
+    !enters && super::motif::in_material(profile, [s, 0.5 * top]) == Some(false)
+}
+
+/// Radial holes that are drillings through the axis: a ring of an even
+/// number of holes whose lines cross the axis squarely, with nothing of
+/// the base between each two opposite ones (they open into a bore), is
+/// half as many drillings through, each from one side out of the
+/// other. Of two readings that are the same solid the one with fewer
+/// features is taken, where a drill would do it so (`drilled`). The
+/// check of the whole body covers it.
+fn drillings(plan: &mut Plan) {
+    let super::Base::Turned { profile, .. } = &plan.base else {
+        return;
+    };
+    let profile = profile.clone();
+    let axis = plan.base.frame().axis;
+    // Material a row adds near the axis could stand in the way.
+    let added: Vec<[f64; 2]> = plan
+        .rows
+        .iter()
+        .filter(|r| r.adds)
+        .map(|r| r.tool.kind().place(&axis))
+        .collect();
+    for row in &mut plan.rows {
+        let (Tool::Hole(h), Places::Ring { angles }, false) =
+            (&mut row.tool, &mut row.places, row.adds)
+        else {
+            continue;
+        };
+        let Some((first, n)) = full_run(angles) else {
+            continue;
+        };
+        let top = h.from.hypot(0.5 * h.diameter);
+        let free = !added
+            .iter()
+            .any(|p| p[1].abs() < top && (p[0] - h.foot[0]).abs() < h.diameter);
+        if n < 2
+            || !n.is_multiple_of(2)
+            || !radial(h)
+            || !drilled(h.from, h.to)
+            || !free
+            || !open_between(&profile, h.foot[0], h.diameter, h.from)
+        {
+            continue;
+        }
+        h.from = -h.to;
+        *angles = (0..n / 2)
+            .map(|k| first + TAU * k as f64 / n as f64)
+            .collect();
+    }
+}
+
+/// Whether a hole from `from` to `to` off the axis is one pass of a
+/// drill with the hole opposite: the two walls it cuts are together at
+/// least as long as the open bore it crosses between them. The holes in
+/// a thin liner, far apart across the chamber, are each a hole of their
+/// own; the cross holes of a stem with a narrow bore are drillings.
+pub fn drilled(from: f64, to: f64) -> bool {
+    from >= 0.0 && to - from >= from
+}
+
+/// The angles of lines through the axis that lie evenly round it: the
+/// first and how many, where `count` angles are half a turn over
+/// `count` apart, two or more.
+pub fn half_turn(angles: &[f64]) -> Option<(f64, usize)> {
+    let n = angles.len();
+    if n < 2 {
+        return None;
+    }
+    let step = 0.5 * TAU / n as f64;
+    angles.iter().copied().find_map(|first| {
+        (0..n)
+            .all(|k| angles.iter().any(|a| near(*a, first + step * k as f64)))
+            .then_some((first, n))
+    })
 }
 
 /// The angle of a row's first place and how many it has, where they are
@@ -226,6 +327,28 @@ pub fn field(rows: &[(f64, f64)], count: usize) -> Option<(Vec<usize>, f64, f64)
     }
     let stagger = if close(stagger, 0.0) { 0.0 } else { stagger };
     Some((order, pitch, stagger))
+}
+
+/// How near the two margins of a row on a length are to be equal, in mm:
+/// what a value of the file is rounded to.
+pub const MARGIN: f64 = 2e-5;
+
+/// The margin a row keeps to both ends of the length it is on, where the
+/// two are equal: `count` places `pitch` apart from `first`, the length
+/// from `lo` to `hi`. None where the row is not centred on the length,
+/// reaches past it or is one place alone.
+pub fn centred(first: f64, pitch: f64, count: usize, (lo, hi): (f64, f64)) -> Option<f64> {
+    if count < 2 || pitch <= 0.0 {
+        return None;
+    }
+    let last = first + pitch * (count - 1) as f64;
+    let (before, after) = (first - lo, hi - last);
+    ((before - after).abs() < MARGIN && before > -MARGIN).then_some(before.max(0.0))
+}
+
+/// Whether one more place of such a row lies past the end of its length.
+pub fn past_end(first: f64, pitch: f64, count: usize, hi: f64) -> bool {
+    first + pitch * count as f64 > hi + MARGIN
 }
 
 /// The share of a ring's places that may be missing and it is still one
@@ -869,6 +992,98 @@ mod tests {
         let mut off = rows.clone();
         off[4].1 += 0.2 * step;
         assert!(field(&off, 36).is_none());
+    }
+
+    #[test]
+    fn a_row_with_equal_margins_is_centred_on_its_length() {
+        // Five bolts 15 apart from 10 on a length of 80: 10 at each end.
+        assert_eq!(centred(10.0, 15.0, 5, (0.0, 80.0)), Some(10.0));
+        // Three holes 12 apart from -12 in a part from -20 to 20.
+        assert_eq!(centred(-12.0, 12.0, 3, (-20.0, 20.0)), Some(8.0));
+        // Ribs 15 apart from 10 on 68 (their width taken off): 10 and 13.
+        assert_eq!(centred(10.0, 15.0, 4, (0.0, 68.0)), None);
+        // From end to end: no margin. Past the ends, one alone: none.
+        assert_eq!(centred(0.0, 10.0, 4, (0.0, 30.0)), Some(0.0));
+        assert_eq!(centred(-5.0, 10.0, 5, (0.0, 30.0)), None);
+        assert_eq!(centred(15.0, 10.0, 1, (0.0, 30.0)), None);
+        // One more rib would start at 70, past 68; a hole at 68 of 70 not.
+        assert!(past_end(10.0, 15.0, 4, 68.0));
+        assert!(!past_end(24.0, 11.0, 4, 70.0));
+    }
+
+    #[test]
+    fn radial_holes_into_a_bore_are_drillings_through() {
+        use crate::arrangement::Segment;
+        // A stem of radius 6 from 0 to 20 with a bore of radius 2.
+        let ring = |r0: f64, r1: f64| {
+            let p = [[0.0, r0], [20.0, r0], [20.0, r1], [0.0, r1]];
+            super::super::Profile {
+                curves: (0..4)
+                    .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+                    .collect(),
+                free: Vec::new(),
+                inside: vec![[10.0, 0.5 * (r0 + r1)]],
+            }
+        };
+        // A hole of 2 at 10 whose inner end is 1.73 off the axis: its
+        // rim is on the bore's wall. Nothing is between the two.
+        assert!(open_between(&ring(2.0, 6.0), 10.0, 2.0, 1.73));
+        // Walls of 4.27 each side of a bore of 3.46: a drill's pass. A
+        // liner's wall of 1.5 across a chamber of 120 is not.
+        assert!(drilled(1.73, 6.0));
+        assert!(!drilled(60.0, 61.5));
+        // A solid stem, or a bore narrower than the holes' inner ends.
+        assert!(!open_between(&ring(0.0, 6.0), 10.0, 2.0, 1.73));
+        assert!(!open_between(&ring(1.0, 6.0), 10.0, 2.0, 1.73));
+        // A bore that ends at 8: open at 4, solid at 10, and at 8.5 the
+        // bore's end is in the way.
+        let p = [
+            [0.0, 2.0],
+            [8.0, 2.0],
+            [8.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 6.0],
+            [0.0, 6.0],
+        ];
+        let blind = super::super::Profile {
+            curves: (0..6)
+                .map(|i| Segment::line(p[i], p[(i + 1) % 6]))
+                .collect(),
+            free: Vec::new(),
+            inside: vec![[10.0, 4.0]],
+        };
+        assert!(open_between(&blind, 4.0, 2.0, 1.73));
+        assert!(!open_between(&blind, 10.0, 2.0, 1.73));
+        assert!(!open_between(&blind, 8.5, 2.0, 1.73));
+        let hole = crate::tools::Hole {
+            diameter: 2.0,
+            angle: 0.0,
+            offset: 0.0,
+            foot: [10.0, 0.0],
+            dir: [0.0, 1.0],
+            from: 1.73,
+            to: 6.3,
+            slanted: false,
+        };
+        assert!(radial(&hole));
+        assert!(!radial(&crate::tools::Hole {
+            offset: 1.0,
+            ..hole
+        }));
+        assert!(!radial(&crate::tools::Hole {
+            dir: [0.6, 0.8],
+            ..hole
+        }));
+        assert!(!radial(&crate::tools::Hole { from: -6.3, ..hole }));
+        // Two drillings a quarter turn apart, three a sixth; four holes
+        // round the whole turn are no drillings.
+        assert_eq!(half_turn(&[0.3, 0.3 + TAU / 4.0]), Some((0.3, 2)));
+        let three: Vec<f64> = (0..3).map(|k| TAU * f64::from(k) / 6.0).collect();
+        assert_eq!(half_turn(&three), Some((0.0, 3)));
+        let four: Vec<f64> = (0..4).map(|k| TAU * f64::from(k) / 4.0).collect();
+        assert_eq!(half_turn(&four), None);
+        assert_eq!(half_turn(&[0.0, 1.0]), None);
+        assert_eq!(half_turn(&[0.5]), None);
     }
 
     #[test]

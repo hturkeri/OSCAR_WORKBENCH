@@ -34,6 +34,7 @@ Plain Python 3, no packages. See README.md beside this file.
 import argparse
 import concurrent.futures
 import json
+import math
 import os
 import pathlib
 import re
@@ -361,32 +362,91 @@ def one_case(o, name):
     else:
         row["grade"] = "A"
     if o.edit:
-        row["edit"] = edits(o, made, folder, name, info, params)
+        row["edit"] = edits(o, made, folder, name, info, params, truth)
     return row
 
 
-def edits(o, made, folder, name, info, params):
-    """Up to three count parameters, each set one higher: does the design
-    still rebuild, and does the volume move?"""
+def hole_worth(d, ri, ro):
+    """The volume a round hole of diameter `d` along a radius takes from a
+    turned wall between the radii `ri` and `ro`: the integral over the
+    hole's disc of the wall's thickness along the hole's line."""
+    a, n, total = 0.5 * d, 20000, 0.0
+    for k in range(n):
+        # Midpoints in the angle of the chord: the root at the rim is smooth.
+        t = (k + 0.5) / n * math.pi
+        y = a * math.cos(t)
+        w = a * math.sin(t)
+        total += 2.0 * w * ((ro * ro - y * y) ** 0.5 - (ri * ri - y * y) ** 0.5) * w
+    return total * math.pi / n
+
+
+def expected_step(truth, name, parameter):
+    """What one more of a row adds to the volume (negative: takes), where
+    the truth tells it: (case, end of the parameter's name) -> the worth of
+    one feature from the truth's own values. None where it does not."""
+    p = truth.get("params", {})
+    if name == "sector_45_liner_half_holes":
+        for row, stem in (("row1", "Hole1"), ("row2", "Hole2")):
+            if f"_{stem}_N" in parameter:
+                return -hole_worth(p[row]["d"], p["ri"], p["ri"] + p["wall"])
+    return None
+
+
+def edits(o, made, folder, name, info, params, truth=None):
+    """Up to `--edits` count parameters, each set one higher: does the
+    design still rebuild, and does the volume move? A count that follows
+    from a count per sector (`_N` beside `_N_Sector`) is edited there: the
+    volume must move, and by as much again for one more (`even`: every
+    place added is one feature's worth, within 1e-3 of it), and where the
+    truth tells what one feature is worth, by that."""
     before = total_volume(info)
     out = []
-    counts = [p for p in params if re.search(r"_N[12]?$", p.get("name", "")) and is_number(p.get("value"))]
-    for p in counts[:3]:
-        to = round(p["value"]) + 1
-        script = [{"cmd": "set_parameter", "name": p["name"], "expression": str(to)}]
-        code, edited, _, text = design(o.cli, made, folder, script, f"{name}.edit.{p['name']}", o.timeout)
-        e = {"parameter": p["name"], "to": to, "rebuilds": False, "volume_changed": False, "why": "",
-             "sector": sector_share(p["name"], params) is not None}
-        if code != 0 or not edited:
-            e["why"] = text.strip()[-200:]
-        else:
+    names = {p.get("name", "") for p in params}
+    counts = []
+    for p in params:
+        pn = p.get("name", "")
+        if not is_number(p.get("value")):
+            continue
+        if re.search(r"_N[12]?$", pn) and pn + "_Sector" not in names:
+            counts.append(p)
+        elif pn.endswith("_N_Sector") or re.search(r"_Count\d*$", pn):
+            counts.append(p)
+    for p in counts[:o.edits]:
+        per = p["name"].endswith("_N_Sector")
+        e = {"parameter": p["name"], "to": round(p["value"]) + 1, "rebuilds": False, "volume_changed": False,
+             "why": "", "sector": sector_share(p["name"], params) is not None and not per}
+        volumes = []
+        for more in ((1, 2) if per else (1,)):
+            to = round(p["value"]) + more
+            script = [{"cmd": "set_parameter", "name": p["name"], "expression": str(to)}]
+            tag = f"{name}.edit.{p['name']}" + ("" if more == 1 else f".{more}")
+            code, edited, _, text = design(o.cli, made, folder, script, tag, o.timeout)
+            if code != 0 or not edited:
+                e["why"] = e["why"] or f"to {to}: " + text.strip()[-200:]
+                break
             bad = failed_features(edited)
-            e["rebuilds"] = not bad
             if bad:
-                e["why"] = "failed: " + ", ".join(bad[:5])
-            after = total_volume(edited)
+                e["why"] = e["why"] or f"to {to} failed: " + ", ".join(bad[:5])
+                break
+            volumes.append(total_volume(edited))
+        if volumes:
+            e["rebuilds"] = True
+            after = volumes[0]
             e["volume_changed"] = abs(after - before) > 1e-9 * max(before, 1.0)
             e["volume_before"], e["volume_after"] = before, after
+            e["step"] = after - before
+        if per and e["rebuilds"]:
+            # One more is the test; a second more only tells whether the
+            # places are worth the same (it may meet its neighbours).
+            if len(volumes) == 2 and e["volume_changed"]:
+                e["step2"] = volumes[1] - volumes[0]
+                e["even"] = abs(e["step2"] - e["step"]) <= 1e-3 * abs(e["step"])
+            want = expected_step(truth or {}, name, p["name"])
+            if want is not None and e["volume_changed"]:
+                e["expected"] = want
+                if abs(e["step"] - want) > 1e-3 * abs(want):
+                    e["volume_changed"] = False
+                    e["why"] = f'one more moves the volume by {e["step"]:.6g}, one feature is {want:.6g}'
         out.append(e)
     return out
 
@@ -416,7 +476,8 @@ def fmt_edit(e):
     # was (the places move, as many lie in the sector): no failure, told
     # apart from one.
     still = sum(1 for x in e if x["rebuilds"] and not x["volume_changed"] and x.get("sector"))
-    return f"{good}/{len(e)}" + (f" +{still} sector" if still else "")
+    even = sum(1 for x in e if x.get("even") and x["volume_changed"])
+    return f"{good}/{len(e)}" + (f" +{still} sector" if still else "") + (f" ={even}" if even else "")
 
 
 def fmt_anon(a):
@@ -452,7 +513,8 @@ def write_tables(o, rows, wall):
               "volume of the imported body against the truth's (the integration error the converter's "
               "own checks work with); edit = count parameters that took N+1 with a rebuild and a "
               "changed volume, of those tried (`+k sector`: k more rebuilt in a sector without a change of "
-              "volume, which is no failure there); anon = parameters named by a bare index of a sketch "
+              "volume, which is no failure there for a whole ring's count; `=k`: k counts per sector whose every "
+              "added place moved the volume by as much, one feature's worth); anon = parameters named by a bare index of a sketch "
               "(`_X<n>`, `_R<n>`, `_W<n>`, `_T<n>`, `_Round<n>`, `_<n>`) : the other user parameters; tier = the worst tier among the features (exact, section, "
               "undimensioned, approximate, frozen): an A needs exact or section.",
               "",
@@ -529,7 +591,8 @@ def main():
     a.add_argument("--class", dest="classes", default="", help="class letters, comma separated")
     a.add_argument("--timeout", type=float, default=300.0, help="seconds per case (default 300)")
     a.add_argument("--jobs", type=int, default=2, help="cases at a time (default 2)")
-    a.add_argument("--edit", action="store_true", help="set up to 3 count parameters to N+1 and rebuild")
+    a.add_argument("--edit", action="store_true", help="set count parameters to N+1 and rebuild")
+    a.add_argument("--edits", type=int, default=3, help="how many count parameters --edit tries (default 3)")
     a.add_argument("--trace", action="store_true", help="MITCAD_RECOGNIZE_TRACE=1: every call with its time in the log")
     a.add_argument("--compare", help="an older grades.json: print what went up or down; exit 1 if a grade went down")
     a.add_argument("--regrade", action="store_true", help="do not convert; grade what is in --out")

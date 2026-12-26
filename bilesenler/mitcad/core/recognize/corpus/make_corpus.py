@@ -1739,6 +1739,23 @@ def weld_bead_boss_swept():
                        "wall meet (free-form)")
 
 
+def wiggle_strip(n, lo=62.0, hi=65.0, t=0.4, rr=1.0, x0=0, x1=10):
+    """The strip of corrugated_wiggle_strip with another count of waves:
+    what a design whose `Wave_N` was edited is measured against
+    (run_corpus.py does not use it; see README.md, "Edits")."""
+    pts = []
+    for i in range(2 * n):
+        r = hi if i % 2 == 0 else lo
+        a = pi * i / n
+        pts.append(V(r * sin(a), r * cos(a), 0))
+    f = cq.Face.makeFromWires(cq.Wire.makePolygon(pts, close=True))
+    mid = f.fillet2D(rr, f.Vertices()).outerWire()
+    wo, wi = mid.offset2D(t / 2), mid.offset2D(-t / 2)
+    if len(wo) != 1 or len(wi) != 1:
+        raise Skip("offset of the wave gave %d/%d wires" % (len(wo), len(wi)))
+    return axial_prism(cq.Face.makeFromWires(wo[0], [wi[0]]), x0, x1)
+
+
 @case("J")
 def corrugated_wiggle_strip():
     n, lo, hi, t, rr = 40, 62.0, 65.0, 0.4, 1.0

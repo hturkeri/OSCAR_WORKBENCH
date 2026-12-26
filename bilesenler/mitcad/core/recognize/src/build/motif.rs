@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::arrangement::{Curve, P2};
 use crate::plan::base::{extruded_body, turned_body};
 use crate::plan::motif::{self, Motif};
+use crate::plan::rows::{centred, past_end};
 use crate::plan::{Plane, Profile, entities, tidy};
 use crate::turned::Frame;
 
@@ -78,6 +79,12 @@ impl Builder<'_, '_> {
         if std::env::var_os("MITCAD_RECOGNIZE_NO_MOTIFS").is_some() {
             return Ok(false);
         }
+        // Rings stacked along a slant: a count of their own kind.
+        if let Some(stack) = motif::stack(profile)
+            && self.stacked(frame, profile, &stack)?
+        {
+            return Ok(true);
+        }
         let Some(split) = motif::split(profile, &[0]) else {
             return Ok(false);
         };
@@ -110,6 +117,273 @@ impl Builder<'_, '_> {
                 Ok(false)
             }
         }
+    }
+
+    /// The turned base as stacked rings: false where the features do
+    /// not measure as the outline turned, and nothing is left of them.
+    fn stacked(
+        &mut self,
+        frame: &Frame,
+        profile: &Profile,
+        stack: &motif::Stack,
+    ) -> Result<bool, String> {
+        let mark = self.lab.mark();
+        let want = turned_body(self.lab, frame, profile, None)
+            .and_then(|b| Ok((self.lab.volumes(&b)?, b.len())));
+        self.lab.back(mark)?;
+        let Ok((want, 1)) = want else {
+            return Ok(false);
+        };
+        let used = self.names.used.clone();
+        let log = self.made.mark();
+        let dress = (
+            self.dress.known.clone(),
+            self.dress.share,
+            self.meridian.clone(),
+        );
+        match self.rings(frame, profile, stack, want) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                crate::convert::trace(&format!("  rings: not taken: {e}"));
+                self.lab.back(mark)?;
+                self.names.used = used;
+                self.made.back(log);
+                (self.dress.known, self.dress.share, self.meridian) = dress;
+                self.pieces.clear();
+                self.counted.clear();
+                Ok(false)
+            }
+        }
+    }
+
+    /// Stacked rings as a count. A ring moved outward is no turn of the
+    /// same sketch, so no pattern of a revolve makes them: their
+    /// sections are made as a thin slab in the meridian plane (the first
+    /// ring, the one after it with a pattern along the slant of
+    /// `Ring_N - 2`, the last at its place by the count), and the slab's
+    /// face in that plane is turned about the axis. Taken where that
+    /// body measures as the outline turned.
+    fn rings(
+        &mut self,
+        frame: &Frame,
+        profile: &Profile,
+        st: &motif::Stack,
+        want: f64,
+    ) -> Result<(), String> {
+        let plane = self.base_plane(frame)?;
+        self.dress.share = Share::None;
+        let from = self.made.mark();
+        let n = self.parameter(
+            "Ring_N",
+            format!("{}", st.count),
+            "how many rings, three or more: the first, the last and those between",
+        )?;
+        let x = self.length(
+            "Ring_X",
+            st.start[0],
+            "where the first ring starts along the axis",
+        )?;
+        let r = self.length("Ring_R", st.start[1], "the first ring's inner radius")?;
+        let t = self.length("Ring_T", st.thickness, "a ring's thickness")?;
+        let sx = self.length(
+            "Ring_Step_X",
+            st.step[0],
+            "from one ring to the next along the axis",
+        )?;
+        let sr = self.length(
+            "Ring_Step_R",
+            st.step[1],
+            "from one ring to the next off the axis",
+        )?;
+        let l = self.length(
+            "Ring_L",
+            st.length,
+            "how long a ring is, with its lip over the next",
+        )?;
+        let last = self.length("Ring_Last_L", st.last, "how long the last ring is")?;
+        let w = self.length(
+            "Ring_Web_W",
+            st.web,
+            "how wide the web is that joins a ring to the one before",
+        )?;
+        // A ring's corners as values: the `k`-th, `long` its length.
+        let ring = |k: &str, long: &str| -> Vec<(String, String)> {
+            let (a, b) = match k {
+                "0" => (x.clone(), r.clone()),
+                "1" => (format!("{x} + {sx}"), format!("{r} + {sr}")),
+                _ => (format!("{x} + {k} * {sx}"), format!("{r} + {k} * {sr}")),
+            };
+            let mut out = vec![
+                (a.clone(), b.clone()),
+                (format!("{a} + {long}"), b.clone()),
+                (format!("{a} + {long}"), format!("{b} + {t}")),
+            ];
+            if k == "0" {
+                out.push((a, format!("{b} + {t}")));
+            } else {
+                out.extend([
+                    (format!("{a} - {w}"), format!("{b} + {t}")),
+                    (format!("{a} - {w}"), format!("{b} + {t} - {sr}")),
+                    (a, format!("{b} + {t} - {sr}")),
+                ]);
+            }
+            out
+        };
+        // A sketch of corners placed by values and the lines between;
+        // with `slant`, a line from its first corner one step on.
+        let sketch = |b: &mut Self,
+                      name: &str,
+                      at: &[P2],
+                      values: &[(String, String)],
+                      slant: bool|
+         -> Result<(String, Option<String>), String> {
+            let mut list =
+                vec![json!({"id": "p1", "type": "point", "at": [0.0, 0.0], "fixed": true})];
+            let mut ds: Vec<Value> = Vec::new();
+            let mut place = |list: &mut Vec<Value>, p: P2, v: &(String, String)| {
+                let id = format!("p{}", list.len() + 1);
+                list.push(json!({"id": id, "type": "point", "at": [tidy(p[0]), tidy(p[1])]}));
+                for (kind, value) in [("horizontal_distance", &v.0), ("vertical_distance", &v.1)] {
+                    ds.push(
+                        json!({"id": format!("k{}", ds.len() + 1), "type": kind, "a": "p1",
+                                   "b": id, "value": value, "signed": true}),
+                    );
+                }
+                id
+            };
+            let ids: Vec<String> = at
+                .iter()
+                .zip(values)
+                .map(|(p, v)| place(&mut list, *p, v))
+                .collect();
+            let far = slant.then(|| {
+                place(
+                    &mut list,
+                    [at[0][0] + st.step[0], at[0][1] + st.step[1]],
+                    &(
+                        format!("{} + {sx}", values[0].0),
+                        format!("{} + {sr}", values[0].1),
+                    ),
+                )
+            });
+            for i in 0..ids.len() {
+                list.push(json!({"id": format!("c{}", 101 + i), "type": "line",
+                                 "start": ids[i], "end": ids[(i + 1) % ids.len()]}));
+            }
+            let line = far.map(|far| {
+                list.push(
+                    json!({"id": "c200", "type": "line", "start": ids[0], "end": far,
+                                 "construction": true}),
+                );
+                "c200".to_owned()
+            });
+            let uid = b.feature(
+                &format!("{name} sketch"),
+                json!({"type": "sketch", "plane": plane, "entities": list, "dimensions": ds}),
+            )?;
+            let held = b.lab.cad.query(&json!({"query": "sketch", "uid": uid}))?;
+            if held["dof"].as_u64() != Some(0) {
+                return Err(format!(
+                    "the {name}'s sketch is not held: dof {}",
+                    held["dof"]
+                ));
+            }
+            Ok((uid, line))
+        };
+        let within = |p: &[P2]| [0.5 * (p[0][0] + p[1][0]), 0.5 * (p[1][1] + p[2][1])];
+        let slab = |b: &mut Self, name: &str, sketch: &str, p: &[P2], onto: Option<&str>| {
+            let regions = b.lab.regions(sketch, &[within(p)])?;
+            let mut def = json!({"type": "extrude", "profiles": regions,
+                                 "operation": if onto.is_some() { "join" } else { "new_body" },
+                                 "extent": {"type": "distance", "distance": 1}});
+            if let Some(body) = onto {
+                def["participants"] = json!([body]);
+            }
+            b.feature(name, def)
+        };
+        let corners = st.ring(0);
+        let (first, _) = sketch(self, "Ring first", &corners, &ring("0", &l), false)?;
+        let seed = slab(self, "Ring first", &first, &corners, None)?;
+        let section = self.lab.made(&seed)?;
+        let [section] = &section[..] else {
+            return Err("the first ring's section is several bodies".to_owned());
+        };
+        let section = section.clone();
+        let corners = st.ring(1);
+        let (next, slant) = sketch(self, "Ring", &corners, &ring("1", &l), true)?;
+        let between = slab(self, "Ring", &next, &corners, Some(&section))?;
+        self.feature(
+            "Ring row",
+            json!({"type": "rectangular_pattern",
+                   "objects": {"type": "features", "features": [between]},
+                   "direction1": {"axis": {"sketch": next, "curve": slant.ok_or("no slant")?},
+                                  "quantity": format!("{n} - 2"),
+                                  "distance": format!("sqrt({sx} * {sx} + {sr} * {sr})")},
+                   "distance_type": "spacing"}),
+        )?;
+        let corners = st.ring(st.count - 1);
+        let (end, _) = sketch(
+            self,
+            "Ring last",
+            &corners,
+            &ring(&format!("({n} - 1)"), &last),
+            false,
+        )?;
+        slab(self, "Ring last", &end, &corners, Some(&section))?;
+        // The slab's one face in the meridian plane: the first ring's
+        // name of it, which all the rings joined to it share.
+        let faces = self
+            .lab
+            .cad
+            .query(&json!({"query": "faces", "body": section}))?;
+        let faces = faces
+            .as_array()
+            .or_else(|| faces["faces"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let start = format!("{seed}:start(");
+        let face = faces
+            .iter()
+            .flat_map(|f| f["names"].as_array().cloned().unwrap_or_default())
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .find(|name| name.starts_with(&start))
+            .ok_or("the section has no face in the meridian plane")?;
+        self.feature(
+            "body",
+            json!({"type": "revolve", "profile_face": {"body": section, "face": face},
+                   "extent": {"type": "full"}, "operation": "new_body",
+                   "axis": {"origin": frame.axis.origin, "direction": frame.axis.dir}}),
+        )?;
+        self.feature(
+            "Ring section",
+            json!({"type": "remove_body", "bodies": [section]}),
+        )?;
+        self.gather()?;
+        let [body] = &self.pieces[..] else {
+            return Err(format!("the rings leave {} bodies", self.pieces.len()));
+        };
+        let body = body.clone();
+        let got = self.lab.volume(&body)?;
+        if (got - want).abs() > SAME * want {
+            return Err(format!("volume {got} for {want}"));
+        }
+        let mark = self.lab.mark();
+        let shared = turned_body(self.lab, frame, profile, None)
+            .and_then(|b| self.lab.interference(&b, &body));
+        self.lab.back(mark)?;
+        let shared = shared?;
+        if (shared - want).abs() > SAME * want {
+            return Err(format!("shares {shared} of {want}"));
+        }
+        let made = self.made.since(from);
+        self.counted.push(Counted {
+            name: "Ring".to_owned(),
+            kind: "stacked ring",
+            count: st.count,
+            parameters: made.parameters,
+            features: made.features,
+        });
+        Ok(())
     }
 
     fn motifs(
@@ -168,23 +442,50 @@ impl Builder<'_, '_> {
                        "operation": if m.adds { "join" } else { "cut" }, "participants": self.pieces,
                        "axis": {"origin": frame.axis.origin, "direction": frame.axis.dir}}),
             )?;
+            // A row with equal margins to both ends of the length it
+            // stands on is spaced between them: one more lies on it too.
+            let (start, width) = m.foot();
+            let own = |b: &Self, v: &str| {
+                let name = format!("{}_{stem}_{v}", b.prefix);
+                b.made.parameters[from[0]..].contains(&name).then_some(name)
+            };
+            let on = m.length(envelope).filter(|_| m.pitch > 0.0);
+            let fits = on.and_then(|(lo, hi)| {
+                let margin = centred(start, m.pitch, m.count, (lo, hi - width))?;
+                Some((margin, lo, hi, own(self, "X")?, own(self, "W")?))
+            });
+            let past = on.is_some_and(|(_, hi)| past_end(start, m.pitch, m.count, hi - width));
             let n = self.parameter(
                 &format!("{stem}_N"),
                 format!("{}", m.count),
-                "how many along the axis",
+                if fits.is_none() && past {
+                    "how many along the axis: one more lies past the end of the part \
+                     (the row is not centred on its length, its pitch is kept)"
+                } else {
+                    "how many along the axis"
+                },
             )?;
-            let pitch = self.length(
-                &format!("{stem}_Pitch"),
-                m.pitch,
-                "from one to the next along the axis",
-            )?;
+            let (distance, by) = match fits {
+                Some((margin, lo, hi, x, w)) => (
+                    self.margins((&stem, ""), margin, (lo, hi), &x, Some(&w), None)?,
+                    "extent",
+                ),
+                None => (
+                    self.length(
+                        &format!("{stem}_Pitch"),
+                        m.pitch,
+                        "from one to the next along the axis",
+                    )?,
+                    "spacing",
+                ),
+            };
             self.feature(
                 &format!("{stem} row"),
                 json!({"type": "rectangular_pattern",
                        "objects": {"type": "features", "features": [seed]},
                        "direction1": {"axis": {"origin": frame.axis.origin, "direction": frame.axis.dir},
-                                      "quantity": n, "distance": pitch},
-                       "distance_type": "spacing"}),
+                                      "quantity": n, "distance": distance},
+                       "distance_type": by}),
             )?;
             let made = self.made.since(from);
             self.counted.push(Counted {
@@ -441,28 +742,199 @@ impl Builder<'_, '_> {
         };
         let used = self.names.used.clone();
         let log = self.made.mark();
-        let made = self.cells(frame, &cells, from, to, want);
-        match made {
-            Ok(()) => Ok(true),
-            Err(e) => {
-                crate::convert::trace(&format!("  cells: not taken: {e}"));
-                self.lab.back(mark)?;
-                self.names.used = used;
-                self.made.back(log);
-                self.pieces.clear();
-                self.counted.clear();
-                Ok(false)
+        // A folded wall first: its count then drives its cell. Else the
+        // cell as the file has it.
+        let folded = motif::zigzag(profile, &cells);
+        for zig in [folded.as_ref(), None] {
+            if zig.is_none() && folded.is_none() {
+                continue;
+            }
+            match self.cells(frame, &cells, zig, from, to, &want) {
+                Ok(()) => return Ok(true),
+                Err(e) => {
+                    crate::convert::trace(&format!("  cells: not taken: {e}"));
+                    self.lab.back(mark)?;
+                    self.names.used = used.clone();
+                    self.made.back(log);
+                    self.pieces.clear();
+                    self.counted.clear();
+                }
             }
         }
+        if folded.is_none() {
+            match self.cells(frame, &cells, None, from, to, &want) {
+                Ok(()) => return Ok(true),
+                Err(e) => {
+                    crate::convert::trace(&format!("  cells: not taken: {e}"));
+                    self.lab.back(mark)?;
+                    self.names.used = used;
+                    self.made.back(log);
+                    self.pieces.clear();
+                    self.counted.clear();
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The sketch of one wave of a folded wall, driven by the count:
+    /// the bends' centres and the ends on the two rays are placed from
+    /// the band's centre by values that follow from `Wave_N` (half a
+    /// wave's angle, the walls' lean, how far the bends' centres are
+    /// out), the walls are tangent to the bends. Its uid, a point in it
+    /// and the count's parameter.
+    fn folded_cell(
+        &mut self,
+        plane: &str,
+        z: &motif::Zigzag,
+    ) -> Result<(String, P2, String), String> {
+        let n = self.parameter(
+            "Wave_N",
+            format!("{}", z.count),
+            "how many round the band: the wave's angle and its walls follow, the band stays closed",
+        )?;
+        let crest = self.length(
+            "Wave_Crest_R",
+            z.crest,
+            "from the centre to the corners of the wall's centre line at the crests, were they sharp",
+        )?;
+        let root = self.length(
+            "Wave_Root_R",
+            z.root,
+            "from the centre to the corners of the wall's centre line at the roots, were they sharp",
+        )?;
+        let crest_bend = self.length(
+            "Wave_Crest_Bend",
+            z.crest_bend,
+            "the radius of the centre line's bend at a crest",
+        )?;
+        let root_bend = self.length(
+            "Wave_Root_Bend",
+            z.root_bend,
+            "the radius of the centre line's bend at a root",
+        )?;
+        let t = self.length("Wave_T", z.thickness, "the wall's thickness")?;
+        let angle = self.angle("Wave_Angle", z.angle, "of the first root about the centre")?;
+        let half = self.parameter(
+            "Wave_Half",
+            format!("180 deg / {n}"),
+            "half a wave's angle about the centre: follows from the count",
+        )?;
+        let lean = self.parameter(
+            "Wave_Lean",
+            format!("atan2(sin({half}), cos({half}) - {root} / {crest})"),
+            "of a wall to the ray through its root: follows from the count and the corners",
+        )?;
+        let out = self.parameter(
+            "Wave_Crest_C",
+            format!("{crest} - {crest_bend} / sin({lean} - {half})"),
+            "from the centre to the centre of a crest's bend: follows",
+        )?;
+        let inn = self.parameter(
+            "Wave_Root_C",
+            format!("{root} + {root_bend} / sin({lean})"),
+            "from the centre to the centre of a root's bend: follows",
+        )?;
+        let (centers, sides) = z.points(z.count);
+        let mut list: Vec<Value> = Vec::new();
+        let point = |p: P2, list: &mut Vec<Value>| {
+            let id = format!("p{}", list.len() + 1);
+            list.push(json!({"id": id, "type": "point", "at": [tidy(p[0]), tidy(p[1])]}));
+            id
+        };
+        let zero = format!("p{}", list.len() + 1);
+        list.push(
+            json!({"id": zero, "type": "point", "at": [tidy(z.center[0]), tidy(z.center[1])],
+                         "fixed": true}),
+        );
+        let c: Vec<String> = centers.iter().map(|p| point(*p, &mut list)).collect();
+        let ids: Vec<Vec<String>> = sides
+            .iter()
+            .map(|side| side.iter().map(|p| point(*p, &mut list)).collect())
+            .collect();
+        let (mut ks, mut ds): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+        // A point `r` from the centre at an angle from the first root's.
+        let place = |p: &str, r: &str, turn: &str, ds: &mut Vec<Value>| {
+            for (kind, f) in [("horizontal_distance", "cos"), ("vertical_distance", "sin")] {
+                ds.push(
+                    json!({"id": format!("k{}", ds.len() + 1), "type": kind, "a": zero, "b": p, "signed": true,
+                               "value": format!("({r}) * {f}({angle}{turn})")}),
+                );
+            }
+        };
+        let (before, after) = (format!(" - {half}"), format!(" + {half}"));
+        place(&c[0], &out, &before, &mut ds);
+        place(&c[1], &inn, "", &mut ds);
+        place(&c[2], &out, &after, &mut ds);
+        let mut curve = 0;
+        let mut inside = Vec::new();
+        for (side, sign) in ids.iter().zip(["+", "-"]) {
+            // Where the side starts and ends on the two rays.
+            let reach = format!("{out} + {crest_bend} {sign} {t} / 2");
+            place(&side[0], &reach, &before, &mut ds);
+            place(&side[5], &reach, &after, &mut ds);
+            let mut arc = |center: usize, a: usize, b: usize, list: &mut Vec<Value>| {
+                // Counter-clockwise from its start, the short way round.
+                let (o, p, q) = (
+                    centers[center],
+                    sides[usize::from(sign == "-")][a],
+                    sides[usize::from(sign == "-")][b],
+                );
+                let cross = (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+                let (a, b) = if cross > 0.0 { (a, b) } else { (b, a) };
+                curve += 1;
+                let id = format!("c{}", 100 + curve);
+                list.push(json!({"id": id, "type": "arc", "center": c[center],
+                                 "start": side[a], "end": side[b]}));
+                id
+            };
+            let arcs = [
+                arc(0, 0, 1, &mut list),
+                arc(1, 2, 3, &mut list),
+                arc(2, 4, 5, &mut list),
+            ];
+            // The root's bend has its radius; the crests' have theirs
+            // from where they start on the rays.
+            let other = if sign == "+" { "-" } else { "+" };
+            ds.push(
+                json!({"id": format!("k{}", ds.len() + 1), "type": "radius", "curve": arcs[1],
+                           "value": format!("{root_bend} {other} {t} / 2")}),
+            );
+            for (a, b, first, second) in [(1, 2, 0, 1), (3, 4, 1, 2)] {
+                curve += 1;
+                let line = format!("c{}", 100 + curve);
+                list.push(json!({"id": line, "type": "line", "start": side[a], "end": side[b]}));
+                ks.push(json!({"id": format!("k{}", ks.len() + 1001), "type": "tangent", "a": line, "b": arcs[first], "at": side[a]}));
+                ks.push(json!({"id": format!("k{}", ks.len() + 1001), "type": "tangent", "a": line, "b": arcs[second], "at": side[b]}));
+            }
+            inside.push(sides[usize::from(sign == "-")][3]);
+            inside.push(sides[usize::from(sign == "-")][4]);
+        }
+        // Closed along the two rays.
+        for end in [0, 5] {
+            curve += 1;
+            list.push(json!({"id": format!("c{}", 100 + curve), "type": "line",
+                             "start": ids[0][end], "end": ids[1][end]}));
+        }
+        let inside = [
+            0.25 * inside.iter().map(|p| p[0]).sum::<f64>(),
+            0.25 * inside.iter().map(|p| p[1]).sum::<f64>(),
+        ];
+        let sketch = self.feature(
+            "Wave outline",
+            json!({"type": "sketch", "plane": plane, "entities": list, "constraints": ks, "dimensions": ds}),
+        )?;
+        Ok((sketch, inside, n))
     }
 
     fn cells(
         &mut self,
         frame: &Frame,
         cells: &motif::Cells,
+        folded: Option<&motif::Zigzag>,
         from: f64,
         to: f64,
-        want: Facts,
+        want: &Facts,
     ) -> Result<(), String> {
         use crate::geom::{add, mul};
         let cross = frame.cross_plane();
@@ -474,7 +946,17 @@ impl Builder<'_, '_> {
         let from_mark = self.made.mark();
         let mut shared = Vec::new();
         let loose = self.made.undimensioned.len();
-        let sketch = self.outline("Wave", &plane, &cells.cell, cells.center, &mut shared)?;
+        let (sketch, inside, count) = match folded {
+            Some(z) => {
+                let (sketch, inside, n) = self.folded_cell(&plane, z)?;
+                (sketch, vec![inside], Some(n))
+            }
+            None => (
+                self.outline("Wave", &plane, &cells.cell, cells.center, &mut shared)?,
+                cells.cell.inside.clone(),
+                None,
+            ),
+        };
         if self.made.undimensioned.len() > loose {
             return Err("the cell takes no dimensions".to_owned());
         }
@@ -488,7 +970,7 @@ impl Builder<'_, '_> {
                 held["dof"]
             ));
         }
-        let regions = self.lab.regions(&sketch, &cells.cell.inside)?;
+        let regions = self.lab.regions(&sketch, &inside)?;
         let h = self.length("H", to - from, "how far the outline is pushed")?;
         let seed = self.feature(
             "Wave",
@@ -500,7 +982,9 @@ impl Builder<'_, '_> {
             return Err("the cell is several bodies".to_owned());
         };
         let first = first.clone();
-        // The one cell is where the outline has it, and of its form.
+        // The one cell is where the outline has it, and of its form (a
+        // folded wall's is cut along other lines than the file's: as
+        // much, and the band then tells).
         let cell = facts(self.lab, &first)?;
         let mark = self.lab.mark();
         let plain =
@@ -509,12 +993,26 @@ impl Builder<'_, '_> {
                 _ => Err("the plain cell is several bodies".to_owned()),
             });
         self.lab.back(mark)?;
-        alike("the cell", &cell, &plain?)?;
-        let n = self.parameter(
-            "Wave_N",
-            format!("{}", cells.count),
-            "how many round the band",
-        )?;
+        let plain = plain?;
+        if folded.is_some() {
+            if (cell.volume - plain.volume).abs() > ROUNDED * plain.volume {
+                return Err(format!(
+                    "the cell is another: volume {} for {}",
+                    cell.volume, plain.volume
+                ));
+            }
+        } else {
+            alike("the cell", &cell, &plain)?;
+        }
+        let n = match count {
+            Some(n) => n,
+            None => self.parameter(
+                "Wave_N",
+                format!("{}", cells.count),
+                "how many round the band: the cell is drawn as the file has it and does not \
+                 follow, another count leaves gaps or overlaps",
+            )?,
+        };
         let center = add(
             start.origin,
             add(mul(start.x, cells.center[0]), mul(start.y, cells.center[1])),
@@ -533,10 +1031,13 @@ impl Builder<'_, '_> {
             .filter(|u| !self.before.contains(u) && *u != first)
             .collect();
         if !copies.is_empty() {
+            // Through the pattern alone where the kernel takes that: the
+            // join then follows a smaller count too.
             let def = |follow: bool| {
                 let mut d = json!({"type": "combine", "target": first, "tools": copies,
                                    "operation": "join"});
                 if follow {
+                    d["tools"] = json!([]);
                     d["tool_features"] = json!([pattern]);
                 }
                 d
@@ -552,7 +1053,7 @@ impl Builder<'_, '_> {
             return Err(format!("the cells leave {} bodies", self.pieces.len()));
         };
         let body = body.clone();
-        alike("the band", &facts(self.lab, &body)?, &want)?;
+        alike("the band", &facts(self.lab, &body)?, want)?;
         let made = self.made.since(from_mark);
         self.counted.push(Counted {
             name: "Wave".to_owned(),
