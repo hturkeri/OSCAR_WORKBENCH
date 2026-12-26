@@ -183,6 +183,10 @@ class DPMModel:
     breakup_coeffs: dict = field(default_factory=dict)
     wall_interactions: dict = field(default_factory=dict)  # patch -> type, normal, tangent
     wall_interaction: str = "escape"        # escape | rebound | stick
+    # Zones with wall_interactions type "wall-film" (core/wallfilm.py)
+    film_splash: bool = True
+    film_max_splash: float = 0.75           # largest splashed share of one impact
+    film_time_scale: float = 1.0            # film time / particle time (steady carrier only)
     evaporation: str = "liquidEvaporation"  # liquidEvaporation | liquidEvaporationBoil
     injections: list = field(default_factory=list)
 
