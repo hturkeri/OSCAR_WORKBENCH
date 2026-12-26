@@ -488,8 +488,7 @@ pub fn lumps_to_rows(
     }
     lab.back(start)?;
     for row in &mut plan.rows {
-        let Places::Ring { angles } = &mut row.places;
-        whole_turn(angles, span.map(|(a, b)| b - a));
+        whole_turn(row.places.angles_mut(), span.map(|(a, b)| b - a));
     }
     rows::merge(plan);
     Ok(())
@@ -528,7 +527,10 @@ fn fill_lumps(
         if !bench.makes_more(lab, &row.tool, first) {
             continue;
         }
-        let Places::Ring { angles } = &row.places;
+        // Only a plain ring is turned to: these rows are not merged yet.
+        let Places::Ring { angles } = &row.places else {
+            continue;
+        };
         let zero = bench.frame.angle(first.center);
         for l in theirs {
             let turn = bench.frame.angle(l.center) - zero;
