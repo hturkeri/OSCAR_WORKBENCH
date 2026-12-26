@@ -6,7 +6,8 @@
       - fvm::laplacian(turbulence->alphaEff(),ha)
      == rho*(U&g)+parcels.Sha(ha)+radiation->Sh(thermo,ha)+fvOptions(rho,ha)
     );
-    EEqn.relax();fvOptions.constrain(EEqn);EEqn.solve();fvOptions.correct(ha);
+    EEqn.relax();fvOptions.constrain(EEqn);ignition.constrain(EEqn);
+    EEqn.solve();fvOptions.correct(ha);ignition.correct(ha);
     thermo.correct();
     radiation->correct();
     parcels.correctRadiationCoupling();

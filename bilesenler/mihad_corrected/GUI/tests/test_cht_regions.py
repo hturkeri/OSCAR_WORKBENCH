@@ -410,3 +410,33 @@ def test_fixed_solid_temperature(case):
     z.fixed_values = False
     w.write_all()
     assert not (case / "constant/metal/fvOptions").exists()
+
+
+@pytest.mark.parametrize("time", ["steady", "transient"])
+def test_spark_ignition_is_written_for_the_gas_region(case, time):
+    m, w, _ = setup(case, time=time)
+    m.models.species = "fgm"
+    ignition = m.models.ignition
+    off = w.region_writers()[0].ignition_properties()
+    assert off == {"enabled": "false"}
+    ignition.enabled = True
+    ignition.duration, ignition.radius = 1e-3, 0.004
+    gas = next(r for r in w.region_writers() if r.region == "gas")
+    body = gas.ignition_properties()
+    assert body["enabled"] == "true"
+    # only the transient solver needs time for the expansion of the kernel
+    assert body.get("rampTime") == (None if time == "steady" else "0.0005")
+    text = [t for _, t in w.check() if "park ignition" in t]
+    assert text == []
+    # the steady solver counts particle time steps and must not stop on residuals
+    assert w.unsteady_particles == (time == "steady")
+    assert not any(k.startswith("convergence") for k in w.control_dict()["functions"])
+
+
+def test_short_transient_ignition_is_reported(case):
+    m, w, _ = setup(case, time="transient")
+    m.models.species = "fgm"
+    m.models.ignition.enabled = True                # default window of 2e-5 s
+    assert any("rise time of at least" in t for lv, t in w.check() if lv == "warning")
+    m.models.ignition.ramp_time = 1.0
+    assert any("longer than the duration" in t for lv, t in w.check() if lv == "error")

@@ -15,7 +15,10 @@
 #ifdef FGM_SPRAY
 #include "fgmSprayCloud.H"
 #include "SLGThermo.H"
+#include "IFstream.H"
 #endif
+#include "../simpleSprayFGMFOAM/FGMIgnition.H"
+#define FGM_TIMED_IGNITION
 #include "FluidRegion.H"
 
 int main(int argc, char *argv[])

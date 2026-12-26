@@ -70,6 +70,7 @@ MiHAD CFD FGM solvers
   rhoSimpleSprayFGMFOAM      the same equations, density kept in rhoThermo
   sprayFGMFoam               transient PIMPLE + DPM spray
   chtMultiRegion*FGMFoam     conjugate heat transfer, mesh with fluid + solid regions
+                             (spark ignition)
 "Auto" selects the solver from Time (steady / transient) and Discrete Phase."""
 
 
@@ -1555,14 +1556,20 @@ class InjectionDialog(FluentDialog):
 
 
 # ====================================================================== #
-IGN_HELP = """Spark Ignition (simpleSprayFGMFOAM timed FGM ignition, constant/fgmIgnitionProperties)
+IGN_HELP = """Spark Ignition (timed FGM ignition, constant/fgmIgnitionProperties)
+
+Solvers: simpleSprayFGMFOAM, rhoSimpleSprayFGMFOAM and, for meshes with fluid + solid
+regions, the steady and the transient chtMultiRegion*FGMFoam. In a multi-region case the
+kernel acts in the fluid region only (constant/<region>/fgmIgnitionProperties).
 
 During [start, start + duration) the cells of the kernel are held at a table-consistent
 burnt state: Zmean is raised to at least the given mixture fraction, Zvar and the
 normalized progress variable are imposed, and ha is set to the adiabatic (eta = 0)
 state or to the given temperature. It is an imposed ignition kernel, not an
-energy-deposition spark model. Needs transient particle tracking (the MiHAD CFD
-writer switches it on) and no residual-based stopping."""
+energy-deposition spark model. The steady solvers need transient particle tracking
+(the MiHAD CFD writer switches it on) and no residual-based stopping; there the start
+time and duration count particle time steps, one per iteration. In the transient solver
+they are physical times and the kernel state rises over the rise time."""
 
 
 class SparkIgnitionDialog(FluentDialog):
@@ -1581,6 +1588,10 @@ class SparkIgnitionDialog(FluentDialog):
         f.addRow("Start Time", with_unit(self.t0, "s"))
         self.dt = NumEdit(ig.duration)
         f.addRow("Duration", with_unit(self.dt, "s"))
+        self.ramp = NumEdit(ig.ramp_time)
+        self.ramp.setToolTip("Transient solvers only: time in which the kernel goes from unburnt to the state\n"
+                             "below, so that the heated gas can expand. 0 = half of the duration.")
+        f.addRow("Rise Time (transient, 0 = auto)", with_unit(self.ramp, "s"))
         self.shape = combo([("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")],
                            ig.shape)
         f.addRow("Shape", self.shape)
@@ -1643,6 +1654,10 @@ class SparkIgnitionDialog(FluentDialog):
     def accept(self):
         z, v = self.z.value(), self.v.value()
         if self.on.isChecked():
+            if not 0 <= self.ramp.value() <= max(self.dt.value(), 0):
+                QMessageBox.warning(self, "Spark Ignition",
+                                    "The rise time must be between 0 and the duration.")
+                return
             if self.dt.value() <= 0 or not 0 <= z <= 1 or v < 0 or v > z * (1 - z) or \
                     not 0 <= self.c_n.value() <= 1:
                 QMessageBox.warning(self, "Spark Ignition",
@@ -1656,6 +1671,7 @@ class SparkIgnitionDialog(FluentDialog):
         ig.enabled = self.on.isChecked()
         ig.start_time = self.t0.value()
         ig.duration = self.dt.value()
+        ig.ramp_time = self.ramp.value()
         ig.shape = self.shape.currentData()
         ig.centre = self.c.value()
         ig.radius = self.r.value()

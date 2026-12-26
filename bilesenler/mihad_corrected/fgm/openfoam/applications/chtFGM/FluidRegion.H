@@ -37,6 +37,8 @@ public:
     IOMRFZoneList MRF;
     fv::options& fvOptions;
     const uniformDimensionedVectorField& g;
+    // constant/<region>/fgmIgnitionProperties; no file means no ignition.
+    FGMIgnition ignition;
 #ifdef FGM_SPRAY
     SLGThermo slgThermo;
     fgmSprayCloud parcels;
@@ -75,6 +77,7 @@ public:
       dpdt(IOobject("dpdt",runTime.timeName(),mesh),mesh,dimensionedScalar(dimPressure/dimTime,Zero)),
       K(IOobject("K",runTime.timeName(),mesh),.5*magSqr(U)),
       MRF(mesh), fvOptions(fv::options::New(mesh)), g(gravity),
+      ignition(mesh,reaction.table()),
 #ifdef FGM_SPRAY
       slgThermo(mesh,thermo), parcels("sprayCloud",rho,U,g,slgThermo,thermo),
       rhoMin("rhoMin",dimDensity,Zero,simple.dict()),
@@ -90,11 +93,35 @@ public:
             FatalErrorInFunction<<"Invalid FGM scalar settings/dimensions"<<exit(FatalError);
         mesh.setFluxRequired(p.name());
         turbulence->validate();
+#ifdef FGM_SPRAY
+        if(ignition.enabled())
+        {
+            if(parcels.solution().active() && !parcels.solution().transient())
+                FatalErrorInFunction<<"Timed ignition requires transient spray in region "<<mesh.name()
+                    <<exit(FatalError);
+            if(simple.dict().found("residualControl") && simple.dict().subDict("residualControl").size())
+                FatalErrorInFunction<<"Remove SIMPLE residualControl for timed ignition; use controlDict endTime"
+                    <<exit(FatalError);
+        }
+        #include "../simpleSprayFGMFOAM/restoreDensity.H"
+#endif
         rho.oldTime(); psi.oldTime(); ha.oldTime(); K.oldTime();
         forAll(T.boundaryField(),patchi)
             if(T.boundaryField()[patchi].type()=="compressible::fgmCoupledTemperature"
                && ha.boundaryField()[patchi].type()!="fgmCoupledEnthalpy")
                 FatalErrorInFunction<<"FGM coupled T requires fgmCoupledEnthalpy on ha"<<exit(FatalError);
+    }
+
+    // Same treatment as simpleSprayFGMFOAM. rho keeps the value of the last
+    // pressure step: only the equations may take the new table state into it.
+    void ignite()
+    {
+        ignition.update();
+        if(!ignition.active()) return;
+        ignition.apply(Zmean,Zvar,C,ha);
+        Zmean.correctBoundaryConditions(); Zvar.correctBoundaryConditions();
+        C.correctBoundaryConditions(); ha.correctBoundaryConditions();
+        thermo.correct();
     }
 
     void advance(const bool firstCoupling)
@@ -104,6 +131,7 @@ public:
         if(simple.dict().getOrDefault<bool>("transonic",false) || simple.dict().getOrDefault<bool>("consistent",false))
             FatalErrorInFunction<<"Use standard non-transonic SIMPLE"<<exit(FatalError);
         p.storePrevIter(); rho.storePrevIter();
+        ignite();
         // No table query here: the state of the last ha step carries over.
         // One cloud evolution per global SIMPLE iteration, not per CHT sweep.
         if(firstCoupling) {parcels.evolve(); parcels.updateFGMSources(Zmean);}
@@ -112,6 +140,8 @@ public:
         #include "steadyEEqn.H"
         #include "../simpleSprayFGMFOAM/pEqn.H"
         turbulence->correct();
+        // pEqn.H has checked the pressure and relaxed rho. Resetting rho to
+        // the table value here would undo that relaxation.
 #else
         if(firstCoupling)
         {
@@ -121,6 +151,7 @@ public:
         {
             if(pimple.transonic() || pimple.consistent())
                 FatalErrorInFunction<<"Use non-transonic, non-consistent PIMPLE"<<exit(FatalError);
+            ignite();
             #include "UEqn.H"
             // FGMEqns.H queries no table; the ha step (EEqn.H) does.
             #include "../reactingFGMFoam/FGMEqns.H"
@@ -131,8 +162,9 @@ public:
             }
             if(pimple.turbCorr())turbulence->correct();
         }
-#endif
         // Table state of the last ha step is kept; only the pressure range is checked.
         thermo.checkPressure(); rho=thermo.rho();
+#endif
+        ignition.report(reaction);
     }
 };
