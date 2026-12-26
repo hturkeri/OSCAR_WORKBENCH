@@ -292,6 +292,13 @@ impl ToolKind for Group {
     fn stems(&self, _adds: bool) -> (&'static str, &'static str) {
         ("turned group", "Group")
     }
+    fn parts(&self) -> Vec<(String, &'static str, usize)> {
+        self.labels()
+            .into_iter()
+            .zip(&self.plan.rows)
+            .map(|(name, row)| (name, row.tool.kind().stems(row.adds).0, row.places.count()))
+            .collect()
+    }
     fn cost(&self) -> usize {
         let base = match &self.plan.base {
             Base::Turned { profile, .. } | Base::Extruded { profile, .. } => profile.len(),

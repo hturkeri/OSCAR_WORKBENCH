@@ -33,6 +33,17 @@ pub struct Feature {
     pub verified: &'static str,
 }
 
+/// A row of a feature that is itself made of rows (a turned group).
+#[derive(Debug, Clone, Serialize)]
+pub struct Part {
+    /// The feature it is a row of, and its own name.
+    pub of: String,
+    pub name: String,
+    pub kind: &'static str,
+    /// How many in each one of the feature.
+    pub count: usize,
+}
+
 /// Something that was not made as it should be.
 #[derive(Debug, Clone, Serialize)]
 pub struct Fallback {
@@ -81,6 +92,9 @@ pub struct BodyReport {
     pub reason: String,
     pub copies: usize,
     pub features: Vec<Feature>,
+    /// The rows of the features that are made of rows (turned groups).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
     pub loose: Vec<Loose>,
     pub notes: Vec<String>,
     pub volume: f64,
@@ -191,6 +205,9 @@ impl Report {
                     format!(" [{}]", f.tier)
                 };
                 out += &format!("  {}: {} x{}{d}{tier}\n", f.name, f.kind, f.count);
+                for p in b.parts.iter().filter(|p| p.of == f.name) {
+                    out += &format!("    {}: {} x{} in each\n", p.name, p.kind, p.count);
+                }
             }
             for f in &b.fallbacks {
                 out += &format!("  fell back: {} -> {}: {}\n", f.what, f.to, f.why);
@@ -305,5 +322,40 @@ mod tests {
              block x2 (block): plain, 0.0 s\n\
              \x20 no face is turned about an axis\n"
         );
+    }
+
+    #[test]
+    fn a_group_shows_its_rows_under_it() {
+        let report = Report {
+            bodies: vec![BodyReport {
+                name: "Air".to_owned(),
+                source_name: "air".to_owned(),
+                result: "parametric".to_owned(),
+                copies: 1,
+                features: vec![Feature {
+                    name: "Air_Group1".to_owned(),
+                    kind: "turned group",
+                    count: 8,
+                    diameter: None,
+                    tier: "exact",
+                    parameters: Vec::new(),
+                    features: Vec::new(),
+                    miss: 0.0,
+                    verified: "trial",
+                }],
+                parts: vec![super::Part {
+                    of: "Air_Group1".to_owned(),
+                    name: "Air_Group1_Slot1".to_owned(),
+                    kind: "slot",
+                    count: 10,
+                }],
+                ..BodyReport::default()
+            }],
+            ..Report::default()
+        };
+        let text = report.text();
+        assert!(text.contains(
+            "\x20 Air_Group1: turned group x8 [exact]\n\x20   Air_Group1_Slot1: slot x10 in each\n"
+        ));
     }
 }

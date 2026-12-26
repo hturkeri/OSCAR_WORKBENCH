@@ -149,6 +149,12 @@ pub trait ToolKind {
     fn tier(&self) -> &'static str {
         "exact"
     }
+
+    /// The rows a tool is itself made of (a group's), for the report:
+    /// the end of each one's name, what it is called and how many.
+    fn parts(&self) -> Vec<(String, &'static str, usize)> {
+        Vec::new()
+    }
 }
 
 /// Tools that make a lump.

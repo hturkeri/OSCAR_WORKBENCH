@@ -780,6 +780,14 @@ pub fn one(
     for ((row, name), made) in plan.rows.iter().zip(&rows).zip(built.rows) {
         let made = made.unwrap_or_default();
         undimensioned(&made, &mut r.fallbacks);
+        for (part, kind, count) in row.tool.kind().parts() {
+            r.parts.push(report::Part {
+                of: format!("{label}_{name}"),
+                name: format!("{label}_{name}_{part}"),
+                kind,
+                count,
+            });
+        }
         r.features.push(Feature {
             name: format!("{label}_{name}"),
             kind: names::stems(plan, row).0,
