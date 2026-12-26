@@ -73,6 +73,28 @@ foreach(edit "6:10:1402.61" "9:10:1464.51" "8:7:1406.6[78]" "8:12:1468.6[78]")
   expect("${first} and ${second} vanes" "Bodies: 6" "Liner [^\n]*volume 50245.0" "Swirler [^\n]*volume ${volume}")
 endforeach()
 
+# Planned in two documents side by side, within a time that is enough: the
+# same bodies. With no time at all every body stays as imported, and the
+# report says why.
+cli(0 import-parametric combustor.step --seconds 3600 --jobs 2 --report beside.json)
+expect("two documents" "6 parametric, 0 partly plain, 0 plain" "Liner_Hole1: round hole x24, diameter 5.0000 mm"
+       "Swirler_Vane2: vane x10")
+file(READ "${WORK}/beside.json" beside)
+string(JSON jobs GET "${beside}" jobs)
+string(JSON budget GET "${beside}" budget)
+if(NOT jobs EQUAL 2 OR NOT budget EQUAL 3600)
+  message(FATAL_ERROR "two documents: jobs ${jobs}, budget ${budget}")
+endif()
+cli(1 import-parametric combustor.step --seconds 0.001 --report late.json)
+expect("no time" "0 parametric, 0 partly plain, 6 plain" "the time was not enough for"
+       "not tried: the conversion's 0 s were over")
+file(READ "${WORK}/late.json" late)
+string(JSON over GET "${late}" bodies 0 out_of_time)
+if(NOT over)
+  message(FATAL_ERROR "no time: the first body is not out of time")
+endif()
+cli(2 import-parametric combustor.step --seconds soon)
+
 # A block has no axis.
 file(WRITE "${WORK}/block.json" [=[
 [{"cmd": "add_feature", "def": {"type": "box", "plane": {"type": "origin", "plane": "xy"}, "corner": [0, 0],

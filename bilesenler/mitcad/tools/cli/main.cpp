@@ -206,13 +206,17 @@ const char* const kUsage = R"(usage:
       --history also takes the bodies of the .smbh blobs (with ASM history,
       often copies), --owners also bodies of which only faces are saved.
   mitcad-cli import-parametric <file.step> [--save <out.mitcad>] [--report <report.json>]
-                        [--keep-reference] [--json]
+                        [--keep-reference] [--seconds <s>] [--body-seconds <s>] [--jobs <n>] [--json]
       The file's bodies made again as sketches, features and parameters:
       turned bodies, rows of round holes, vanes and slots, turned
       openings and fillets, whole or a sector (commands.md, "Bodies
       without history made parametric"). What is not recognized stays a
       plain solid; the report names it and compares each body with the
       file's. --keep-reference keeps the imported bodies beside them.
+      --seconds is the time the conversion may take and --body-seconds
+      one body: when it is over a body is ended with what was recognized,
+      the rest as plain solids, or stays as imported, and the report says
+      so. --jobs documents plan the file's bodies side by side.
       The exit code is 1 when a body stays as imported.
   mitcad-cli import-fcstd <file.FCStd> [--save <out.mitcad>] [--report <report.json>] [--bodies-only]
                           [--reference <dump.json>] [--set <name>=<expression>]... [--json]
