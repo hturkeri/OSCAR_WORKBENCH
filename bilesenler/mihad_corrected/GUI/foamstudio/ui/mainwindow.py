@@ -30,7 +30,7 @@ from ..core.foamenv import FoamInstallation, to_native_path, find_paraview
 from ..core.integrals import (surface_report, volume_report, mesh_statistics, fluent_table,
                               SURFACE_REPORTS, VOLUME_REPORTS)
 from ..core.logparse import TIME_HEADER, SolverLogParser, ordered_labels, table_header, table_row
-from ..core.model import (SIMPLE_SPRAY_SOLVERS, STOCK_CHT_SOLVERS, CaseModel,
+from ..core.model import (IGNITION_SOLVERS, SIMPLE_SPRAY_SOLVERS, STOCK_CHT_SOLVERS, CaseModel,
                           BoundaryCondition, CellZone, Material, ReportDefinition,
                           PROJECT_FILE, guess_zone_type)
 from ..core.postfields import PostContext, compute, quantity
@@ -905,7 +905,7 @@ class MainWindow(FGMActions, QMainWindow):
             if w.spray:
                 add("constant/sprayCloudProperties", "sprayCloudProperties",
                     w.spray_cloud_properties(), loc="constant")
-            if w.solver in SIMPLE_SPRAY_SOLVERS:
+            if w.solver in IGNITION_SOLVERS:
                 add("constant/fgmIgnitionProperties", "fgmIgnitionProperties",
                     w.ignition_properties(), loc="constant")
         elif w.vof_on:

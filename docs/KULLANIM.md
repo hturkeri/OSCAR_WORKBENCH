@@ -563,6 +563,11 @@ MiHAD Corrected Kurulum hücresi çok bölgeli ağı (5f) kendisi tanır. MiHAD 
 4. **Solution Controls > CHT Coupling Sweeps**: bir iterasyonda ya da zaman adımında gaz ile metal arasındaki tekrar sayısı.
 5. Hesap, bütün bölgeler yakınsayınca durur. Raporlar, konturlar ve Patch metal bölgelerde de çalışır.
 
+FGM ile ateşleme: Combustion (FGM) > Spark Ignition... ayarı iki FGM çözücüsünde de çalışır ve yalnız gaz bölgesine uygulanır
+(`constant/<gaz bölgesi>/fgmIgnitionProperties`). Durağan çözücüde her iterasyon bir parçacık zaman adımıdır; başlangıç ve süre bu
+adımla sayılır, ateşleme açıkken artık ölçütüyle durdurma kapalıdır. Zamana bağlı çözücüde süreler gerçek zamandır. Orada çekirdek
+"Rise Time" boyunca kademeli ısınır (0 = sürenin yarısı), çünkü ısınan gazın genleşmeye zamanı olmalıdır. Süre çok kısaysa Check Case uyarır.
+
 Sınırlar: Fluent'teki Shell Conduction, yöne bağlı iletkenlik ve hareketli katı bölge yoktur. Önceki sonuçtan başlatma ve iterasyon ortalaması çok bölgeli vakada yoktur. Bölge içi ışınım çözülmez. FGM'de duvar ısı
 akısı yalnız metal tarafında raporlanır. Zamana bağlı CHT çözücüsünde damlacık yoktur. Standart iki çözücünün `.exe`
 dosyaları kurulumda yoksa pencere bunu bildirir.

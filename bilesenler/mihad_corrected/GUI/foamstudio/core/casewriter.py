@@ -30,7 +30,8 @@ from pathlib import Path
 
 from .dictio import Raw, fnum, vec, uniform, write_foam_file, foam_file
 from .model import (CaseModel, BoundaryCondition, Material, FGM_SOLVERS, FGM_SOLVER_INFO,
-                    SIMPLE_SPRAY_SOLVERS, FGM_CHT_SOLVERS, STOCK_CHT_SOLVERS)
+                    SIMPLE_SPRAY_SOLVERS, FGM_CHT_SOLVERS, IGNITION_SOLVERS,
+                    STOCK_CHT_SOLVERS)
 from . import polymesh
 from . import decomposition
 from . import debugmode
@@ -42,6 +43,8 @@ from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
 
+#: transient spark ignition: highest estimated speed of the gas leaving the kernel [m/s]
+IGNITION_SPEED_LIMIT = 50.0
 SPRAY_SOLVERS = (*SIMPLE_SPRAY_SOLVERS, "sprayFGMFoam", "chtMultiRegionSimpleSprayFGMFoam")
 STEADY_SOLVERS = ("simpleFoam", "rhoSimpleFoam", "buoyantSimpleFoam", *SIMPLE_SPRAY_SOLVERS,
                   "chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionSimpleFoam")
@@ -217,8 +220,7 @@ class CaseWriter:
         tracking = self.m.models.dpm.unsteady_tracking
         if tracking is None:
             tracking = self.solver in SIMPLE_SPRAY_SOLVERS
-        return tracking or (ig.enabled and
-                                                       self.solver in SIMPLE_SPRAY_SOLVERS)
+        return tracking or (ig.enabled and self.solver in IGNITION_SOLVERS)
 
     @property
     def liquid(self) -> str:
@@ -731,9 +733,18 @@ class CaseWriter:
             msgs.append(("warning", f"{s} supports the standard SIMPLE scheme only: SIMPLE is "
                                     "used instead of SIMPLEC."))
         ig = m.models.ignition
-        if ig.enabled and s not in SIMPLE_SPRAY_SOLVERS:
+        if ig.enabled and s not in IGNITION_SOLVERS:
             msgs.append(("error", "Spark ignition (timed FGM ignition) is available with "
-                                  "simpleSprayFGMFOAM / rhoSimpleSprayFGMFOAM only."))
+                                  f"{', '.join(IGNITION_SOLVERS)} only."))
+        elif ig.enabled and not self.steady:
+            speed = self.ignition_expansion_speed()
+            if ig.ramp_time > ig.duration:
+                msgs.append(("error", "Spark ignition: the rise time is longer than the duration."))
+            elif speed > IGNITION_SPEED_LIMIT:
+                msgs.append(("warning", f"Spark ignition: the kernel heats up in {self.ignition_ramp:g} s and "
+                                        f"pushes gas out at about {speed:.0f} m/s (estimate). The pressure "
+                                        "can leave the range of the table. Use a rise time of at least "
+                                        f"{self.ignition_ramp * speed / IGNITION_SPEED_LIMIT:.2g} s."))
         if m.models.viscous.near_wall == "enhanced" and not (
                 m.models.viscous.model == "k-epsilon" and
                 m.models.viscous.ke_variant in ("standard", "realizable")):
@@ -889,7 +900,7 @@ class CaseWriter:
         elif (c / "sprayCloudProperties").exists():
             (c / "sprayCloudProperties").unlink()
         ig = c / "fgmIgnitionProperties"
-        if self.solver in SIMPLE_SPRAY_SOLVERS:
+        if self.solver in IGNITION_SOLVERS:
             write_foam_file(ig, "fgmIgnitionProperties", body=self.ignition_properties(),
                             location=loc, version=ver)
         elif ig.exists():
@@ -1036,6 +1047,25 @@ class CaseWriter:
                 "thetaOuter": f"constant {fnum(j.outer_angle)}",
                 "sizeDistribution": size}
 
+    @property
+    def ignition_ramp(self) -> float:
+        """Rise time of the ignition kernel in transient cases [s]."""
+        ig = self.m.models.ignition
+        return ig.ramp_time if ig.ramp_time > 0 else 0.5 * ig.duration
+
+    def ignition_expansion_speed(self) -> float:
+        """Estimated speed of the gas leaving the kernel in a transient case [m/s].
+
+        Burnt gas takes about six times the volume of the fresh gas; the kernel volume over its
+        surface times that ratio must leave within the rise time."""
+        ig = self.m.models.ignition
+        if ig.shape == "box":
+            sides = [abs(b - a) for a, b in zip(ig.box_min, ig.box_max)]
+            size = 0.5 / sum(1 / max(s, 1e-30) for s in sides)
+        else:
+            size = ig.radius / (2 if ig.shape == "cylinder" else 3)
+        return 6 * size / max(self.ignition_ramp, 1e-30)
+
     def ignition_properties(self) -> dict:
         ig = self.m.models.ignition
         if not ig.enabled:
@@ -1049,8 +1079,9 @@ class CaseWriter:
             region = {"type": "sphere", "centre": Raw(vec(ig.centre)), "radius": fnum(ig.radius)}
         energy = {"mode": "adiabatic"} if ig.energy_mode == "adiabatic" else \
             {"mode": "temperature", "value": fnum(ig.temperature)}
+        ramp = {} if self.steady else {"rampTime": fnum(self.ignition_ramp)}
         return {"enabled": "true", "startTime": fnum(ig.start_time),
-                "duration": fnum(ig.duration), "mixtureFraction": fnum(ig.mixture_fraction),
+                "duration": fnum(ig.duration), **ramp, "mixtureFraction": fnum(ig.mixture_fraction),
                 "variance": fnum(ig.variance), "normalizedProgress": fnum(ig.progress),
                 "energy": energy, "region": region}
 

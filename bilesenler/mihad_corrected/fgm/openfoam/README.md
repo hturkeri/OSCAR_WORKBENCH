@@ -163,6 +163,10 @@ Kurulum, kaynak denklemleri ve kapsam için [fgmLagrangian açıklamasına](src/
 `chtMultiRegionSimpleSprayFGMFoam` ve `chtMultiRegionReactingFGMFoam`, `src/fgmThermalCoupling` kütüphanesiyle eklendi. [Kullanım ve caseler](CHT_README.md), [benchmark ve doğrulama sonuçları](CHT_VALIDATION.md).
 
 
+Zamanlı ateşleme (`FGMIgnition.H`) iki CHT çözücüsünde de vardır: `constant/<gaz bölgesi>/fgmIgnitionProperties`. Zamana bağlı
+çözücüde `rampTime` gerekir. Çekirdek bir adımda ısıtılırsa gazın genleşmesi basıncı tablo aralığının dışına iter ve çözüm durur.
+`rampTime` yoksa 0'dır ve durum hemen uygulanır (kararlı çözücülerin davranışı).
+
 Gri olmayan gaz ışınımı (WSGG, `wsggP1`): [kullanım ve doğrulama](src/fgmRadiation/README.md).
 
 Moss-Brookes is modeli (`fgmSoot`): [kullanım ve doğrulama](src/fgmSoot/README.md).

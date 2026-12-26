@@ -156,7 +156,8 @@ General sayfasında (FGM açıkken) ve Species diyaloğunda **OpenFOAM FGM Solve
 | simpleSprayFGMFOAM | kararlı SIMPLE (DPM kapalıysa gaz yanması; spark ignition burada) | Steady | var |
 | rhoSimpleSprayFGMFOAM | `simpleSprayFGMFOAM` ile aynı döngü ve denklemler; yoğunluk rhoThermo içinde tutulur (`correctRho`). `SIMPLE` içine `pMin` / `pMax` yazılırsa basıncı sınırlar | Steady | var |
 | sprayFGMFoam | geçici PIMPLE + sprey | Transient | var |
-| chtMultiRegion*FGMFoam | çok bölgeli CHT | — | listede görünür; çok bölgeli vaka kurulumu bu sürümde yok (Check Case açıklar) |
+| chtMultiRegionSimpleSprayFGMFoam | gaz + metal (CHT); spark ignition gaz bölgesinde | Steady | var |
+| chtMultiRegionReactingFGMFoam | gaz + metal (CHT); spark ignition gaz bölgesinde | Transient | yok |
 
 Solver seçilince Time (steady/transient) ona göre ayarlanır ve önerilen under-relaxation
 değerleri yazılır (steady FGM: p 0.3, U 0.5, ha 0.5, ρ 0.7, Zmean/Zvar/C 0.5).
@@ -265,7 +266,8 @@ yapıldı (paketin kendi doğrulaması gibi). **Yerel Windows 11 üzerinde çal�
 * MRF, porous zone, dinamik ağ arayüzde yok (ağaçta "Off" ve gri görünür). Yanma yalnız FGM ile;
   species transport / non-premixed / premixed modelleri yok.
 * FGM: tek basınçlı tablo (±%5), sıfırdan farklı ısı akısı/convection duvarı yok, sprey tek bileşenli
-  sıvı ve yalnız cone enjeksiyonu; spark ignition yalnız simpleSprayFGMFOAM'da. Steady FGM'de sıcak
+  sıvı ve yalnız cone enjeksiyonu; spark ignition `simpleSprayFGMFOAM`, `rhoSimpleSprayFGMFOAM` ve iki CHT FGM çözücüsünde
+  (`sprayFGMFoam` ve `reactingFGMFoam`'da yok). Steady FGM'de sıcak
   başlangıç alanı ile soğuk giriş ilk iterasyonlarda basınç toleransını aşabilir: soğuk başlatıp
   Patch > Progress Variable ile ateşleyin ya da transient (reactingFGMFoam) başlayın.
 * FoamStudio içinden paralel çözüm yok (MS-MPI'li pakette Run-FGM.bat kullanılabilir). Ağ üretimi

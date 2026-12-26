@@ -77,6 +77,8 @@ FGM_SOLVER_INFO = {
 # OpenFOAM v2106's own conjugate heat transfer solvers (no FGM): (steady, transient)
 STOCK_CHT_SOLVERS = ("chtMultiRegionSimpleFoam", "chtMultiRegionFoam")
 FGM_CHT_SOLVERS = ("chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionReactingFGMFoam")
+#: solvers that read constant/[<region>/]fgmIgnitionProperties (spark ignition)
+IGNITION_SOLVERS = (*SIMPLE_SPRAY_SOLVERS, *FGM_CHT_SOLVERS)
 
 
 STRAINED_FLAME = "strained-premixed"
@@ -205,10 +207,12 @@ class DPMModel:
 
 @dataclass
 class IgnitionModel:
-    """Fluent: Species > Spark Ignition (simpleSprayFGMFOAM timed ignition)."""
+    """Fluent: Species > Spark Ignition (timed ignition of IGNITION_SOLVERS)."""
     enabled: bool = False
     start_time: float = 2e-5
     duration: float = 2e-5
+    # Transient solvers: rise of the kernel state from unburnt to the target; 0 = half of duration.
+    ramp_time: float = 0.0
     shape: str = "sphere"                   # sphere | box | cylinder
     centre: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     radius: float = 0.002
