@@ -2169,6 +2169,122 @@ def flowvol_swirler_axial_slots():
                        "45 deg sector")
 
 
+def _fins(n, hub, tip, x0, x1, thick, lean):
+    """Flat fins on a hub about X: a slab through the axis, leaned about
+    its radial line, kept to the ring hub..tip between x0 and x1 with a
+    slanted leading edge. The first half a step from angle 0."""
+    slab = cq.Solid.makeBox(60, 40, thick, V(-30, 0, -thick / 2))
+    slab = slab.rotate(O, V(0, 1, 0), lean).translate(V((x0 + x1) / 2, 0, 0))
+    ring = rev([(x0, hub - 1), (x1, hub - 1), (x1, tip - 0.5),
+                (x1 - 2, tip), (x1 - 4, tip), (x0, hub)])
+    return polar(common(slab, ring), n, a0=180.0 / n)
+
+
+def _swirler_air(fr=None, liner=None, n=8, th=1.6, rs=70.0):
+    """The air of a 45 degree liner sector from which a swirler is
+    missing, all of it turned about the swirler's own axis (parallel to X
+    at R = rs): a centre body with n flat fins (fr: their root fillet
+    on the hub) and a shroud with a venturi whose flare runs past the two
+    liners and, where the sector is wider, turns with an arc into a flat
+    dome plate. liner: the radii of the fillets where the dome meets the
+    liners, (chamber side, plenum side)."""
+    at = V(0, rs, 0)
+    hub = rev([(-32, 0), (-32, 4), (-20, 4), (-17, 6), (2, 6), (2, 0)])
+    metal = fuse(hub, _fins(n, 6.0, 12.1, -14, -6, th, 0.0))
+    if fr:
+        metal = fillet(metal, fr, edges_where(
+            metal, lambda q: _near(rad(q), 6.0, 0.01) and -14.5 < q.x < -5.5))
+    shroud = rev(thicken([(-16, 12), (-8, 12), (-3, 10), (4, 26), (4, 60)],
+                         1.2), fil={2: 4.2, 7: 3.0, 3: 6.2, 6: 5.0})
+    air = tube(-30, 60, 50.0, 90.0, angle=45.0, start=-22.5)
+    s = cut(air, [metal.translate(at), shroud.translate(at)])
+
+    def mid(q):
+        # The middle of the dome's sheet at the point's distance from
+        # the swirler's axis.
+        dz = hypot(q.y - rs, q.z)
+        return 3.4 if dz > 26.3 else -3 + (dz - 10) * 7 / 16 - 0.65
+
+    for r, chamber in zip(liner or (), (True, False)):
+        # Where the sheet's faces on one side meet the two liners: the
+        # plate, the arc and the cone, one chain from side to side.
+        def on(q, chamber=chamber):
+            return (q.x > mid(q)) == chamber and -4 < q.x < 5.5 \
+                and (_near(rad(q), 50.0, 0.01) or _near(rad(q), 90.0, 0.01))
+        s = fillet(s, r, edges_where(s, on))
+    return s
+
+
+_SWIRLER_AIR = dict(sector_deg=45, n_full_ring=8, swirler_r=70.0, fins=8,
+                    fin_thickness=1.6, hub_r=6,
+                    shroud_r=[12, 13.2], venturi_round_r=[3.0, 4.2],
+                    dome_round_r=[5.0, 6.2], liner_r=[50, 90])
+
+
+@case("M")
+def flowvol_swirler_rounded():
+    fr = 0.4
+    return dict(bodies=[("Air", _swirler_air(fr=fr))],
+                params=dict(_SWIRLER_AIR, root_fillet_r=fr),
+                expect="the flow volume of a liner sector from which a "
+                       "swirler is missing: a centre body with 8 flat "
+                       "fins (pattern N=8 about the swirler's own axis, "
+                       "root fillet R=0.4 on the hub in the pattern) and "
+                       "its shroud with a venturi and a dome plate (turned "
+                       "about the swirler's axis, the arcs R=5 and R=6.2 "
+                       "between flare and plate cut into pieces by the "
+                       "liners: arcs of that outline); then the 45 deg "
+                       "sector")
+
+
+@case("M")
+def flowvol_dome_rounded():
+    return dict(bodies=[("Air", _swirler_air(liner=(1.0, 2.0)))],
+                params=dict(_SWIRLER_AIR,
+                            fillet_r=dict(chamber_side=1.0, plenum_side=2.0)),
+                expect="as flowvol_swirler_rounded without the fins' "
+                       "fillets + fillets R=1 (chamber side) and R=2 "
+                       "(plenum side) where the dome meets the two liners: "
+                       "each runs from one side of the sector to the other "
+                       "over the plate, the arc about the swirler's axis "
+                       "and the flare")
+
+
+@case("M")
+def flowvol_swirler_dome_rounded():
+    fr = 0.4
+    return dict(bodies=[("Air", _swirler_air(fr=fr, liner=(1.0, 2.0)))],
+                params=dict(_SWIRLER_AIR, root_fillet_r=fr,
+                            fillet_r=dict(chamber_side=1.0, plenum_side=2.0)),
+                expect="flowvol_swirler_rounded and flowvol_dome_rounded "
+                       "in one: the fins' root fillets R=0.4 in the fins' "
+                       "pattern, the arcs R=5 and R=6.2 in the swirler's "
+                       "outline, the fillets R=1 and R=2 over them where "
+                       "the dome meets the liners")
+
+
+@case("M")
+def flowvol_jet_fillets():
+    n, d, fr = 24, 4.0, 0.6
+    inner = tube(-20, 40, 50.0, 80.0, angle=45.0, start=-22.5)
+    outer = tube(-20, 40, 83.0, 95.0, angle=45.0, start=-22.5)
+    jets = [cyl((10, 79, 0), (0, 1, 0), d, 5.0).rotate(O, XA, a)
+            for a in (-15.0, 0.0, 15.0)]
+    s = fuse(inner, [outer] + jets)
+    s = fillet(s, fr, edges_where(
+        s, lambda q: (_near(rad(q), 80.0, 0.05) or _near(rad(q), 83.0, 0.05))
+        and 7 < q.x < 13))
+    return dict(bodies=[("Air", s)],
+                params=dict(sector_deg=45, n=n, d=d, x=10, wall_r=[80, 83],
+                            fillet_r=fr, fillet_ends="both walls"),
+                expect="the flow volume of a liner sector and the annulus "
+                       "outside it, joined by a row of jets (the air in "
+                       "the wall's holes, D=4, N=24 in the full ring, 3 "
+                       "in the sector) whose two ends are rounded R=0.6 "
+                       "(the holes' rounded rims): the fillets in the "
+                       "row's pattern")
+
+
 # ------------------------------------------------- rows, jets, drillings
 # Placements and drillings the classes above have none of: linear rows and
 # a grid on a pushed base, the holes of a wall as round bars of fluid,
