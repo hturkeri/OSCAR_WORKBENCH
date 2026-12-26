@@ -79,6 +79,12 @@ impl Builder<'_, '_> {
         if std::env::var_os("MITCAD_RECOGNIZE_NO_MOTIFS").is_some() {
             return Ok(false);
         }
+        // Rings stacked along a slant: a count of their own kind.
+        if let Some(stack) = motif::stack(profile)
+            && self.stacked(frame, profile, &stack)?
+        {
+            return Ok(true);
+        }
         let Some(split) = motif::split(profile, &[0]) else {
             return Ok(false);
         };
@@ -111,6 +117,273 @@ impl Builder<'_, '_> {
                 Ok(false)
             }
         }
+    }
+
+    /// The turned base as stacked rings: false where the features do
+    /// not measure as the outline turned, and nothing is left of them.
+    fn stacked(
+        &mut self,
+        frame: &Frame,
+        profile: &Profile,
+        stack: &motif::Stack,
+    ) -> Result<bool, String> {
+        let mark = self.lab.mark();
+        let want = turned_body(self.lab, frame, profile, None)
+            .and_then(|b| Ok((self.lab.volumes(&b)?, b.len())));
+        self.lab.back(mark)?;
+        let Ok((want, 1)) = want else {
+            return Ok(false);
+        };
+        let used = self.names.used.clone();
+        let log = self.made.mark();
+        let dress = (
+            self.dress.known.clone(),
+            self.dress.share,
+            self.meridian.clone(),
+        );
+        match self.rings(frame, profile, stack, want) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                crate::convert::trace(&format!("  rings: not taken: {e}"));
+                self.lab.back(mark)?;
+                self.names.used = used;
+                self.made.back(log);
+                (self.dress.known, self.dress.share, self.meridian) = dress;
+                self.pieces.clear();
+                self.counted.clear();
+                Ok(false)
+            }
+        }
+    }
+
+    /// Stacked rings as a count. A ring moved outward is no turn of the
+    /// same sketch, so no pattern of a revolve makes them: their
+    /// sections are made as a thin slab in the meridian plane (the first
+    /// ring, the one after it with a pattern along the slant of
+    /// `Ring_N - 2`, the last at its place by the count), and the slab's
+    /// face in that plane is turned about the axis. Taken where that
+    /// body measures as the outline turned.
+    fn rings(
+        &mut self,
+        frame: &Frame,
+        profile: &Profile,
+        st: &motif::Stack,
+        want: f64,
+    ) -> Result<(), String> {
+        let plane = self.base_plane(frame)?;
+        self.dress.share = Share::None;
+        let from = self.made.mark();
+        let n = self.parameter(
+            "Ring_N",
+            format!("{}", st.count),
+            "how many rings, three or more: the first, the last and those between",
+        )?;
+        let x = self.length(
+            "Ring_X",
+            st.start[0],
+            "where the first ring starts along the axis",
+        )?;
+        let r = self.length("Ring_R", st.start[1], "the first ring's inner radius")?;
+        let t = self.length("Ring_T", st.thickness, "a ring's thickness")?;
+        let sx = self.length(
+            "Ring_Step_X",
+            st.step[0],
+            "from one ring to the next along the axis",
+        )?;
+        let sr = self.length(
+            "Ring_Step_R",
+            st.step[1],
+            "from one ring to the next off the axis",
+        )?;
+        let l = self.length(
+            "Ring_L",
+            st.length,
+            "how long a ring is, with its lip over the next",
+        )?;
+        let last = self.length("Ring_Last_L", st.last, "how long the last ring is")?;
+        let w = self.length(
+            "Ring_Web_W",
+            st.web,
+            "how wide the web is that joins a ring to the one before",
+        )?;
+        // A ring's corners as values: the `k`-th, `long` its length.
+        let ring = |k: &str, long: &str| -> Vec<(String, String)> {
+            let (a, b) = match k {
+                "0" => (x.clone(), r.clone()),
+                "1" => (format!("{x} + {sx}"), format!("{r} + {sr}")),
+                _ => (format!("{x} + {k} * {sx}"), format!("{r} + {k} * {sr}")),
+            };
+            let mut out = vec![
+                (a.clone(), b.clone()),
+                (format!("{a} + {long}"), b.clone()),
+                (format!("{a} + {long}"), format!("{b} + {t}")),
+            ];
+            if k == "0" {
+                out.push((a, format!("{b} + {t}")));
+            } else {
+                out.extend([
+                    (format!("{a} - {w}"), format!("{b} + {t}")),
+                    (format!("{a} - {w}"), format!("{b} + {t} - {sr}")),
+                    (a, format!("{b} + {t} - {sr}")),
+                ]);
+            }
+            out
+        };
+        // A sketch of corners placed by values and the lines between;
+        // with `slant`, a line from its first corner one step on.
+        let sketch = |b: &mut Self,
+                      name: &str,
+                      at: &[P2],
+                      values: &[(String, String)],
+                      slant: bool|
+         -> Result<(String, Option<String>), String> {
+            let mut list =
+                vec![json!({"id": "p1", "type": "point", "at": [0.0, 0.0], "fixed": true})];
+            let mut ds: Vec<Value> = Vec::new();
+            let mut place = |list: &mut Vec<Value>, p: P2, v: &(String, String)| {
+                let id = format!("p{}", list.len() + 1);
+                list.push(json!({"id": id, "type": "point", "at": [tidy(p[0]), tidy(p[1])]}));
+                for (kind, value) in [("horizontal_distance", &v.0), ("vertical_distance", &v.1)] {
+                    ds.push(
+                        json!({"id": format!("k{}", ds.len() + 1), "type": kind, "a": "p1",
+                                   "b": id, "value": value, "signed": true}),
+                    );
+                }
+                id
+            };
+            let ids: Vec<String> = at
+                .iter()
+                .zip(values)
+                .map(|(p, v)| place(&mut list, *p, v))
+                .collect();
+            let far = slant.then(|| {
+                place(
+                    &mut list,
+                    [at[0][0] + st.step[0], at[0][1] + st.step[1]],
+                    &(
+                        format!("{} + {sx}", values[0].0),
+                        format!("{} + {sr}", values[0].1),
+                    ),
+                )
+            });
+            for i in 0..ids.len() {
+                list.push(json!({"id": format!("c{}", 101 + i), "type": "line",
+                                 "start": ids[i], "end": ids[(i + 1) % ids.len()]}));
+            }
+            let line = far.map(|far| {
+                list.push(
+                    json!({"id": "c200", "type": "line", "start": ids[0], "end": far,
+                                 "construction": true}),
+                );
+                "c200".to_owned()
+            });
+            let uid = b.feature(
+                &format!("{name} sketch"),
+                json!({"type": "sketch", "plane": plane, "entities": list, "dimensions": ds}),
+            )?;
+            let held = b.lab.cad.query(&json!({"query": "sketch", "uid": uid}))?;
+            if held["dof"].as_u64() != Some(0) {
+                return Err(format!(
+                    "the {name}'s sketch is not held: dof {}",
+                    held["dof"]
+                ));
+            }
+            Ok((uid, line))
+        };
+        let within = |p: &[P2]| [0.5 * (p[0][0] + p[1][0]), 0.5 * (p[1][1] + p[2][1])];
+        let slab = |b: &mut Self, name: &str, sketch: &str, p: &[P2], onto: Option<&str>| {
+            let regions = b.lab.regions(sketch, &[within(p)])?;
+            let mut def = json!({"type": "extrude", "profiles": regions,
+                                 "operation": if onto.is_some() { "join" } else { "new_body" },
+                                 "extent": {"type": "distance", "distance": 1}});
+            if let Some(body) = onto {
+                def["participants"] = json!([body]);
+            }
+            b.feature(name, def)
+        };
+        let corners = st.ring(0);
+        let (first, _) = sketch(self, "Ring first", &corners, &ring("0", &l), false)?;
+        let seed = slab(self, "Ring first", &first, &corners, None)?;
+        let section = self.lab.made(&seed)?;
+        let [section] = &section[..] else {
+            return Err("the first ring's section is several bodies".to_owned());
+        };
+        let section = section.clone();
+        let corners = st.ring(1);
+        let (next, slant) = sketch(self, "Ring", &corners, &ring("1", &l), true)?;
+        let between = slab(self, "Ring", &next, &corners, Some(&section))?;
+        self.feature(
+            "Ring row",
+            json!({"type": "rectangular_pattern",
+                   "objects": {"type": "features", "features": [between]},
+                   "direction1": {"axis": {"sketch": next, "curve": slant.ok_or("no slant")?},
+                                  "quantity": format!("{n} - 2"),
+                                  "distance": format!("sqrt({sx} * {sx} + {sr} * {sr})")},
+                   "distance_type": "spacing"}),
+        )?;
+        let corners = st.ring(st.count - 1);
+        let (end, _) = sketch(
+            self,
+            "Ring last",
+            &corners,
+            &ring(&format!("({n} - 1)"), &last),
+            false,
+        )?;
+        slab(self, "Ring last", &end, &corners, Some(&section))?;
+        // The slab's one face in the meridian plane: the first ring's
+        // name of it, which all the rings joined to it share.
+        let faces = self
+            .lab
+            .cad
+            .query(&json!({"query": "faces", "body": section}))?;
+        let faces = faces
+            .as_array()
+            .or_else(|| faces["faces"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let start = format!("{seed}:start(");
+        let face = faces
+            .iter()
+            .flat_map(|f| f["names"].as_array().cloned().unwrap_or_default())
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .find(|name| name.starts_with(&start))
+            .ok_or("the section has no face in the meridian plane")?;
+        self.feature(
+            "body",
+            json!({"type": "revolve", "profile_face": {"body": section, "face": face},
+                   "extent": {"type": "full"}, "operation": "new_body",
+                   "axis": {"origin": frame.axis.origin, "direction": frame.axis.dir}}),
+        )?;
+        self.feature(
+            "Ring section",
+            json!({"type": "remove_body", "bodies": [section]}),
+        )?;
+        self.gather()?;
+        let [body] = &self.pieces[..] else {
+            return Err(format!("the rings leave {} bodies", self.pieces.len()));
+        };
+        let body = body.clone();
+        let got = self.lab.volume(&body)?;
+        if (got - want).abs() > SAME * want {
+            return Err(format!("volume {got} for {want}"));
+        }
+        let mark = self.lab.mark();
+        let shared = turned_body(self.lab, frame, profile, None)
+            .and_then(|b| self.lab.interference(&b, &body));
+        self.lab.back(mark)?;
+        let shared = shared?;
+        if (shared - want).abs() > SAME * want {
+            return Err(format!("shares {shared} of {want}"));
+        }
+        let made = self.made.since(from);
+        self.counted.push(Counted {
+            name: "Ring".to_owned(),
+            kind: "stacked ring",
+            count: st.count,
+            parameters: made.parameters,
+            features: made.features,
+        });
+        Ok(())
     }
 
     fn motifs(

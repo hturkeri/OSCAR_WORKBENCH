@@ -778,6 +778,178 @@ pub fn cells(profile: &Profile) -> Option<Cells> {
     })
 }
 
+/// Rings stacked along a slant: sheets of one thickness, each a step
+/// further along the axis and off it than the one before and joined to
+/// it by a web at its start, so that a slot stays between two sheets.
+/// The first has no web; the last may be of another length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stack {
+    pub count: usize,
+    /// Where the first sheet starts along the axis and its inner radius.
+    pub start: P2,
+    pub thickness: f64,
+    /// From one sheet to the next: along the axis, off it.
+    pub step: P2,
+    /// How long a sheet is, and the last one.
+    pub length: f64,
+    pub last: f64,
+    /// How wide the web is, before its sheet's start.
+    pub web: f64,
+}
+
+impl Stack {
+    /// The corners of the sheet `k` with its web (none for the first):
+    /// counter-clockwise from its inner corner at its start.
+    pub fn ring(&self, k: usize) -> Vec<P2> {
+        let (x, r) = (
+            self.start[0] + self.step[0] * k as f64,
+            self.start[1] + self.step[1] * k as f64,
+        );
+        let (t, l) = (
+            self.thickness,
+            if k + 1 == self.count {
+                self.last
+            } else {
+                self.length
+            },
+        );
+        if k == 0 {
+            return vec![[x, r], [x + l, r], [x + l, r + t], [x, r + t]];
+        }
+        let foot = r + t - self.step[1];
+        vec![
+            [x, r],
+            [x + l, r],
+            [x + l, r + t],
+            [x - self.web, r + t],
+            [x - self.web, foot],
+            [x, foot],
+        ]
+    }
+    /// The corners of the whole outline, counter-clockwise.
+    pub fn outline(&self) -> Vec<P2> {
+        let (n, t) = (self.count, self.thickness);
+        let at = |k: usize| {
+            [
+                self.start[0] + self.step[0] * k as f64,
+                self.start[1] + self.step[1] * k as f64,
+            ]
+        };
+        let mut out = Vec::new();
+        for k in 0..n {
+            let [x, r] = at(k);
+            out.push([x, r]);
+            if k + 1 < n {
+                let next = at(k + 1);
+                out.extend([
+                    [x + self.length, r],
+                    [x + self.length, r + t],
+                    [next[0], r + t],
+                ]);
+            } else {
+                out.extend([[x + self.last, r], [x + self.last, r + t]]);
+            }
+        }
+        for k in (1..n).rev() {
+            let [x, r] = at(k);
+            out.extend([[x - self.web, r + t], [x - self.web, r + t - self.step[1]]]);
+        }
+        out.push([self.start[0], self.start[1] + t]);
+        out
+    }
+}
+
+/// A loop's corners without those on a straight run.
+fn corners(points: &[P2]) -> Vec<P2> {
+    let n = points.len();
+    (0..n)
+        .filter(|&i| {
+            let (a, b, c) = (points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
+            let cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+            cross.abs() > SAME * (dist(a, b) + dist(b, c)).max(1.0)
+        })
+        .map(|i| points[i])
+        .collect()
+}
+
+/// Whether two loops have the same corners in the same order, from
+/// wherever each starts and whichever way round it runs.
+fn same_loop(a: &[P2], b: &[P2]) -> bool {
+    let n = a.len();
+    n == b.len()
+        && (0..n).any(|shift| {
+            (0..n).all(|i| dist(a[i], b[(i + shift) % n]) < 50.0 * SAME)
+                || (0..n).all(|i| dist(a[i], b[(shift + n - i) % n]) < 50.0 * SAME)
+        })
+}
+
+/// A turned outline as stacked rings, where it is such: one loop of
+/// lines along and across the axis whose levels are those of three or
+/// more sheets of one thickness at equal steps, and whose corners are
+/// those of such a stack.
+pub fn stack(profile: &Profile) -> Option<Stack> {
+    if !profile.free.is_empty() {
+        return None;
+    }
+    let rings = loops(&profile.curves)?;
+    let [ring] = &rings[..] else { return None };
+    if ring.iter().any(|e| e.seg.curve != Curve::Line) {
+        return None;
+    }
+    let points = corners(&polygon(ring));
+    let n = points.len();
+    // The lines along the axis: (level, from, to).
+    let mut level: Vec<[f64; 3]> = Vec::new();
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        if (a[1] - b[1]).abs() < SAME {
+            level.push([a[1], a[0].min(b[0]), a[0].max(b[0])]);
+        } else if (a[0] - b[0]).abs() > SAME {
+            return None;
+        }
+    }
+    let mut levels: Vec<f64> = level.iter().map(|l| l[0]).collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|a, b| (*a - *b).abs() < SAME);
+    let count = levels.len() / 2;
+    if count < 3 || levels.len() != 2 * count {
+        return None;
+    }
+    let on = |r: f64| -> Vec<[f64; 3]> {
+        level
+            .iter()
+            .filter(|l| (l[0] - r).abs() < SAME)
+            .copied()
+            .collect()
+    };
+    // The sheets' inner sides: one line on each of their levels.
+    let (first, second) = (on(levels[0]), on(levels[2]));
+    let ([first], [second]) = (&first[..], &second[..]) else {
+        return None;
+    };
+    let last = on(levels[2 * count - 2]);
+    let [last] = &last[..] else { return None };
+    let web = second[1]
+        - on(levels[3])
+            .iter()
+            .map(|l| l[1])
+            .fold(f64::INFINITY, f64::min);
+    let found = Stack {
+        count,
+        start: [first[1], levels[0]],
+        thickness: levels[1] - levels[0],
+        step: [second[1] - first[1], levels[2] - levels[0]],
+        length: first[2] - first[1],
+        last: last[2] - last[1],
+        web,
+    };
+    let sound = found.thickness > SAME
+        && found.step[0] > SAME
+        && found.step[1] > found.thickness
+        && found.web > SAME;
+    (sound && same_loop(&corners(&found.outline()), &points)).then_some(found)
+}
+
 /// A wavy band that is one wall of even thickness folded to and fro
 /// about a point: its centre line has sharp corners in turn on two
 /// circles (crests on the outer, roots on the inner), evenly round the
@@ -1109,6 +1281,93 @@ mod tests {
                 inside,
             },
         )
+    }
+
+    /// The corpus' stacked ring liner: `n` rings 1.2 thick, 26 on and
+    /// 3.7 out each, 34 long with their lips (the last 26), webs 1.2 wide.
+    fn rings(n: usize) -> Stack {
+        Stack {
+            count: n,
+            start: [0.0, 60.0],
+            thickness: 1.2,
+            step: [26.0, 3.7],
+            length: 34.0,
+            last: 26.0,
+            web: 1.2,
+        }
+    }
+
+    #[test]
+    fn stacked_rings_are_read_with_their_step_and_their_last() {
+        // As the generator draws the three: its own list of corners.
+        let p = [
+            [0.0, 60.0],
+            [34.0, 60.0],
+            [34.0, 61.2],
+            [26.0, 61.2],
+            [26.0, 63.7],
+            [60.0, 63.7],
+            [60.0, 64.9],
+            [52.0, 64.9],
+            [52.0, 67.4],
+            [78.0, 67.4],
+            [78.0, 68.6],
+            [50.8, 68.6],
+            [50.8, 64.9],
+            [24.8, 64.9],
+            [24.8, 61.2],
+            [0.0, 61.2],
+        ];
+        // The other way round, from another corner, and one run in two.
+        let mut q: Vec<P2> = p.iter().rev().copied().collect();
+        q.rotate_left(5);
+        q.insert(
+            0,
+            [
+                0.5 * (q[0][0] + q[q.len() - 1][0]),
+                0.5 * (q[0][1] + q[q.len() - 1][1]),
+            ],
+        );
+        let found = stack(&outline(&q)).unwrap();
+        let want = rings(3);
+        assert_eq!(found.count, 3);
+        for (a, b) in [
+            (found.start[0], want.start[0]),
+            (found.start[1], want.start[1]),
+            (found.thickness, want.thickness),
+            (found.step[0], want.step[0]),
+            (found.step[1], want.step[1]),
+            (found.length, want.length),
+            (found.last, want.last),
+            (found.web, want.web),
+        ] {
+            assert!((a - b).abs() < 1e-9, "{a} for {b}");
+        }
+        // Five rings are read as five; the rings' own corners are theirs.
+        assert_eq!(stack(&outline(&rings(5).outline())).unwrap().count, 5);
+        assert_eq!(want.ring(0).len(), 4);
+        assert_eq!(want.ring(1)[4], [24.8, 61.2]);
+        assert_eq!(want.ring(2)[1], [78.0, 67.4]);
+        // Two rings repeat nothing; a ring out of step is no stack; the
+        // louvre ring of the corpus (two walls, one web) is none.
+        assert!(stack(&outline(&rings(2).outline())).is_none());
+        let mut off = p;
+        off[5][0] += 0.5;
+        off[6][0] += 0.5;
+        assert!(stack(&outline(&off)).is_none());
+        let louvre = [
+            [0.0, 60.0],
+            [40.0, 60.0],
+            [40.0, 61.5],
+            [28.0, 61.5],
+            [28.0, 65.0],
+            [70.0, 65.0],
+            [70.0, 66.5],
+            [26.0, 66.5],
+            [26.0, 61.5],
+            [0.0, 61.5],
+        ];
+        assert!(stack(&outline(&louvre)).is_none());
     }
 
     #[test]
