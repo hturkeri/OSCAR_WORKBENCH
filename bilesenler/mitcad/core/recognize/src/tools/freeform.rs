@@ -10,6 +10,7 @@ use crate::arrangement::{MERGE, P2, dist};
 use crate::curves;
 use crate::geom::{LINEAR, Shape, Surface, Vec3, norm, sub};
 use crate::lab::Lab;
+use crate::plan::base::Base;
 use crate::plan::bench::Bench;
 use crate::plan::lumps::{Lump, difference};
 use crate::plan::profile::{Plane, Profile};
@@ -227,14 +228,22 @@ impl Recogniser for FreeForms {
         let free = own
             .iter()
             .any(|&i| lump.shape.faces[i].surface == Surface::Other);
-        // Sections, pitches and the row's count are read about the axis of
-        // a turned base: on a pushed base the lump stays as it is.
         if partial || !free {
             return Ok(None);
         }
+        // A helix, a loft's stations and a stored solid's places are read
+        // about the axis of a turned base and kept to a ring about it: on
+        // a pushed base only a section pushed along a line is tried (a
+        // loft through the cuts of a rounding's strip took a boolean of
+        // fifteen seconds to fail).
+        let turned = matches!(bench.form, Base::Turned { .. });
         let mark = lab.mark();
         let found = revive(bench, lab, lump).ok().and_then(|alive| {
-            super::sweep::strut(bench, lab, lump, own, &alive)
+            let strut = super::sweep::strut(bench, lab, lump, own, &alive);
+            if !turned {
+                return strut;
+            }
+            strut
                 .or_else(|| super::helix::helix(bench, lab, lump, &alive))
                 .or_else(|| super::loft::loft(bench, lab, lump, &alive))
                 .or_else(|| frozen(bench, lab, lump, &alive))
