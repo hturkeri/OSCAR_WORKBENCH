@@ -179,6 +179,50 @@ pub struct Lab<'a> {
     /// What the body did not get for lack of time: what, what became of
     /// it, why.
     shortfalls: Vec<(String, &'static str, String)>,
+    /// Where the features that stay go ([`Lab::ahead_of`]).
+    place: Option<Place>,
+    /// The features that stay are being made ([`Lab::built`]).
+    building: bool,
+    /// `MITCAD_RECOGNIZE_TRACE` is set: the phases are printed as they
+    /// begin and end, between the calls the program prints.
+    tracing: bool,
+}
+
+/// Where in the timeline the features that stay are put: before the
+/// features of the bodies that are converted. The features of MitCad that
+/// read every body there is (a pattern of features) then never see those
+/// bodies, and so are not computed again when they are deleted.
+#[derive(Debug, Default)]
+struct Place {
+    /// The features whose bodies are converted: none that stays refers to
+    /// them.
+    apart: Vec<String>,
+    /// The number of features before the next that stays.
+    index: usize,
+    /// The undo depths at which a feature went in at or before `index`.
+    steps: Vec<usize>,
+    /// The undo depths at which a feature that stays had to go to the end
+    /// of the timeline.
+    late: Vec<usize>,
+}
+
+/// Whether a definition names one of the features: `F1`, a body `F1.b0`,
+/// a face or edge `F1:import(3)`, also inside another name. Long texts
+/// (a stored solid) are not looked at.
+fn names_one_of(def: &Value, features: &[String]) -> bool {
+    match def {
+        Value::String(s) if s.len() <= 512 => features.iter().any(|f| {
+            s.match_indices(f.as_str()).any(|(at, _)| {
+                let before = s[..at].chars().next_back();
+                let after = s[at + f.len()..].chars().next();
+                !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        }),
+        Value::Array(list) => list.iter().any(|v| names_one_of(v, features)),
+        Value::Object(map) => map.values().any(|v| names_one_of(v, features)),
+        _ => false,
+    }
 }
 
 fn vec3(v: &Value) -> Vec3 {
@@ -225,7 +269,68 @@ impl<'a> Lab<'a> {
             work_end: None,
             body_budget: 0.0,
             shortfalls: Vec::new(),
+            place: None,
+            building: false,
+            tracing: std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some(),
         }
+    }
+    /// From now on the features that stay ([`Lab::built`]) go before the
+    /// features of the bodies that are converted, where the design allows
+    /// it: those features and all after them are imported solids (`base`
+    /// features), the marker is at the end. Else, and for a feature that
+    /// refers to one of them, they go to the end of the timeline as ever.
+    pub fn ahead_of(&mut self, bodies: &[String]) -> Result<(), String> {
+        self.place = None;
+        let mut apart: Vec<String> = bodies
+            .iter()
+            .filter_map(|b| b.split('.').next().map(str::to_owned))
+            .collect();
+        apart.sort_unstable();
+        apart.dedup();
+        let timeline = self.cad.query(&json!({"query": "timeline"}))?;
+        let Some(features) = timeline["features"].as_array() else {
+            return Ok(());
+        };
+        let uid = |f: &Value| f["uid"].as_str().unwrap_or_default().to_owned();
+        let Some(index) = features.iter().position(|f| apart.contains(&uid(f))) else {
+            return Ok(());
+        };
+        let at_end = timeline["marker"]
+            .as_u64()
+            .is_none_or(|m| m as usize == features.len());
+        if at_end && features[index..].iter().all(|f| f["type"] == "base") {
+            // None of the solids after it is seen by what goes before.
+            apart.extend(features[index..].iter().map(uid));
+            apart.sort_unstable();
+            apart.dedup();
+            self.place = Some(Place {
+                apart,
+                index,
+                ..Place::default()
+            });
+        }
+        Ok(())
+    }
+    /// Runs a part of the conversion whose features stay in the design:
+    /// they go where [`Lab::ahead_of`] said. Trials inside it that read
+    /// the converted bodies go to the end as ever.
+    pub fn built<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let was = std::mem::replace(&mut self.building, true);
+        let out = run(self);
+        self.building = was;
+        out
+    }
+    /// The same for a part that only tries: its features go to the end.
+    fn tried<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let was = std::mem::replace(&mut self.building, false);
+        let out = run(self);
+        self.building = was;
+        out
+    }
+    /// How many features that stay went to the end of the timeline, after
+    /// the bodies that are converted: deleting those computes them again.
+    pub fn late(&self) -> Option<usize> {
+        self.place.as_ref().map(|p| p.late.len())
     }
     /// The seconds the whole conversion may take (0: as long as it needs)
     /// and who is told where it is.
@@ -332,12 +437,18 @@ impl<'a> Lab<'a> {
     pub fn phase<T>(&mut self, name: &str, run: impl FnOnce(&mut Self) -> T) -> T {
         let (start, calls, seconds) = (Instant::now(), self.cad.calls, self.cad.seconds);
         self.stack.push(name.to_owned());
+        if self.tracing {
+            eprintln!("phase begins {name}");
+        }
         if self.cad.at.phase != name {
             self.cad.at.phase = name.to_owned();
             self.cad.tell();
         }
         let out = run(self);
         self.stack.pop();
+        if self.tracing {
+            eprintln!("phase ends {name}");
+        }
         if let Some(outer) = self.stack.last() {
             self.cad.at.phase.clone_from(outer);
         }
@@ -372,6 +483,17 @@ impl<'a> Lab<'a> {
         }
         while self.depth > mark {
             self.cad.command(&json!({"cmd": "undo"}))?;
+            if let Some(p) = &mut self.place
+                && p.steps.last() == Some(&self.depth)
+            {
+                p.steps.pop();
+                p.index -= 1;
+            }
+            if let Some(p) = &mut self.place
+                && p.late.last() == Some(&self.depth)
+            {
+                p.late.pop();
+            }
             self.depth -= 1;
         }
         Ok(())
@@ -388,11 +510,66 @@ impl<'a> Lab<'a> {
     }
     /// Adds a feature; one that fails is undone and is an error.
     pub fn feature(&mut self, name: &str, def: Value) -> Result<String, String> {
+        let at = match &self.place {
+            Some(p) if self.building && !names_one_of(&def, &p.apart) => Some(p.index),
+            _ => None,
+        };
+        self.feature_there(name, def, at)
+    }
+    /// Adds a feature that stays before the feature of that uid, which
+    /// was made before: a plain solid before the sector is cut.
+    pub fn feature_before(&mut self, name: &str, def: Value, uid: &str) -> Result<String, String> {
+        let timeline = self.cad.query(&json!({"query": "timeline"}))?;
+        let at = timeline["features"]
+            .as_array()
+            .and_then(|l| l.iter().position(|f| f["uid"] == uid))
+            .ok_or_else(|| format!("{uid} is no feature"))?;
+        self.feature_there(name, def, Some(at))
+    }
+    /// The feature that has the name, if there is one.
+    pub fn feature_named(&mut self, name: &str) -> Result<Option<String>, String> {
+        let timeline = self.cad.query(&json!({"query": "timeline"}))?;
+        Ok(timeline["features"].as_array().and_then(|l| {
+            l.iter()
+                .find(|f| f["name"] == name)
+                .and_then(|f| f["uid"].as_str().map(str::to_owned))
+        }))
+    }
+    fn feature_there(
+        &mut self,
+        name: &str,
+        def: Value,
+        at: Option<usize>,
+    ) -> Result<String, String> {
         let mut command = json!({"cmd": "add_feature", "def": def});
         if !name.is_empty() {
             command["name"] = json!(name);
         }
-        let result = self.run(command)?;
+        let mut placed = at;
+        let result = match at {
+            Some(index) => {
+                let mut there = command.clone();
+                there["index"] = json!(index);
+                match self.run(there) {
+                    // Refused there (it reads what comes later): at the
+                    // end, as ever.
+                    Err(_) if !self.cad.cancelled => {
+                        placed = None;
+                        self.run(command)?
+                    }
+                    other => other?,
+                }
+            }
+            None => self.run(command)?,
+        };
+        match (&mut self.place, placed) {
+            (Some(p), Some(index)) if index <= p.index => {
+                p.index += 1;
+                p.steps.push(self.depth);
+            }
+            (Some(p), None) if self.building => p.late.push(self.depth),
+            _ => {}
+        }
         let uid = result["uid"].as_str().unwrap_or_default().to_owned();
         if let Some(e) = result["error"].as_str() {
             let e = e.to_owned();
@@ -575,6 +752,9 @@ impl<'a> Lab<'a> {
     /// Fills in the free curves of a body's free-form faces that lie in a
     /// plane through the axis or square to it.
     pub fn trace(&mut self, body: &str, shape: &mut Shape, axis: &Axis) -> Result<(), String> {
+        self.tried(|lab| lab.trace_edges(body, shape, axis))
+    }
+    fn trace_edges(&mut self, body: &str, shape: &mut Shape, axis: &Axis) -> Result<(), String> {
         let mark = self.mark();
         let mut wanted: Vec<(usize, Plane)> = Vec::new();
         for (i, e) in shape.edges.iter().enumerate() {
@@ -640,6 +820,9 @@ impl<'a> Lab<'a> {
     /// it makes is undone. A plane that misses the body gives an empty
     /// section.
     pub fn section(&mut self, body: &str, plane: &Plane) -> Result<Section, String> {
+        self.tried(|lab| lab.section_cut(body, plane))
+    }
+    fn section_cut(&mut self, body: &str, plane: &Plane) -> Result<Section, String> {
         let mark = self.mark();
         let read = (|| -> Result<Value, String> {
             let p = self.feature("", plane.fixed())?;

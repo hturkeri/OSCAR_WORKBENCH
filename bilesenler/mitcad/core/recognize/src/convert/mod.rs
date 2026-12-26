@@ -49,6 +49,17 @@ pub struct Options {
 /// centres agree are one body: no boolean of all their faces on one
 /// another, which is slow and can fail.
 pub fn unlike(lab: &mut Lab, a: &str, b: &str, known: bool) -> Result<f64, String> {
+    unlike_sides(lab, a, b, known).map(|(off, _)| off)
+}
+
+/// [`unlike`], and where a boolean of the two told it, the material only
+/// the first has and that only the second has.
+pub fn unlike_sides(
+    lab: &mut Lab,
+    a: &str,
+    b: &str,
+    known: bool,
+) -> Result<(f64, Option<[f64; 2]>), String> {
     let near = if known { 1e-4 } else { 1e-5 };
     let list = lab.bodies()?;
     if let (Some(p), Some(q)) = (
@@ -60,15 +71,19 @@ pub fn unlike(lab: &mut Lab, a: &str, b: &str, known: bool) -> Result<f64, Strin
             && (p.area - q.area).abs() < near * q.area
             && norm(sub(p.center, q.center)) < near * size
         {
-            return Ok((p.volume - q.volume).abs());
+            return Ok(((p.volume - q.volume).abs(), None));
         }
     }
     let (v, w) = (lab.volume(a)?, lab.volume(b)?);
     // Where no boolean of the two works, their volumes tell.
-    Ok(lab
-        .overlap(a, b)
-        .map_or((v - w).abs(), |o| (v + w - 2.0 * o).abs()))
+    Ok(match lab.overlap(a, b) {
+        Ok(o) => ((v + w - 2.0 * o).abs(), Some([v - o, w - o])),
+        Err(_) => ((v - w).abs(), None),
+    })
 }
+
+/// Equal bodies: their indices and their angles from the first.
+type Group = Vec<(usize, f64)>;
 
 pub fn trace(text: &str) {
     if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
@@ -112,6 +127,9 @@ pub fn convert_planned(
             .collect::<Result<Vec<Shape>, String>>()
     })?;
     report.phases = lab.take_phases();
+    // The features that stay go before the bodies they are read from.
+    let uids: Vec<String> = all.iter().map(|b| b.uid.clone()).collect();
+    lab.ahead_of(&uids)?;
     let engine = engine_axis(&shapes);
     let engine = engine.map(|e| arranged_axis(&all, &shapes, &e).unwrap_or(e));
     let mut names = Names::new(&mut lab);
@@ -122,11 +140,11 @@ pub fn convert_planned(
     let mut labels: Vec<String> = Vec::new();
     let mut converted = Vec::new();
     // A body's share of the time left: by its faces among those to come.
-    let weight = |g: &Vec<(usize, f64)>| 50.0 + shapes[g[0].0].faces.len() as f64;
+    let weight = |g: &Group| 50.0 + shapes[g[0].0].faces.len() as f64;
     let mut waiting: f64 = groups.iter().map(weight).sum();
     // Each with the number it had when plans were made ahead; bodies whose
     // copies could not be made come back alone, without one.
-    let mut groups: std::collections::VecDeque<(Option<usize>, Vec<(usize, f64)>)> = groups
+    let mut groups: std::collections::VecDeque<(Option<usize>, Group)> = groups
         .into_iter()
         .enumerate()
         .map(|(k, g)| (Some(k), g))
@@ -187,7 +205,7 @@ pub fn convert_planned(
                 r.body = body;
                 if group.len() > 1
                     && let Some(axis) = &engine
-                    && let Err(e) = copies(&mut lab, &r, group, &all, axis)
+                    && let Err(e) = lab.built(|lab| copies(lab, &r, group, &all, axis))
                 {
                     r.notes.push(format!("the copies were not made: {e}"));
                     // The others are converted one by one.
@@ -257,15 +275,20 @@ pub fn convert_planned(
     report.imported = if options.keep_reference || converted.is_empty() {
         "kept"
     } else {
-        // What the bodies' features took to make, they take again.
-        let again: f64 = report
-            .bodies
-            .iter()
-            .filter(|r| r.result != "plain")
-            .flat_map(|r| &r.phases)
-            .filter(|p| ["build", "loose", "fillets"].contains(&p.name.as_str()))
-            .map(|p| p.seconds)
-            .sum();
+        // What the bodies' features took to make, they take again where
+        // they come after the imported bodies in the timeline.
+        let again: f64 = if lab.late() == Some(0) {
+            0.0
+        } else {
+            report
+                .bodies
+                .iter()
+                .filter(|r| r.result != "plain")
+                .flat_map(|r| &r.phases)
+                .filter(|p| ["build", "loose", "fillets"].contains(&p.name.as_str()))
+                .map(|p| p.seconds)
+                .sum()
+        };
         lab.phase("retire", |lab| retire(lab, &converted, again))?
     };
     // Only now: the imported bodies had the names.
@@ -649,17 +672,21 @@ pub fn body(
         Some(plan) => plan,
         None => best_plan(lab, info, shape, engine),
     };
-    if first
-        .as_ref()
-        .map_or(true, |p| p.unrecognised() > 1e-4 * p.volume)
-        && !lab.out_of_time()
-    {
-        let label = names::given_name(&info.name).unwrap_or_else(|| "Tube".to_owned());
-        if let Some(uid) = crate::tools::tube::body(lab, names, labels, &label, info, shape, r) {
-            return Ok(uid);
+    // From here on the features stay.
+    lab.built(|lab| {
+        if first
+            .as_ref()
+            .map_or(true, |p| p.unrecognised() > 1e-4 * p.volume)
+            && !lab.out_of_time()
+        {
+            let label = names::given_name(&info.name).unwrap_or_else(|| "Tube".to_owned());
+            if let Some(uid) = crate::tools::tube::body(lab, names, labels, &label, info, shape, r)
+            {
+                return Ok(uid);
+            }
         }
-    }
-    one(lab, names, labels, info, &first?, engine, r)
+        one(lab, names, labels, info, &first?, engine, r)
+    })
 }
 
 /// One body: the features of its plan, the check.
@@ -736,7 +763,7 @@ pub fn one(
     }
     if pieces.len() > 1 {
         // What holds them together was not recognised.
-        lab.phase("loose", |lab| loose(lab, &pieces, info, &label, r))?;
+        lab.phase("loose", |lab| loose(lab, &pieces, info, &label, r, None))?;
         let left = lab.uids()?;
         pieces.retain(|p| left.contains(p));
         if pieces.len() > 1 {
@@ -755,7 +782,7 @@ pub fn one(
     // Every face explained: what is left are the tolerances of free forms.
     let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty();
     let checking = Instant::now();
-    let mut off = lab.phase("check", |lab| unlike(lab, &body, &info.uid, known))?;
+    let (mut off, sides) = lab.phase("check", |lab| unlike_sides(lab, &body, &info.uid, known))?;
     // The leftovers take several booleans of the two whole bodies, of
     // which the check was one or two.
     let needed = 4.0 * checking.elapsed().as_secs_f64();
@@ -774,7 +801,7 @@ pub fn one(
     } else if off > if known { 1e-4 } else { 2e-5 } * info.volume {
         let mark = lab.mark();
         match lab.phase("loose", |lab| {
-            loose(lab, std::slice::from_ref(&body), info, &label, r)
+            loose(lab, std::slice::from_ref(&body), info, &label, r, sides)
         }) {
             Ok(()) => off = lab.phase("check", |lab| unlike(lab, &body, &info.uid, false))?,
             Err(e) => {
