@@ -370,6 +370,8 @@ pub fn lumps_to_rows(
     // The bodies of tools that make a lump and more.
     let mut over: (Vec<String>, Vec<refine::Patch>) = Default::default();
     let mut joined_base = false;
+    // The mark and the plan before such tools were looked for.
+    let mut refined: Option<(usize, Vec<Row>, Vec<Rest>)> = None;
     for adds in [true, false] {
         if beside[usize::from(!adds)] < 1e-7 * whole && over.0.is_empty() {
             continue;
@@ -382,12 +384,27 @@ pub fn lumps_to_rows(
         } else {
             base_body.iter().chain(&over.0).cloned().collect()
         };
+        let plain = [Some(base_body), clear[usize::from(!adds)].as_deref()];
         let bases = if over.0.is_empty() || adds {
-            vec![Some(base_body), clear[usize::from(!adds)].as_deref()]
+            plain.to_vec()
         } else {
-            vec![Some(&filled[..])]
+            vec![Some(&filled[..]), plain[0], plain[1]]
         };
-        for base in bases.into_iter().flatten() {
+        for (k, base) in bases.into_iter().flatten().enumerate() {
+            // The lumps could not be read with the tools on the base: the
+            // plan as it was without them, and the base alone.
+            if k == 1
+                && let Some((mark, rows, rest)) = refined.take()
+            {
+                lab.back(mark)?;
+                plan.rows = rows;
+                plan.rest = rest;
+                over = Default::default();
+                if beside[usize::from(!adds)] < 1e-7 * whole {
+                    found = Ok((Vec::new(), base.to_vec()));
+                    break;
+                }
+            }
             let mark = lab.mark();
             let lumps = lab.phase("plan.lumps", |lab| {
                 if adds {
@@ -434,23 +451,37 @@ pub fn lumps_to_rows(
             })?;
         }
         if adds && plan.rest.len() > before.0 {
-            over.0 = lab.phase("plan.refine", |lab| {
-                fill_lumps(lab, &bench, &all, before, plan)
-            })?;
-            for b in &over.0 {
-                over.1.extend(refine::patches(&lab.shape(b)?));
-            }
-            // One body with the base, where they join.
-            if !over.0.is_empty() && base_body.len() == 1 {
-                let mark = lab.mark();
-                let joined = lab.feature(
-                    "",
-                    serde_json::json!({"type": "combine", "target": base_body[0], "tools": over.0,
-                        "operation": "join", "keep_tools": true}),
-                );
-                match joined.and_then(|_| lab.volume(&base_body[0])) {
-                    Ok(_) => joined_base = true,
-                    Err(_) => lab.back(mark)?,
+            let (mark, rows, rest) = (lab.mark(), plan.rows.clone(), plan.rest.clone());
+            let made = lab.phase("plan.refine", |lab| {
+                let bodies = fill_lumps(lab, &bench, &all, before, plan)?;
+                let mut patches = Vec::new();
+                for b in &bodies {
+                    patches.extend(refine::patches(&lab.shape(b)?));
+                }
+                Ok::<_, String>((bodies, patches))
+            });
+            match made {
+                Ok(made) if !made.0.is_empty() => {
+                    over = made;
+                    refined = Some((mark, rows, rest));
+                    // One body with the base, where they join.
+                    if base_body.len() == 1 {
+                        let mark = lab.mark();
+                        let joined = lab.feature(
+                            "",
+                            serde_json::json!({"type": "combine", "target": base_body[0], "tools": over.0,
+                                "operation": "join", "keep_tools": true}),
+                        );
+                        match joined.and_then(|_| lab.volume(&base_body[0])) {
+                            Ok(_) => joined_base = true,
+                            Err(_) => lab.back(mark)?,
+                        }
+                    }
+                }
+                _ => {
+                    lab.back(mark)?;
+                    plan.rows = rows;
+                    plan.rest = rest;
                 }
             }
         }

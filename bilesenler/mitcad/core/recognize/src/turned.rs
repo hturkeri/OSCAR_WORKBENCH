@@ -386,6 +386,24 @@ fn strip_radius(shape: &Shape, f: &Face, longest: f64) -> f64 {
 /// The roundings that are not turned about the axis: narrow tangent
 /// cylinders, rings and balls, and free-form faces among them. Each with
 /// its radius (0 where the surface does not tell).
+/// Whether the edges of a face other than its straight seam are as large
+/// as one another, by their boxes: the two rims of a wall pushed along the
+/// seam. The rims of a chamfer round a hole differ by its width, which is
+/// what its seam is long.
+fn same_rims(shape: &Shape, f: &Face, seam: f64) -> bool {
+    let sizes: Vec<Vec3> = f
+        .edges
+        .iter()
+        .map(|&e| &shape.edges[e])
+        .filter(|e| !e.line)
+        .map(|e| sub(e.max, e.min))
+        .collect();
+    sizes.len() >= 2
+        && sizes
+            .iter()
+            .all(|b| (0..3).all(|i| (b[i] - sizes[0][i]).abs() < 0.25 * seam))
+}
+
 pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
     let mut found: Vec<(usize, f64)> = Vec::new();
     // What much of the body turns about is no rounding.
@@ -444,7 +462,9 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
         let tube = f
             .edges
             .iter()
-            .any(|&e| shape.edges[e].line && shape.edges[e].seam());
+            .map(|&e| &shape.edges[e])
+            .find(|e| e.line && e.seam())
+            .is_some_and(|seam| same_rims(shape, f, seam.length));
         if f.surface == Surface::Other && width(f) < narrow && f.edges.len() >= 3 && !tube {
             found.push((f.index, strip_radius(shape, f, 2.5 * width(f))));
         }

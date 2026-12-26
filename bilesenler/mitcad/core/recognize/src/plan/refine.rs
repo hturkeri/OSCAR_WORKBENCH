@@ -253,13 +253,22 @@ impl Bench {
     }
 
     /// Whether a tool kept although it missed some of a lump holds all of
-    /// the lump: then what it missed is what it made too much.
+    /// the lump: then what it missed is what it made too much. What of it
+    /// is in the body and not in the base is taken as the lump's; where
+    /// the base has more than the body under the tool that is too little,
+    /// and the tool is left as it was.
     pub fn makes_more(&self, lab: &mut Lab, tool: &Tool, lump: &Lump) -> bool {
         let mark = lab.mark();
-        let shared = self
-            .alive(lab, lump)
-            .and_then(|(alive, _)| self.in_lump(lab, tool, &alive));
-        lab.back(mark).is_ok() && shared.is_ok_and(|s| self.holds(lab, tool, s, lump))
+        let result = (|| {
+            let t = tool.kind().trial_on(lab, &self.form)?;
+            let (whole, in_body, in_base) = self.measure(lab, &t)?;
+            crate::convert::trace(&format!(
+                "    tool that missed: {whole:.4} mm3, {in_body:.4} in the body, {in_base:.4} in the base, the lump {:.4}",
+                lump.volume
+            ));
+            Ok::<bool, String>(fills(whole, in_body, in_body - in_base, lump.volume))
+        })();
+        lab.back(mark).is_ok() && result.unwrap_or(false)
     }
 
     /// The prism that holds a lump that adds: the outline of what the

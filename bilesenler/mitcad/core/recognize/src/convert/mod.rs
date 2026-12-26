@@ -544,6 +544,10 @@ fn pushed(
 /// taken off first did not come back as fillets, once more with the
 /// roundings left on, for the tools to hold them in their profiles; that
 /// result is taken when it is parametric.
+/// How long (s) a body may have taken and still be read once more with
+/// its roundings on.
+const AGAIN: f64 = 100.0;
+
 pub fn body(
     lab: &mut Lab,
     names: &mut Names,
@@ -556,10 +560,13 @@ pub fn body(
     let fresh = r.clone();
     let mark = lab.mark();
     let (used, taken) = (names.used.clone(), labels.clone());
+    let started = Instant::now();
     let first = best_plan(lab, info, shape, engine, false)?;
     let made = one(lab, names, labels, info, &first, engine, r);
     let clean = made.is_ok() && r.result == "parametric";
-    if clean || first.roundings.is_empty() {
+    // A second reading costs as much as the first: not for a body that
+    // took long.
+    if clean || first.roundings.is_empty() || started.elapsed().as_secs_f64() > AGAIN {
         return made;
     }
     // Cheap to ask: only a plan that explains all of the body is built.

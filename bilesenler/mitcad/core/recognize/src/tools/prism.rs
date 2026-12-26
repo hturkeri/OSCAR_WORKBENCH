@@ -556,6 +556,11 @@ impl Bench {
                     if clip && self.ring.inside.is_empty() {
                         continue;
                     }
+                    // Smaller than the lump before any boolean: it cannot
+                    // make it.
+                    if area * (to - from + a + b) < 0.97 * lump.volume {
+                        continue;
+                    }
                     let make = |profile: &Profile| {
                         Tool::Prism(Box::new(Prism {
                             plane,
