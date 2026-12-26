@@ -100,6 +100,8 @@ Dosyalar (hepsi bağımsız yazıldı, Gmsh kodu kullanılmadı):
   - Yüz: sınır eğrileri yönlü sırayla döngülere bağlanır, düğümler yüzün pcurve'leriyle (u, v)'ye taşınır (dikiş
     kenarında döngüyü sürdüren taraf seçilir); metrik = birinci temel form / h²; üçgenler yüzün normaline göre yönlenir
     (Gmsh ile aynı).
+  - Boolean sonrasında bir telin kenarları karışık sırada gelebilir (ör. dikişi bir delikten geçen gömlek). Dikişli yüzde
+    zincir (u, v)'de atlıyorsa döngüler pcurve uçları izlenerek yeniden kurulur (`rechainInUV`); sürekli zincire dokunulmaz.
 - `mimesh/mm_hybrid.hpp`: `pm::kern::Mesher` uygulaması. `generate(d)` yalnız ağsız varlıkları ağlar (polyMesher her
   geçişten önce depoyu temizler). 3B için MiMesh'in ağladığı varlıklar Gmsh'ten gizlenir (`Mesh.MeshOnlyVisible`; Gmsh
   onları yeniden ağlamaz ama tet üreticisi üçgenlerini kullanır). Düğüm numaraları kullanılan en büyük numaradan sürer
