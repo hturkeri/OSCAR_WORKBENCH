@@ -6,8 +6,8 @@ use std::f64::consts::{PI, TAU};
 
 use crate::arrangement::{P2, Segment, dist};
 use crate::geom::{
-    ANGULAR, Axis, Edge, Face, LINEAR, Shape, Surface, Vec3, any_normal, cross, dot, mul, norm,
-    sub, turn, unit,
+    ANGULAR, Axis, Edge, Face, LINEAR, Shape, Surface, Vec3, add, any_normal, cross, dot, mul,
+    norm, sub, turn, unit,
 };
 
 /// An axis and the direction its angles count from.
@@ -618,6 +618,29 @@ pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
             if walls.len() == 2 && norm(cross(walls[0], walls[1])) < 5.0 * ANGULAR {
                 continue;
             }
+            // The same of round walls, where the strip meets them: the
+            // side of a slot through a turned wall, the end of a slit in
+            // a sheet that is a cone, are no chamfers.
+            let round: Vec<Option<Vec3>> = long
+                .iter()
+                .zip(&beside)
+                .map(|(e, &o)| normal_on(shape, &shape.faces[o], e))
+                .collect();
+            if round.iter().flatten().any(|n| {
+                let c = dot(normal, *n).abs();
+                !(0.05..0.9986).contains(&c)
+            }) {
+                continue;
+            }
+            let at = |k: usize| match shape.faces[beside[k]].surface {
+                Surface::Plane { normal, .. } => Some(normal),
+                _ => round[k],
+            };
+            if let (Some(a), Some(b)) = (at(0), at(1))
+                && norm(cross(a, b)) < 5.0 * ANGULAR
+            {
+                continue;
+            }
             // Going on smoothly into a round wall: a wall's flat part.
             if long.iter().zip(&beside).any(|(e, &o)| {
                 e.line
@@ -636,6 +659,60 @@ pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
         found.push((f.index, w));
     }
     found
+}
+
+/// The normal of a round face in the middle of one of its edges; none for
+/// a flat or a free-form one, on the axis, or for a cone whose corners do
+/// not tell which way it opens.
+fn normal_on(shape: &Shape, face: &Face, e: &Edge) -> Option<Vec3> {
+    let surface = &face.surface;
+    let p = e.point(0.5);
+    let out = |axis: &Axis, p: Vec3| {
+        let v = sub(p, axis.origin);
+        let v = sub(v, mul(axis.dir, dot(v, axis.dir)));
+        (norm(v) > LINEAR).then(|| unit(v))
+    };
+    match surface {
+        Surface::Cylinder { axis, .. } => out(axis, p),
+        Surface::Sphere { center, radius } => {
+            (*radius > LINEAR && norm(sub(p, *center)) > LINEAR).then(|| unit(sub(p, *center)))
+        }
+        Surface::Torus {
+            center,
+            axis,
+            major,
+            ..
+        } => {
+            let ring = add(*center, mul(out(axis, p)?, *major));
+            (norm(sub(p, ring)) > LINEAR).then(|| unit(sub(p, ring)))
+        }
+        Surface::Cone {
+            axis,
+            at,
+            radius,
+            half_angle,
+        } => {
+            // Whether the radius grows along the axis, by its corners.
+            let slope = half_angle.tan().abs();
+            let miss = |sign: f64| -> f64 {
+                face.edges
+                    .iter()
+                    .flat_map(|&k| [shape.edges[k].start, shape.edges[k].end])
+                    .map(|q| {
+                        let along = dot(sub(q, *at), axis.dir);
+                        (axis.distance(q) - (radius + sign * along * slope)).abs()
+                    })
+                    .fold(0.0, f64::max)
+            };
+            let (up, down) = (miss(1.0), miss(-1.0));
+            if (up - down).abs() < 10.0 * LINEAR {
+                return None;
+            }
+            let sign = if up < down { 1.0 } else { -1.0 };
+            Some(unit(sub(out(axis, p)?, mul(axis.dir, sign * slope))))
+        }
+        Surface::Plane { .. } | Surface::Other => None,
+    }
 }
 
 /// The free-form strips that may be roundings whose radius changes along

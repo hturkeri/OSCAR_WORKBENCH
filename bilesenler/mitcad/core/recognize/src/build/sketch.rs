@@ -270,16 +270,26 @@ impl Builder<'_, '_> {
                         let mut all = vec![feature.to_owned()];
                         all.extend(out.iter().cloned());
                         all.push(uid.clone());
-                        let trial = self.lab.mark();
                         let axis = &seat.frame.axis;
-                        let pattern = self.lab.feature(
-                            "",
-                            json!({"type": "circular_pattern", "objects": {"type": "features", "features": all},
-                                   "quantity": seat.count, "angle": "360 deg",
-                                   "axis": {"origin": axis.origin, "direction": axis.dir}}),
-                        );
-                        self.lab.back(trial)?;
-                        pattern?;
+                        // The next place alone first: where the kernel
+                        // refuses the fillet in a copy it does so there,
+                        // in a fraction of the whole row's time.
+                        let step = 360.0 / seat.count as f64;
+                        let mut tries = vec![(seat.count, "360 deg".to_owned())];
+                        if seat.count > 3 {
+                            tries.insert(0, (2, format!("{step} deg")));
+                        }
+                        for (quantity, angle) in tries {
+                            let trial = self.lab.mark();
+                            let pattern = self.lab.feature(
+                                "",
+                                json!({"type": "circular_pattern", "objects": {"type": "features", "features": all},
+                                       "quantity": quantity, "angle": angle,
+                                       "axis": {"origin": axis.origin, "direction": axis.dir}}),
+                            );
+                            self.lab.back(trial)?;
+                            pattern?;
+                        }
                     }
                     Ok(uid)
                 })();

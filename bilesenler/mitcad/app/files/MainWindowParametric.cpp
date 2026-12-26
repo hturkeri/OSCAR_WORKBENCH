@@ -10,6 +10,7 @@
 #include "../MainWindow.hpp"
 
 #include <QJsonArray>
+#include <QLocale>
 #include <QtLogging>
 
 #include "../commands/CommandSupport.hpp"
@@ -86,8 +87,9 @@ void MainWindow::makeParametric() {
       lines << tr("Stays as imported: %1").arg(body.value(QStringLiteral("reason")).toString());
     } else {
       (outcome == QLatin1String("parametric") ? made : partly) += copies;
+      //: Make Parametric's report: %1 how far the new body's volume is from the imported one's, in percent.
       lines << tr("Volume differs by %1 %")
-                   .arg(100.0 * body.value(QStringLiteral("difference")).toDouble(), 0, 'g', 2);
+                   .arg(QLocale().toString(100.0 * body.value(QStringLiteral("difference")).toDouble(), 'g', 2));
     }
     for (const QJsonValue& item : body.value(QStringLiteral("features")).toArray()) {
       const QJsonObject feature = item.toObject();
@@ -110,24 +112,30 @@ void MainWindow::makeParametric() {
     lines << texts(body.value(QStringLiteral("notes")));
     if (body.value(QStringLiteral("out_of_time")).toBool()) {
       ++late;
-      lines << tr("Its time (%1 s) was not enough").arg(body.value(QStringLiteral("budget")).toDouble(), 0, 'f', 0);
+      //: Make Parametric's report: %1 the seconds a body was given.
+      lines << tr("Its time (%1 s) was not enough")
+                   .arg(QLocale().toString(body.value(QStringLiteral("budget")).toDouble(), 'f', 0));
     }
-    lines << tr("Took %1 s").arg(body.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 1);
+    //: Make Parametric's report: %1 the seconds a body took.
+    lines << tr("Took %1 s").arg(QLocale().toString(body.value(QStringLiteral("seconds")).toDouble(), 'f', 1));
     summary.sections.append({body.value(QStringLiteral("name")).toString(), lines});
   }
-  summary.title = tr("%1 bodies parametric, %2 partly, %3 as imported; %4 parameters")
-                      .arg(made)
-                      .arg(partly)
-                      .arg(plain)
-                      .arg(report.value(QStringLiteral("parameters")).toInt());
+  const int parameters = report.value(QStringLiteral("parameters")).toInt();
+  //: Make Parametric's report title: %1 the bodies made of features ("3 bodies parametric"), %2 and %3 the numbers
+  //: of bodies made in part and left as imported, %4 the parameters ("95 parameters").
+  summary.title = tr("%1, %2 partly, %3 as imported; %4")
+                      .arg(tr("%n body(ies) parametric", nullptr, made), QLocale().toString(partly),
+                           QLocale().toString(plain), tr("%n parameter(s)", nullptr, parameters));
   if (late > 0) {
-    summary.title += tr("; the time was not enough for %n body(ies)", nullptr, late);
+    //: Make Parametric's report title: %1 the title so far, %2 the bodies whose time was not enough.
+    summary.title =
+        tr("%1; %2").arg(summary.title, tr("the time was not enough for %n body(ies)", nullptr, late));
   }
   qInfo().noquote() << QStringLiteral("Make Parametric: %1 parametric, %2 partly, %3 plain, %4 parameters")
                            .arg(made)
                            .arg(partly)
                            .arg(plain)
-                           .arg(report.value(QStringLiteral("parameters")).toInt());
+                           .arg(parameters);
   ImportDetailsDialog::showReport(summary, this, tr("Make Parametric"));
 }
 
