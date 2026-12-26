@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Twisted vanes: a loft through sections of the lump cut at several
-//! places along the radial line through it, run on past both ends and
-//! kept between the turned faces. The sections are drawn alike first
+//! Twisted vanes: a loft through sections of the lump, kept between the
+//! turned faces. First through the sections the file's own surfaces hold
+//! (`skinned`, `skin.rs`): the curves of its B-spline faces across the
+//! stacking direction, with their poles and knots, at as many heights as
+//! bring the loft's faces within `OFF` of the file's; where they are one
+//! outline turned and scaled, as one sketch placed by named twists and
+//! chords (`Twisted`). Else through sections cut at several
+//! places along the radial line through it, run on past both ends. The sections are drawn alike first
 //! (`alike`): each cut's outline parted at its corners, every free piece
 //! one cubic spline through points at equal steps of its length, so that
 //! the loft, which matches sections by their curves' parameters, relates
@@ -26,8 +31,19 @@ use crate::plan::profile::{Plane, Profile, tidy};
 use crate::turned::Frame;
 
 use super::freeform::{Alive, Cut, beside, corners, cut, kept};
+use super::placed::{self, Shop};
+use super::skin::{self, Likeness, Section, Stacked};
 use super::sweep::held;
 use super::{Seat, Seeds, Tool, ToolKind};
+
+/// How far (mm) the faces of a loft may lie from the file's for the
+/// loft to be the file's vane (tier `section`): what a chain of arcs may
+/// be from the curve it stands for in an exact profile.
+pub const OFF: f64 = curves::CHAIN;
+/// The share of its lump such a loft may differ by in volume, area and
+/// centre: below it a prism is taken as made without looking further
+/// (`Bench::first`).
+pub const NEAR: f64 = 1e-4;
 
 /// A section of a loft.
 #[derive(Debug, Clone)]
@@ -54,18 +70,598 @@ pub struct Loft {
     pub clip: Profile,
     /// The share of the lump the trial found beside it.
     pub near: f64,
+    /// The first direction of the sections' planes, square to `out`.
+    pub x: Vec3,
+    /// The sections are the curves of the file's own surfaces.
+    pub exact: bool,
+    /// How far (mm) its free-form faces lie from the file's at most;
+    /// infinite where that was not measured.
+    pub off: f64,
+    /// The sections are one outline turned and scaled.
+    pub twisted: Option<Twisted>,
+}
+
+/// One section and where its copies stand: a twisted vane as a designer
+/// draws it.
+#[derive(Debug, Clone)]
+pub struct Twisted {
+    /// The first station's outline about its stacking point, its chord
+    /// along the first direction.
+    pub seed: Profile,
+    /// The seed's chord and its width across it.
+    pub chord: f64,
+    pub thickness: f64,
+    /// The stacking point in the coordinates of the sections' planes.
+    pub at: P2,
+    /// Each station's chord angle from the planes' first direction, its
+    /// chord, and how far its stacking point is from the first's.
+    pub turns: Vec<(f64, f64, P2)>,
+}
+
+/// The values of one station of a twisted loft, as the document reads
+/// them.
+struct Placing {
+    height: String,
+    size: String,
+    width: String,
+    twist: String,
+    shift: Option<(String, String)>,
+}
+
+impl Twisted {
+    /// The first section and what takes it to the others.
+    fn of(first: &Section, likes: &[Likeness]) -> Option<Self> {
+        let last = likes.last()?;
+        // The point the turns leave where it is; without a turn, the
+        // section's centre of area.
+        let d = [1.0 - last.turn[0], -last.turn[1]];
+        let size = d[0] * d[0] + d[1] * d[1];
+        let at = if size > 1e-12 {
+            let s = last.shift;
+            [
+                (s[0] * d[0] + s[1] * d[1]) / size,
+                (s[1] * d[0] - s[0] * d[1]) / size,
+            ]
+        } else {
+            curves::ring_measure(&first.ring).1
+        };
+        let ends = curves::chord(&first.ring);
+        let (stagger, chord) = (curves::chord_angle(ends), dist(ends.0, ends.1));
+        if chord <= 0.0 {
+            return None;
+        }
+        let (s, c) = (-stagger).sin_cos();
+        let map = move |p: P2| {
+            let v = [p[0] - at[0], p[1] - at[1]];
+            [v[0] * c - v[1] * s, v[0] * s + v[1] * c]
+        };
+        let turns = likes
+            .iter()
+            .map(|l| {
+                let to = l.of(at);
+                let off = [to[0] - at[0], to[1] - at[1]];
+                let off = if dist(off, [0.0, 0.0]) < 1e-6 {
+                    [0.0, 0.0]
+                } else {
+                    off
+                };
+                (stagger + l.angle(), chord * l.size(), off)
+            })
+            .collect();
+        Some(Self {
+            seed: first.profile.moved(&map),
+            chord,
+            thickness: curves::thickness(&first.ring, ends),
+            at,
+            turns,
+        })
+    }
+
+    /// The stations' values as numbers.
+    fn numbers(&self, stations: &[Station]) -> Vec<Placing> {
+        self.turns
+            .iter()
+            .zip(stations)
+            .map(|(t, s)| {
+                let size = placed::exact(t.1 / self.chord);
+                Placing {
+                    height: placed::exact(s.at),
+                    width: size.clone(),
+                    size,
+                    twist: format!("{} deg", placed::exact(t.0.to_degrees())),
+                    shift: (t.2 != [0.0, 0.0])
+                        .then(|| (placed::exact(t.2[0]), placed::exact(t.2[1]))),
+                }
+            })
+            .collect()
+    }
+
+    /// The loft along the model's Z through copies of the seed, each
+    /// scaled, turned and lifted to its station: the vane before it is
+    /// put in its place.
+    fn raw(&self, shop: &mut dyn Shop, name: &str, values: &[Placing]) -> Result<String, String> {
+        let (_, region) = placed::seed_sketch(shop, name, &self.seed)?;
+        let slab = shop.add(
+            &format!("{name} seed"),
+            json!({"type": "extrude", "profiles": [region], "operation": "new_body",
+                   "extent": {"type": "distance", "distance": 1.0}}),
+        )?;
+        let slab = format!("{slab}.b0");
+        let floor = placed::floor(shop, &slab)?;
+        let mut helpers = vec![slab.clone()];
+        let mut sections = Vec::new();
+        for (k, v) in values.iter().enumerate() {
+            let station = format!("{name} station {}", k + 1);
+            let copy = shop.add(&station, placed::shift(&slab, true, "0", "0", &v.height))?;
+            let body = format!("{copy}.b0");
+            shop.add(
+                &format!("{station} size"),
+                placed::scale(&body, &v.size, &v.width),
+            )?;
+            shop.add(
+                &format!("{station} twist"),
+                placed::turn(&body, [0.0; 3], placed::Z, &v.twist),
+            )?;
+            if let Some((x, y)) = &v.shift {
+                shop.add(
+                    &format!("{station} offset"),
+                    placed::shift(&body, false, x, y, "0"),
+                )?;
+            }
+            sections.push(json!({"type": "face", "body": body,
+                                 "face": format!("{copy}:inst1({floor})")}));
+            helpers.push(body);
+        }
+        let loft = shop.add(
+            name,
+            json!({"type": "loft", "sections": sections, "operation": "new_body"}),
+        )?;
+        shop.add(
+            &format!("{name} stations off"),
+            json!({"type": "remove_body", "bodies": helpers}),
+        )?;
+        Ok(format!("{loft}.b0"))
+    }
 }
 
 impl Loft {
     fn plane(&self, frame: &Frame, by: f64, at: f64) -> Plane {
         let a = frame.axis.dir;
         let out = crate::geom::turn(self.out, a, by);
+        let x = crate::geom::turn(self.x, a, by);
         Plane {
             origin: add(self.origin, mul(out, at)),
-            x: a,
-            y: cross(out, a),
+            x,
+            y: cross(out, x),
         }
     }
+
+    /// Where the model's axes go for a twisted loft: the stacking line's
+    /// point at height nothing, the planes' directions and the stacking
+    /// direction.
+    fn frame_of(&self, frame: &Frame, by: f64, twisted: &Twisted) -> (Vec3, Vec3, Vec3, Vec3) {
+        let base = self.plane(frame, by, 0.0);
+        let origin = add(
+            base.origin,
+            add(mul(base.x, twisted.at[0]), mul(base.y, twisted.at[1])),
+        );
+        (origin, base.x, base.y, base.normal())
+    }
+
+    /// The loft's body before it is cut to its ring, and the frame the
+    /// model's axes stand for where it was made along them.
+    #[allow(clippy::type_complexity)]
+    fn raw(
+        &self,
+        lab: &mut Lab,
+        frame: &Frame,
+    ) -> Result<(String, Option<(Vec3, Vec3, Vec3, Vec3)>), String> {
+        if let Some(twisted) = &self.twisted {
+            let body = twisted.raw(lab, "", &twisted.numbers(&self.stations))?;
+            return Ok((body, Some(self.frame_of(frame, 0.0, twisted))));
+        }
+        let mut sections = Vec::new();
+        for s in &self.stations {
+            let p = lab.feature("", self.plane(frame, 0.0, s.at).fixed())?;
+            let sketch = lab.feature(
+                "",
+                json!({"type": "sketch", "plane": p, "entities": held(&s.profile)}),
+            )?;
+            let mut region = lab.regions(&sketch, &s.profile.inside)?.swap_remove(0);
+            region["type"] = json!("profile");
+            sections.push(region);
+        }
+        let body = format!(
+            "{}.b0",
+            lab.feature(
+                "",
+                json!({"type": "loft", "sections": sections, "operation": "new_body"}),
+            )?
+        );
+        Ok((body, None))
+    }
+
+    /// How far (mm) the loft's free-form faces lie from the file's
+    /// surfaces at most, between the heights `reach`: points of the
+    /// made faces on a grid, each to the nearest point of the file's
+    /// faces. The loft is made and undone.
+    fn off_by(
+        &self,
+        lab: &mut Lab,
+        frame: &Frame,
+        file: &[crate::surfaces::Patch],
+        reach: (f64, f64),
+    ) -> Result<f64, String> {
+        let mark = lab.mark();
+        let made = self
+            .raw(lab, frame)
+            .and_then(|(body, put)| Ok((lab.cad.brep(&body)?, put)));
+        lab.back(mark)?;
+        let (brep, put) = made?;
+        let skins = crate::surfaces::read(&brep).ok_or("the loft's faces were not read")?;
+        if skins.patches.is_empty() {
+            return Err("the loft has no free-form face".to_owned());
+        }
+        let mut worst: f64 = 0.0;
+        let mut measured = 0;
+        for patch in &skins.patches {
+            for p in patch.samples(64, 32) {
+                let p = match put {
+                    Some((o, x, y, z)) => {
+                        add(o, add(mul(x, p[0]), add(mul(y, p[1]), mul(z, p[2]))))
+                    }
+                    None => p,
+                };
+                let at = dot(sub(p, self.origin), self.out);
+                if at < reach.0 || at > reach.1 {
+                    continue;
+                }
+                measured += 1;
+                let d = file
+                    .iter()
+                    .map(|f| f.distance(p))
+                    .fold(f64::INFINITY, f64::min);
+                worst = worst.max(d);
+            }
+        }
+        if measured == 0 {
+            return Err("no point of the loft lies at the lump's heights".to_owned());
+        }
+        Ok(worst)
+    }
+}
+
+impl Loft {
+    /// The loft's body kept to the ring between the turned faces.
+    fn ends(&self, b: &mut Builder, name: &str, frame: &Frame, tool: &str) -> Result<(), String> {
+        let axis = &frame.axis;
+        let meridian = b.meridian(frame)?;
+        let names = [
+            format!("{name}_Ring_X"),
+            format!("{name}_Ring_R"),
+            format!("{name}_Ring_Round"),
+        ];
+        let labels = Labels {
+            along: &names[0],
+            away: &names[1],
+            radius: &names[2],
+        };
+        let sketch = b.profile_sketch(
+            &format!("{name} ring"),
+            &meridian,
+            &self.clip,
+            [0.0, 0.0],
+            &labels,
+            false,
+        )?;
+        let regions = b.lab.regions(&sketch, &self.clip.inside)?;
+        b.feature(
+            &format!("{name} ends"),
+            json!({"type": "revolve", "profiles": regions, "extent": {"type": "full"}, "operation": "intersect",
+                   "participants": [tool],
+                   "axis": {"origin": axis.origin, "direction": axis.dir}}),
+        )?;
+        Ok(())
+    }
+
+    /// One section sketch and its copies placed by values: the twist and
+    /// the chord at the hub and at the tip, the stations between them on
+    /// the even run from the one to the other and as far off it as the
+    /// file's are, the first section's thickness, the heights of the
+    /// first and the last.
+    fn build_twisted(
+        &self,
+        b: &mut Builder,
+        seat: &Seat,
+        twisted: &Twisted,
+    ) -> Result<Seeds, String> {
+        let (name, frame) = (seat.label, seat.frame);
+        let axis = &frame.axis;
+        let turns = &twisted.turns;
+        let last = turns.len() - 1;
+        let hub = (turns[0].0, turns[0].1, self.stations[0].at);
+        let tip = (turns[last].0, turns[last].1, self.stations[last].at);
+        let twist = [
+            b.angle(
+                &format!("{name}_Twist_Hub"),
+                hub.0,
+                "the chord's angle from the first direction of its plane (the axis') at the first section",
+            )?,
+            b.angle(
+                &format!("{name}_Twist_Tip"),
+                tip.0,
+                "the chord's angle at the last section; the sections between follow the run from hub to tip",
+            )?,
+        ];
+        let chord = [
+            b.length(
+                &format!("{name}_Chord_Hub"),
+                hub.1,
+                "the first section's chord",
+            )?,
+            b.length(
+                &format!("{name}_Chord_Tip"),
+                tip.1,
+                "the last section's chord",
+            )?,
+        ];
+        let thickness = b.length(
+            &format!("{name}_Thickness"),
+            twisted.thickness,
+            "the first section's width across its chord; every section's width goes with it and with its chord",
+        )?;
+        let height = [
+            b.length(
+                &format!("{name}_S_Hub"),
+                hub.2,
+                "how far along the stacking line the first section is (from the axis)",
+            )?,
+            b.length(
+                &format!("{name}_S_Tip"),
+                tip.2,
+                "how far along the stacking line the last section is; the others stand at equal steps between",
+            )?,
+        ];
+        // A value at station k on the even run from the first to the last.
+        let run = |ends: &[String; 2], k: usize| {
+            if k == 0 {
+                ends[0].clone()
+            } else if k == last {
+                ends[1].clone()
+            } else {
+                format!("({} + ({} - {}) * {k} / {last})", ends[0], ends[1], ends[0])
+            }
+        };
+        let even = |a: f64, z: f64, k: usize| a + (z - a) * k as f64 / last as f64;
+        let mut values = Vec::new();
+        for (k, t) in turns.iter().enumerate() {
+            let inner = k > 0 && k < last;
+            let mut angle = run(&twist, k);
+            let mut size = run(&chord, k);
+            if inner {
+                let more = b.angle(
+                    &format!("{name}_S{}_Twist", k + 1),
+                    t.0 - even(hub.0, tip.0, k),
+                    &format!(
+                        "how far section {}'s chord angle is from the even run between hub and tip",
+                        k + 1
+                    ),
+                )?;
+                angle = format!("{angle} + {more}");
+                let more = b.length(
+                    &format!("{name}_S{}_Chord", k + 1),
+                    t.1 - even(hub.1, tip.1, k),
+                    &format!(
+                        "how far section {}'s chord is from the even run between hub and tip",
+                        k + 1
+                    ),
+                )?;
+                size = format!("{size} + {more}");
+            }
+            let size = format!("({size}) / {} mm", tidy(twisted.chord));
+            let shift = if t.2 == [0.0, 0.0] {
+                None
+            } else {
+                Some((
+                    b.length(
+                        &format!("{name}_S{}_DX", k + 1),
+                        t.2[0],
+                        "how far the section's stacking point is from the first's, along the plane's first direction",
+                    )?,
+                    b.length(
+                        &format!("{name}_S{}_DY", k + 1),
+                        t.2[1],
+                        "how far the section's stacking point is from the first's, across",
+                    )?,
+                ))
+            };
+            values.push(Placing {
+                height: run(&height, k),
+                width: format!("{size} * ({thickness} / {} mm)", tidy(twisted.thickness)),
+                size,
+                twist: angle,
+                shift,
+            });
+        }
+        let tool = twisted.raw(b, name, &values)?;
+        // Into place: fixed, at the angle nothing about the axis, then
+        // turned about it by a value.
+        let out = crate::geom::turn(self.out, axis.dir, seat.first);
+        let at = if axis.parallel(out) {
+            0.0
+        } else {
+            positive_angle(frame.angle(add(axis.origin, out)))
+        };
+        let (o, x, y, z) = self.frame_of(frame, seat.first - at, twisted);
+        b.feature(&format!("{name} place"), placed::put(&tool, o, x, y, z))?;
+        let angle = b.angle(
+            &format!("{name}_Angle"),
+            at,
+            "where its stacking line is about the axis",
+        )?;
+        b.feature(
+            &format!("{name} angle"),
+            placed::turn(&tool, axis.origin, axis.dir, &angle),
+        )?;
+        crate::convert::trace(&format!(
+            "  {name}: twist {} deg and chord {} to {} mm over {} mm, {} sections",
+            degrees(tip.0 - hub.0),
+            tidy(hub.1),
+            tidy(tip.1),
+            tidy(tip.2 - hub.2),
+            turns.len()
+        ));
+        self.ends(b, name, frame, &tool)?;
+        Ok(Seeds {
+            uids: vec![tool],
+            bodies: true,
+        })
+    }
+}
+
+/// The loft through the sections the lump's own surfaces hold.
+fn skinned(
+    bench: &Bench,
+    lab: &mut Lab,
+    lump: &Lump,
+    alive: &Alive,
+    origin: Vec3,
+    toward: Vec3,
+    clip: &Profile,
+) -> Option<(Loft, f64)> {
+    let brep = lab.cad.brep(&alive.uid).ok()?;
+    let Some(skins) = crate::surfaces::read(&brep) else {
+        crate::convert::trace("  the lump's surfaces were not read");
+        return None;
+    };
+    let Some(stack) = Stacked::read(&skins, origin, Some(toward)) else {
+        crate::convert::trace(&format!(
+            "  the lump's {} free-form surfaces ({} of other kinds) are no stack of sections",
+            skins.patches.len(),
+            skins.other
+        ));
+        return None;
+    };
+    let n = stack.n;
+    let a = bench.frame.axis.dir;
+    let x = sub(a, mul(n, dot(a, n)));
+    let x = if norm(x) < 1e-6 {
+        crate::geom::any_normal(n)
+    } else {
+        unit(x)
+    };
+    // As far as the surfaces reach; further where the lump does.
+    let (lo, hi) = corners(&lump.shape)
+        .map(|p| dot(sub(p, origin), n))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), t| {
+            (l.min(t), h.max(t))
+        });
+    let m = 0.1 * (hi - lo);
+    let from = if lo < stack.range.0 - LINEAR {
+        lo - m
+    } else {
+        stack.range.0
+    };
+    let to = if hi > stack.range.1 + LINEAR {
+        hi + m
+    } else {
+        stack.range.1
+    };
+    let reach = (lo.max(stack.range.0), hi.min(stack.range.1));
+    crate::convert::trace(&format!(
+        "  the lump's faces are a stack of sections along {n:.5?}, {:.4} to {:.4} mm; the lump {lo:.4} to {hi:.4}",
+        stack.range.0, stack.range.1
+    ));
+    let mut best: Option<Loft> = None;
+    for count in [3usize, 5, 9, 17, 33] {
+        if lab.out_of_time() {
+            break;
+        }
+        let heights = (0..count).map(|k| from + (to - from) * k as f64 / (count - 1) as f64);
+        let sections: Option<Vec<(f64, Section)>> = heights
+            .map(|h| {
+                let plane = Plane {
+                    origin: add(origin, mul(n, h)),
+                    x,
+                    y: cross(n, x),
+                };
+                Some((h, stack.section(&plane, h)?))
+            })
+            .collect();
+        let Some(sections) = sections else {
+            crate::convert::trace("    a section of the stack is no closed outline");
+            break;
+        };
+        let stations: Vec<Station> = sections
+            .iter()
+            .map(|(h, s)| station(*h, s.profile.clone(), &s.ring, true))
+            .collect();
+        let only: Vec<Section> = sections.into_iter().map(|s| s.1).collect();
+        let twisted = skin::alike(&only).and_then(|likes| Twisted::of(&only[0], &likes));
+        // One section placed by values first; else each as it is.
+        let ways = if twisted.is_some() {
+            vec![twisted, None]
+        } else {
+            vec![None]
+        };
+        let mut found = None;
+        for twisted in ways {
+            let mut made = Loft {
+                origin,
+                out: n,
+                stations: stations.clone(),
+                clip: clip.clone(),
+                near: 0.0,
+                x,
+                exact: true,
+                off: f64::INFINITY,
+                twisted,
+            };
+            let what = if made.twisted.is_some() {
+                "one section turned and scaled"
+            } else {
+                "the surfaces' own sections"
+            };
+            match made.off_by(lab, &bench.frame, &skins.patches, reach) {
+                Ok(off) => {
+                    crate::convert::trace(&format!(
+                        "  loft through {count} of {what}: its faces off the file's by {off:.3e} mm"
+                    ));
+                    made.off = off;
+                    found = Some(made);
+                    break;
+                }
+                Err(e) => {
+                    crate::convert::trace(&format!("  loft through {count} of {what}: {e}"));
+                }
+            }
+        }
+        let Some(made) = found else { continue };
+        let done = made.off <= OFF;
+        if best.as_ref().is_none_or(|b| made.off < b.off) {
+            best = Some(made);
+        }
+        if done {
+            break;
+        }
+    }
+    // The nearest of them must be the lump by volume, area and centre
+    // too, and all of the row's lumps together within what a body may
+    // differ and be called made.
+    let mut made = best?;
+    let tool = Tool::Loft(Box::new(made.clone()));
+    let near = beside(lab, &tool, bench, lump);
+    crate::convert::trace(&format!(
+        "  loft through {} sections: beside the lump by {near:?}",
+        made.stations.len()
+    ));
+    let near = near.ok()?;
+    let share = near * lump.volume * alive.equal as f64 / alive.whole;
+    if share > 5e-5 {
+        return None;
+    }
+    made.near = near;
+    Some((made, near))
 }
 
 /// One outline as the next step of what led from `before` to `last`: the
@@ -157,6 +753,9 @@ pub fn loft(bench: &Bench, lab: &mut Lab, lump: &Lump, alive: &Alive) -> Option<
         return None;
     }
     let clip = kept(bench, lab, lump)?;
+    if let Some((made, near)) = skinned(bench, lab, lump, alive, origin, out, &clip) {
+        return Some((Tool::Loft(Box::new(made)), near));
+    }
     let m = 0.1 * long;
     let ends = ((lo - m).max(0.05 * cuts[0].0), hi + m);
     // First through sections drawn alike (`matched`), which is what
@@ -173,6 +772,10 @@ pub fn loft(bench: &Bench, lab: &mut Lab, lump: &Lump, alive: &Alive) -> Option<
             stations,
             clip: clip.clone(),
             near: 0.0,
+            x: axis.dir,
+            exact: false,
+            off: f64::INFINITY,
+            twisted: None,
         };
         let tool = Tool::Loft(Box::new(made.clone()));
         let near = beside(lab, &tool, bench, lump);
@@ -346,34 +949,21 @@ fn alike(cuts: &[(f64, Cut)], (below, above): (f64, f64)) -> Option<Vec<Station>
 
 impl ToolKind for Loft {
     fn stems(&self, adds: bool) -> (&'static str, &'static str) {
-        if adds {
-            ("lofted vane", "Vane")
-        } else {
-            ("lofted slot", "Slot")
+        match (adds, self.twisted.is_some()) {
+            (true, true) => ("lofted vane, one section turned and scaled", "Vane"),
+            (true, false) => ("lofted vane", "Vane"),
+            (false, true) => ("lofted slot, one section turned and scaled", "Slot"),
+            (false, false) => ("lofted slot", "Slot"),
         }
     }
     fn cost(&self) -> usize {
         2 * self.stations.len()
     }
     fn trial(&self, lab: &mut Lab, frame: &Frame) -> Result<Vec<String>, String> {
-        let mut sections = Vec::new();
-        for s in &self.stations {
-            let p = lab.feature("", self.plane(frame, 0.0, s.at).fixed())?;
-            let sketch = lab.feature(
-                "",
-                json!({"type": "sketch", "plane": p, "entities": held(&s.profile)}),
-            )?;
-            let mut region = lab.regions(&sketch, &s.profile.inside)?.swap_remove(0);
-            region["type"] = json!("profile");
-            sections.push(region);
+        let (body, put) = self.raw(lab, frame)?;
+        if let Some((o, x, y, z)) = put {
+            lab.feature("", placed::put(&body, o, x, y, z))?;
         }
-        let body = format!(
-            "{}.b0",
-            lab.feature(
-                "",
-                json!({"type": "loft", "sections": sections, "operation": "new_body"}),
-            )?
-        );
         let ring = turned_body(lab, frame, &self.clip, None)?;
         lab.feature(
             "",
@@ -387,7 +977,12 @@ impl ToolKind for Loft {
         axis.sr(add(self.origin, mul(self.out, middle)))
     }
     fn tier(&self) -> &'static str {
-        "approximate"
+        // The file's own sections, and a body measured as the file's.
+        if self.exact && self.off <= OFF && self.near <= NEAR {
+            "section"
+        } else {
+            "approximate"
+        }
     }
     fn build(
         &self,
@@ -397,6 +992,9 @@ impl ToolKind for Loft {
     ) -> Result<Seeds, String> {
         let (name, frame) = (seat.label, seat.frame);
         let axis = &frame.axis;
+        if let Some(twisted) = &self.twisted {
+            return self.build_twisted(b, seat, twisted);
+        }
         let out = crate::geom::turn(self.out, axis.dir, seat.first);
         let zero = Plane {
             origin: axis.origin,
@@ -471,32 +1069,7 @@ impl ToolKind for Loft {
                 json!({"type": "loft", "sections": sections, "operation": "new_body"}),
             )?
         );
-        let meridian = b.meridian(frame)?;
-        let names = [
-            format!("{name}_Ring_X"),
-            format!("{name}_Ring_R"),
-            format!("{name}_Ring_Round"),
-        ];
-        let labels = Labels {
-            along: &names[0],
-            away: &names[1],
-            radius: &names[2],
-        };
-        let sketch = b.profile_sketch(
-            &format!("{name} ring"),
-            &meridian,
-            &self.clip,
-            [0.0, 0.0],
-            &labels,
-            false,
-        )?;
-        let regions = b.lab.regions(&sketch, &self.clip.inside)?;
-        b.feature(
-            &format!("{name} ends"),
-            json!({"type": "revolve", "profiles": regions, "extent": {"type": "full"}, "operation": "intersect",
-                   "participants": [tool],
-                   "axis": {"origin": axis.origin, "direction": axis.dir}}),
-        )?;
+        self.ends(b, name, frame, &tool)?;
         Ok(Seeds {
             uids: vec![tool],
             bodies: true,

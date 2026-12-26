@@ -75,12 +75,17 @@ pub struct Drawn {
 }
 
 /// All points of a sketch held where they are: a section is not a thing
-/// of a few dimensions.
+/// of a few dimensions. Each where the file has it, not at the round
+/// value near it that a dimension would be given: a thousandth of a
+/// millimetre is ten times what a loft's faces may be off.
 pub fn held(profile: &Profile) -> Vec<Value> {
-    let mut list = entities(profile).0;
+    let (mut list, _, points) = entities(profile);
     for e in &mut list {
         if e["type"] == "point" {
             e["fixed"] = json!(true);
+            if let Some((_, p)) = points.iter().find(|(id, _)| e["id"] == id.as_str()) {
+                e["at"] = json!(p);
+            }
         }
     }
     list
