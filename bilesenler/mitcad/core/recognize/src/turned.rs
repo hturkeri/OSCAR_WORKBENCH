@@ -26,6 +26,44 @@ impl Frame {
             zero: any_normal(axis.dir),
         }
     }
+    /// [`Frame::new`], turned away from the seams of the shape's faces
+    /// about the axis where one lies in its zero plane: what is turned on
+    /// that plane has its own seams there, and the kernel cannot cut one
+    /// body from the other along a seam they share. Then the plane goes
+    /// through the middle of the widest gap between the shape's corners
+    /// (between two vanes, not through one's foot).
+    pub fn clear_of_seams(axis: Axis, shape: &Shape) -> Self {
+        let frame = Self::new(axis);
+        let angle = |p: Vec3| (axis.distance(p) > LINEAR).then(|| frame.angle(p).rem_euclid(TAU));
+        let at_zero = |a: f64| a.min(TAU - a) < 10.0 * ANGULAR;
+        let on_plane = shape.edges.iter().filter(|e| e.seam()).any(|e| {
+            let at: Vec<f64> = [e.start, e.point(0.5), e.end]
+                .into_iter()
+                .filter_map(angle)
+                .collect();
+            !at.is_empty() && at.iter().all(|&a| at_zero(a))
+        });
+        if !on_plane {
+            return frame;
+        }
+        let mut corners: Vec<f64> = shape
+            .edges
+            .iter()
+            .flat_map(|e| [e.start, e.end])
+            .filter_map(angle)
+            .collect();
+        corners.sort_by(f64::total_cmp);
+        let Some((&first, &last)) = corners.first().zip(corners.last()) else {
+            return frame;
+        };
+        let mut widest = (first + TAU - last, last + 0.5 * (first + TAU - last));
+        for w in corners.windows(2) {
+            if w[1] - w[0] > widest.0 {
+                widest = (w[1] - w[0], 0.5 * (w[0] + w[1]));
+            }
+        }
+        frame.turned(widest.1)
+    }
     pub fn side(&self) -> Vec3 {
         cross(self.axis.dir, self.zero)
     }
@@ -336,7 +374,7 @@ fn tangent(f: &Face, line: &Axis, r: f64) -> bool {
 
 /// Whether faces go all the way round an axis: a boss or an opening, not
 /// the nose of a vane.
-fn whole_ring(shape: &Shape, axis: &Axis) -> bool {
+pub fn whole_ring(shape: &Shape, axis: &Axis) -> bool {
     let mut rings: Vec<(P2, f64)> = Vec::new();
     for e in &shape.edges {
         let Some((c, r, n)) = e.circle else { continue };
@@ -560,7 +598,8 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
 /// ends. Not a cone about the axis (a line of the turned outline), not a
 /// cone that goes all the way
 /// round its own line (a countersink, the bevelled rim of a pin: a line of
-/// that tool's outline), not a flat strip square to a flat wall beside it
+/// that tool's outline) or is a piece of what does (a swirler's shroud that
+/// a liner cuts across), not a flat strip square to a flat wall beside it
 /// (a step), between two parallel ones (the end of a sheet) or tangent to
 /// a cylinder beside it (the flat of a wall with a round end).
 pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
@@ -577,7 +616,8 @@ pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
             Surface::Plane { normal, .. } => Some(normal),
             Surface::Cone { axis: own, .. }
                 if !axis.same_line(own.origin, own.dir)
-                    && !edges().any(|e| e.seam() || e.full_circle()) =>
+                    && !edges().any(|e| e.seam() || e.full_circle())
+                    && !whole_ring(shape, &own) =>
             {
                 None
             }
@@ -889,4 +929,55 @@ pub fn positive(d: Vec3) -> Vec3 {
         .max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs()))
         .unwrap();
     if d[k] < 0.0 { mul(d, -1.0) } else { d }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(start: Vec3, end: Vec3, faces: Vec<usize>) -> Edge {
+        Edge {
+            name: String::new(),
+            line: true,
+            circle: None,
+            start,
+            end,
+            min: std::array::from_fn(|i| start[i].min(end[i])),
+            max: std::array::from_fn(|i| start[i].max(end[i])),
+            length: norm(sub(end, start)),
+            faces,
+            free: None,
+        }
+    }
+
+    #[test]
+    fn a_frame_turns_away_from_a_seam_in_its_zero_plane() {
+        let axis = Axis::new([0.0; 3], [1.0, 0.0, 0.0]);
+        let zero = Frame::new(axis).zero;
+        let at = |angle: f64, x: f64| add([x, 0.0, 0.0], mul(turn(zero, axis.dir, angle), 5.0));
+        // Corners at a quarter and at three quarters of a turn, no seam:
+        // the frame as it is.
+        let corners = vec![
+            line(at(0.25 * TAU, 0.0), at(0.25 * TAU, 1.0), vec![0, 1]),
+            line(at(0.75 * TAU, 0.0), at(0.75 * TAU, 1.0), vec![0, 1]),
+        ];
+        let plain = Shape {
+            faces: Vec::new(),
+            edges: corners.clone(),
+        };
+        assert!(norm(sub(Frame::clear_of_seams(axis, &plain).zero, zero)) < 1e-12);
+        // A seam at angle 0: through the middle of the widest gap between
+        // the corners, the seam's own among them: half a turn on.
+        let mut edges = corners;
+        edges.push(line(at(0.0, 0.0), at(0.0, 1.0), vec![2, 2]));
+        let seamed = Shape {
+            faces: Vec::new(),
+            edges,
+        };
+        let frame = Frame::clear_of_seams(axis, &seamed);
+        let turned = Frame::new(axis)
+            .angle(add(axis.origin, frame.zero))
+            .rem_euclid(TAU);
+        assert!((turned - 0.5 * TAU).abs() < 1e-9, "{turned}");
+    }
 }
