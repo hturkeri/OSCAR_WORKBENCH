@@ -183,6 +183,9 @@ pub struct Lab<'a> {
     place: Option<Place>,
     /// The features that stay are being made ([`Lab::built`]).
     building: bool,
+    /// A time of its own a part of the conversion has ([`Lab::until`]):
+    /// no command of it runs past that, where the document can give one up.
+    part_end: Option<Instant>,
     /// `MITCAD_RECOGNIZE_TRACE` is set: the phases are printed as they
     /// begin and end, between the calls the program prints.
     tracing: bool,
@@ -271,6 +274,7 @@ impl<'a> Lab<'a> {
             shortfalls: Vec::new(),
             place: None,
             building: false,
+            part_end: None,
             tracing: std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some(),
         }
     }
@@ -422,14 +426,38 @@ impl<'a> Lab<'a> {
     /// The time the next command may take: what is left, and a little
     /// more once that is over, so that the body can be ended in order.
     fn allow(&mut self) {
-        if let Some(left) = self.time_left() {
+        let whole = self.time_left().map(|left| {
             let budget = if self.body_budget > 0.0 {
                 self.body_budget
             } else {
                 self.cad.at.budget
             };
-            self.cad.inner.limit(Some(left.max(grace(budget))));
+            left.max(grace(budget))
+        });
+        // A part's own time: a command begun in it may take a tenth of a
+        // minute more, and one begun late that much at least.
+        let part = self.part_end.map(|end| {
+            end.saturating_duration_since(Instant::now())
+                .as_secs_f64()
+                .max(6.0)
+        });
+        match (whole, part) {
+            (Some(a), Some(b)) => self.cad.inner.limit(Some(a.min(b))),
+            (Some(a), None) | (None, Some(a)) => self.cad.inner.limit(Some(a)),
+            (None, None) => {}
         }
+    }
+    /// Runs a part of the conversion that has a time of its own: none of
+    /// its commands runs past `end` where the document can give a command
+    /// up (the document of the application can, a server's cannot).
+    pub fn until<T>(&mut self, end: Instant, run: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.part_end.replace(end);
+        let out = run(self);
+        self.part_end = was;
+        if was.is_none() && self.time_left().is_none() {
+            self.cad.inner.limit(None);
+        }
+        out
     }
     /// Runs a part of the conversion and adds its time to the phase of
     /// that name. Phases may lie in one another; name the inner ones after
@@ -477,7 +505,9 @@ impl<'a> Lab<'a> {
     }
     /// Undoes everything since the mark.
     pub fn back(&mut self, mark: usize) -> Result<(), String> {
-        if self.depth > mark && (self.run_end.is_some() || self.body_end.is_some()) {
+        if self.depth > mark
+            && (self.run_end.is_some() || self.body_end.is_some() || self.part_end.is_some())
+        {
             // An undo is never given up: the document must be as it was.
             self.cad.inner.limit(None);
         }
@@ -705,26 +735,42 @@ impl<'a> Lab<'a> {
             return Ok(0.0);
         }
         let v = self.volume(a)?;
-        let mark = self.mark();
-        let cut = self.feature(
-            "",
-            json!({"type": "combine", "target": a, "tools": [b], "operation": "cut", "keep_tools": true}),
-        );
-        let left = match cut {
-            Ok(uid) => {
-                let own = format!("{uid}.");
-                let left: Vec<String> = self
-                    .uids()?
-                    .into_iter()
-                    .filter(|x| x == a || x.starts_with(&own))
-                    .collect();
-                self.volumes(&left)
+        // What the first has left without the second; where that boolean
+        // fails (bodies alike all over), what the two have in common.
+        let mut failed = String::new();
+        for operation in ["cut", "intersect"] {
+            let mark = self.mark();
+            let made = self.feature(
+                "",
+                json!({"type": "combine", "target": a, "tools": [b], "operation": operation, "keep_tools": true}),
+            );
+            let left = match made {
+                Ok(uid) => {
+                    let own = format!("{uid}.");
+                    let left: Vec<String> = self
+                        .uids()?
+                        .into_iter()
+                        .filter(|x| x == a || x.starts_with(&own))
+                        .collect();
+                    self.volumes(&left)
+                }
+                Err(e) => Err(e),
+            };
+            self.back(mark)?;
+            match left {
+                Ok(left) if operation == "cut" => return Ok((v - left).max(0.0)),
+                Ok(left) => return Ok(left.min(v)),
+                Err(e) => {
+                    if self.cad.cancelled || self.out_of_time() {
+                        return Err(e);
+                    }
+                    if failed.is_empty() {
+                        failed = e;
+                    }
+                }
             }
-            Err(e) => Err(e),
-        };
-        self.back(mark)?;
-        let left = left?;
-        Ok((v - left).max(0.0))
+        }
+        Err(failed)
     }
     pub fn shape(&mut self, body: &str) -> Result<Shape, String> {
         let mut read = |what: &str| -> Result<Value, String> {

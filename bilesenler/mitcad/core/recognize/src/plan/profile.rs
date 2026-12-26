@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::arrangement::{Arrangement, P2, Segment, dist};
+use crate::arrangement::{Arrangement, MERGE, P2, Segment, dist};
 use crate::curves::{Free, Shape as FreeShape};
 use crate::geom::{Vec3, cross, dot, sub};
 use crate::lab::Lab;
@@ -90,6 +90,74 @@ impl Profile {
     }
     pub fn len(&self) -> usize {
         self.curves.len() + self.free.len()
+    }
+    /// The areas of its own curves it takes.
+    fn taken(&self) -> (Arrangement, Vec<usize>) {
+        let a = Arrangement::new(self.curves.clone());
+        let areas = (0..a.areas.len())
+            .filter(|&i| self.inside.iter().any(|p| a.contains(i, *p)))
+            .collect();
+        (a, areas)
+    }
+    /// What of it lies in none of `takes`, profiles in the same plane's
+    /// coordinates; all of lines and arcs alone. Its own corners stay
+    /// corners: a line of the result that runs on through one is two
+    /// lines there, so that the part it had before is drawn at the values
+    /// it had before. None where nothing is left.
+    pub fn without(&self, takes: &[Profile]) -> Option<Self> {
+        if !self.free.is_empty() || takes.iter().any(|t| !t.free.is_empty()) {
+            return None;
+        }
+        let own = self.taken();
+        let others: Vec<(Arrangement, Vec<usize>)> = takes.iter().map(Profile::taken).collect();
+        let within = |r: &(Arrangement, Vec<usize>), p: P2| r.1.iter().any(|&i| r.0.contains(i, p));
+        let mut curves = self.curves.clone();
+        curves.extend(takes.iter().flat_map(|t| t.curves.iter().copied()));
+        let all = Arrangement::new(curves);
+        let kept: Vec<usize> = (0..all.areas.len())
+            .filter(|&i| {
+                let p = all.areas[i].inside;
+                within(&own, p) && !others.iter().any(|o| within(o, p))
+            })
+            .collect();
+        if kept.is_empty() {
+            return None;
+        }
+        let corners: Vec<P2> = self.curves.iter().flat_map(|c| [c.a, c.b]).collect();
+        let mut out = Vec::new();
+        for c in all.boundary(&kept) {
+            if c.curve != crate::arrangement::Curve::Line {
+                out.push(c);
+                continue;
+            }
+            let eps = MERGE / c.length().max(MERGE);
+            let mut cuts: Vec<f64> = corners
+                .iter()
+                .filter(|p| c.distance(**p) < MERGE)
+                .map(|p| c.parameter(*p))
+                .filter(|t| *t > eps && *t < 1.0 - eps)
+                .collect();
+            cuts.sort_by(f64::total_cmp);
+            cuts.dedup_by(|a, b| (*a - *b).abs() < eps);
+            let mut from = c.a;
+            for t in cuts {
+                // The corner itself, not its foot on the line.
+                let at = c.at(t);
+                let at = corners
+                    .iter()
+                    .copied()
+                    .find(|p| dist(*p, at) < MERGE)
+                    .unwrap_or(at);
+                out.push(Segment::line(from, at));
+                from = at;
+            }
+            out.push(Segment::line(from, c.b));
+        }
+        Some(Self {
+            curves: out,
+            free: Vec::new(),
+            inside: kept.iter().map(|&i| all.areas[i].inside).collect(),
+        })
     }
 }
 
@@ -227,4 +295,54 @@ pub fn tidy(v: f64) -> f64 {
     let c = (v * 1e3).round() / 1e3;
     let v = if (v - c).abs() < 2e-5 { c } else { r };
     if v == 0.0 { 0.0 } else { v }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(a: P2, b: P2) -> Profile {
+        let (c, d) = ([b[0], a[1]], [a[0], b[1]]);
+        Profile {
+            curves: vec![
+                Segment::line(a, c),
+                Segment::line(c, b),
+                Segment::line(b, d),
+                Segment::line(d, a),
+            ],
+            free: Vec::new(),
+            inside: vec![[0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]],
+        }
+    }
+
+    #[test]
+    fn a_profile_without_another_keeps_its_own_corners() {
+        // An L: a wide low part and a narrow high one on its right.
+        let mut own = rect([0.0, 0.0], [10.0, 4.0]);
+        let high = rect([6.0, 4.0], [10.0, 9.0]);
+        own.curves.extend(high.curves);
+        own.inside.extend(high.inside);
+        // Taken: all left of x = 6 above y = 2, whose right side runs on
+        // the high part's left side and on down into the low part.
+        let left = own.without(&[rect([-1.0, 2.0], [6.0, 12.0])]).unwrap();
+        let area: f64 = {
+            let a = Arrangement::new(left.curves.clone());
+            a.areas.iter().map(|x| x.area).sum()
+        };
+        assert!((area - (10.0 * 2.0 + 4.0 * 2.0 + 4.0 * 5.0)).abs() < 1e-9);
+        // The line x = 6 from y = 2 to y = 9 is two: the corner the
+        // profile had at (6, 4) is still one.
+        let on_six: Vec<&Segment> = left
+            .curves
+            .iter()
+            .filter(|c| (c.a[0] - 6.0).abs() < 1e-9 && (c.b[0] - 6.0).abs() < 1e-9)
+            .collect();
+        assert_eq!(on_six.len(), 2);
+        assert!(
+            on_six
+                .iter()
+                .all(|c| c.a == [6.0, 4.0] || c.b == [6.0, 4.0])
+        );
+        assert!(own.without(&[rect([-1.0, -1.0], [11.0, 10.0])]).is_none());
+    }
 }

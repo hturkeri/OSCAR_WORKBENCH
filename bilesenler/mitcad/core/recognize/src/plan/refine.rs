@@ -382,7 +382,15 @@ impl Bench {
         if !is_group(&plan) {
             return None;
         }
-        let tool = Tool::Group(Box::new(crate::tools::group::Group { plan, clip }));
+        // Read in a sector whose planes cut it: known between them only.
+        let sector = match &self.form {
+            Base::Turned {
+                sector: Some((a, b)),
+                ..
+            } if lump.cut => Some((*a, *b)),
+            _ => None,
+        };
+        let tool = Tool::Group(Box::new(crate::tools::group::Group { plan, clip, sector }));
         // Made of the lump's own faces, the group lies on the body's
         // faces where it is the lump, which is where booleans fail: there
         // volume, area and centre tell, as for a free-form tool; each of

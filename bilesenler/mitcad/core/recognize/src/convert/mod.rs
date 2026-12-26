@@ -75,10 +75,26 @@ pub fn unlike_sides(
         }
     }
     let (v, w) = (lab.volume(a)?, lab.volume(b)?);
-    // Where no boolean of the two works, their volumes tell.
     Ok(match lab.overlap(a, b) {
         Ok(o) => ((v + w - 2.0 * o).abs(), Some([v - o, w - o])),
-        Err(_) => ((v - w).abs(), None),
+        // Where no boolean of the two works, what is left to tell them
+        // apart: the largest of the differences in volume, in area and in
+        // where the centre is, each as a share. Equal volumes alone tell
+        // nothing: a rounding left sharp here and a sliver missing there
+        // cancel.
+        Err(_) => {
+            let list = lab.bodies()?;
+            let share = match (
+                list.iter().find(|x| x.uid == a),
+                list.iter().find(|x| x.uid == b),
+            ) {
+                (Some(p), Some(q)) => ((p.volume - q.volume).abs() / q.volume)
+                    .max((p.area - q.area).abs() / q.area)
+                    .max(norm(sub(p.center, q.center)) / q.volume.cbrt()),
+                _ => (v - w).abs() / w,
+            };
+            (share * w, None)
+        }
     })
 }
 
@@ -792,9 +808,21 @@ pub fn one(
         .first()
         .cloned()
         .ok_or("the features leave no body")?;
-    lab.phase("fillets", |lab| fillets(lab, &body, info, plan, &label, r))?;
+    lab.phase("fillets", |lab| {
+        lab.until(Instant::now() + dressup::budget(), |lab| {
+            fillets(lab, &body, info, plan, &label, r)
+        })
+    })?;
     // Every face explained: what is left are the tolerances of free forms.
-    let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty();
+    // A turned group is taken by volume, area and centre where no boolean
+    // measures it ([`crate::plan::bench::Bench::composed`]): a body with
+    // one is never known, the booleans of the whole body tell.
+    let known = plan.unrecognised() < 1e-6 * plan.volume
+        && r.notes.is_empty()
+        && !plan
+            .rows
+            .iter()
+            .any(|row| matches!(row.tool, crate::tools::Tool::Group(_)));
     let checking = Instant::now();
     let (mut off, sides) = lab.phase("check", |lab| unlike_sides(lab, &body, &info.uid, known))?;
     // The leftovers take several booleans of the two whole bodies, of

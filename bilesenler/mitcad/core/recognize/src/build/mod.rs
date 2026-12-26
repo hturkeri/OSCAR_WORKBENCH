@@ -134,6 +134,8 @@ pub struct Builder<'l, 'a> {
     pub dress: sketch::Dressing,
     /// The counted motifs made of the base's outline (`motif.rs`).
     pub counted: Vec<motif::Counted>,
+    /// The parameters of the sector's start and angle, made once.
+    pub sector_values: Option<(String, String)>,
 }
 
 /// How a sketch's values are named.
@@ -155,6 +157,7 @@ impl<'l, 'a> Builder<'l, 'a> {
             made: Made::default(),
             dress: sketch::Dressing::default(),
             counted: Vec::new(),
+            sector_values: None,
         }
     }
 
@@ -356,11 +359,53 @@ impl Builder<'_, '_> {
                 })
         };
         let ((s0, s1), (_, r1)) = (ends(0), ends(1));
-        let m = (0.5 * r1).max(5.0).ceil();
-        let (s0, s1, r1) = ((s0 - m).floor(), (s1 + m).ceil(), (r1 + m).ceil());
+        let pieces = self.pieces.clone();
+        self.wedge("sector", frame, [s0, s1, r1], from, to, &pieces)
+    }
+
+    /// The parameters of the sector's start and angle: one pair for all
+    /// that is kept to the sector.
+    fn sector_span(&mut self, from: f64, to: f64) -> Result<(String, String), String> {
+        if let Some(values) = self.sector_values.clone() {
+            // Still there: what made them may have been undone.
+            let list = self.lab.cad.query(&json!({"query": "parameters"}))?;
+            let list = list
+                .as_array()
+                .or_else(|| list["parameters"].as_array())
+                .cloned()
+                .unwrap_or_default();
+            if [&values.0, &values.1]
+                .iter()
+                .all(|n| list.iter().any(|p| p["name"] == n.as_str()))
+            {
+                return Ok(values);
+            }
+            self.names.used.remove(&values.0);
+            self.names.used.remove(&values.1);
+        }
         let start = self.angle("Sector_Start", from, "where the sector starts")?;
         let span = self.angle("Sector_Angle", to - from, "how far the sector goes")?;
-        let (uid, plane) = self.turned_plane("sector", frame, &start, None)?;
+        self.sector_values = Some((start.clone(), span.clone()));
+        Ok((start, span))
+    }
+
+    /// Keeps bodies to the sector from one angle about the axis to
+    /// another: what a box past `reach` (along the axis from, to; from
+    /// the axis) sweeps through the sector's angle stays of them.
+    pub fn wedge(
+        &mut self,
+        name: &str,
+        frame: &Frame,
+        reach: [f64; 3],
+        from: f64,
+        to: f64,
+        bodies: &[String],
+    ) -> Result<(), String> {
+        let [s0, s1, r1] = reach;
+        let m = (0.5 * r1).max(5.0).ceil();
+        let (s0, s1, r1) = ((s0 - m).floor(), (s1 + m).ceil(), (r1 + m).ceil());
+        let (start, span) = self.sector_span(from, to)?;
+        let (uid, plane) = self.turned_plane(name, frame, &start, None)?;
         let up = dot(plane.y, frame.turned(from).zero).signum();
         let (a, b, c, d) = ([s0, 0.0], [s1, 0.0], [s1, up * r1], [s0, up * r1]);
         let curves = [
@@ -382,16 +427,16 @@ impl Builder<'_, '_> {
             }
         }
         let sketch = self.feature(
-            "sector sketch",
+            &format!("{name} sketch"),
             json!({"type": "sketch", "plane": uid, "entities": drawn}),
         )?;
         let regions = self
             .lab
             .regions(&sketch, &[[0.5 * (s0 + s1), 0.5 * up * r1]])?;
         self.feature(
-            "sector",
+            name,
             json!({"type": "revolve", "profiles": regions, "extent": {"type": "angle", "angle": span},
-                   "operation": "intersect", "participants": self.pieces,
+                   "operation": "intersect", "participants": bodies,
                    "axis": {"origin": frame.axis.origin, "direction": frame.axis.dir}}),
         )?;
         Ok(())

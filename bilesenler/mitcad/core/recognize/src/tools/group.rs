@@ -18,7 +18,7 @@ use crate::plan::lumps::Lump;
 use crate::plan::{Base, Plan, Profile};
 use crate::turned::Frame;
 
-use super::{Proposal, Recogniser, Seat, Seeds, ToolKind, Turned};
+use super::{Proposal, Recogniser, Seat, Seeds, Tool, ToolKind, Turned};
 
 /// A turned base about an axis of its own and the rows about it.
 #[derive(Debug, Clone)]
@@ -29,6 +29,12 @@ pub struct Group {
     /// would reach past them: a group that is taken away takes nothing
     /// outside the areas its lump lies in.
     pub clip: Option<Profile>,
+    /// The sector it was read in, where the sector's planes cut its lump:
+    /// the angles about the parent's axis it is kept to. Beyond them
+    /// nothing was read: the group turned whole about its own axis would
+    /// reach into its neighbours' places, and into what stays of the
+    /// sector.
+    pub sector: Option<(f64, f64)>,
 }
 
 /// The tiers from the most parametric to the least.
@@ -65,6 +71,78 @@ impl Group {
         out
     }
 
+    /// The areas the group is kept to, and which of its rows are in them
+    /// already: a row that takes a profile turned about the parent's axis
+    /// is taken out of the areas, not cut as a tool of its own. Such a
+    /// tool ends on the faces the areas give the group, and drawn with its
+    /// own values it lies a millionth of a millimetre beside them: the
+    /// kernel then makes an edge with a tolerance of half a millimetre,
+    /// and the document's volume of the body is wrong. In one sketch the
+    /// two are one line. Only where no row before it adds: what was
+    /// joined before a tool cut would come back.
+    fn ends(&self, parent: &Frame) -> (Option<Profile>, Vec<bool>) {
+        let rows = &self.plan.rows;
+        let mut folded = vec![false; rows.len()];
+        let Some(clip) = &self.clip else {
+            return (None, folded);
+        };
+        let mut takes = Vec::new();
+        for (k, row) in rows.iter().enumerate() {
+            let Tool::Turned(t) = &row.tool else {
+                continue;
+            };
+            let (own, axis) = (t.frame.axis, parent.axis);
+            if row.adds
+                || row.places.count() != 1
+                || t.clip.is_some()
+                || !t.profile.free.is_empty()
+                || !axis.same_line(own.origin, own.dir)
+                || dot(own.dir, axis.dir) < 0.0
+                || rows[..k]
+                    .iter()
+                    .zip(&folded)
+                    .any(|(r, f)| r.adds && !f && self.reaches(r, &t.profile, parent))
+            {
+                continue;
+            }
+            // In the parent's own lengths along its axis.
+            let shift = dot(sub(own.origin, axis.origin), axis.dir);
+            takes.push(t.profile.moved(&|p| [p[0] + shift, p[1]]));
+            folded[k] = true;
+        }
+        if takes.is_empty() {
+            return (Some(clip.clone()), folded);
+        }
+        match clip.without(&takes) {
+            Some(less) => (Some(less), folded),
+            None => (Some(clip.clone()), vec![false; rows.len()]),
+        }
+    }
+
+    /// Whether a row that adds may put material where a profile turned
+    /// about the parent's axis takes it: by the row's place, as far from
+    /// the group's axis as from the parent's.
+    fn reaches(&self, row: &crate::plan::Row, takes: &Profile, parent: &Frame) -> bool {
+        let own = self.plan.base.frame().axis;
+        let at = row.tool.kind().place(&own);
+        // The tool's ring about the group's own axis, as a band of the
+        // parent's meridian plane: its reach along the axis, and from the
+        // axis all that a ring of that radius about the other covers.
+        let off = {
+            let v = sub(own.origin, parent.axis.origin);
+            norm(sub(v, mul(parent.axis.dir, dot(v, parent.axis.dir))))
+        };
+        let along = dot(sub(own.origin, parent.axis.origin), parent.axis.dir)
+            + at[0] * dot(own.dir, parent.axis.dir);
+        let (lo, hi) = ((off - at[1]).abs(), off + at[1]);
+        let reach = 0.5 * at[1].max(1.0);
+        takes.curves.iter().any(|c| {
+            (0..=8)
+                .map(|k| c.at(k as f64 / 8.0))
+                .any(|p| (p[0] - along).abs() < reach && p[1] > lo - reach && p[1] < hi + reach)
+        })
+    }
+
     /// The group as bodies of its own: the turned base, then its rows.
     /// `first`: the angle about the parent's axis it is turned to.
     fn make(
@@ -93,7 +171,8 @@ impl Group {
         };
         // Kept to the base's areas first, as it was read: its rows are
         // those of what is left of it there.
-        if let Some(clip) = &self.clip {
+        let (clip, folded) = self.ends(parent);
+        if let Some(clip) = &clip {
             let pieces = own(b)?;
             // Its lines at the base's own values.
             let labels = [format!("{label}_Clip_X"), format!("{label}_Clip_R")];
@@ -149,7 +228,10 @@ impl Group {
             std::mem::take(&mut b.dress),
         );
         let mut result = Ok(());
-        for (row, name) in self.plan.rows.iter().zip(self.labels()) {
+        for ((row, name), folded) in self.plan.rows.iter().zip(self.labels()).zip(folded) {
+            if folded {
+                continue;
+            }
             result = b.row(&name, frame, row).and_then(|()| {
                 b.pieces = own(b)?;
                 Ok(())
@@ -166,6 +248,32 @@ impl Group {
         if pieces.is_empty() {
             return Err("nothing is left of the group".to_owned());
         }
+        let pieces = match self.sector {
+            Some((from, to)) => {
+                // Past all of it: along the parent's axis and from it.
+                let reach = profile
+                    .curves
+                    .iter()
+                    .flat_map(|c| [c.a, c.b, c.at(0.5)])
+                    .map(|p| p[0].abs() + p[1].abs())
+                    .fold(0.0, f64::max);
+                let at = parent.axis.sr(frame.axis.origin);
+                b.wedge(
+                    &format!("{label} sector"),
+                    parent,
+                    [at[0] - reach, at[0] + reach, at[1] + reach],
+                    from,
+                    to,
+                    &pieces,
+                )?;
+                let left = own(b)?;
+                if left.is_empty() {
+                    return Err("nothing of the group is in the sector".to_owned());
+                }
+                left
+            }
+            None => pieces,
+        };
         if first.abs() > 1e-9 {
             // The run starts at another place than the lump that was read.
             b.feature(
