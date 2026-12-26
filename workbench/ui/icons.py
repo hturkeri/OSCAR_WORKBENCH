@@ -189,6 +189,7 @@ ACTION_PACK_ICONS = {"new": "new", "open": "open", "save": "save", "undo": "undo
                      **{n: n for n in (
                          "save_as", "archive", "archive_open", "recent", "quit", "delete", "update_project",
                          "refresh_project", "update_dps", "layout", "zoom_fit", "zoom_in", "zoom_out", "zoom_100",
+                         "zoom_running",
                          "params", "panel_toolbox", "panel_props", "panel_messages", "panel_progress",
                          "ribbon_collapse", "ribbon_expand", "sync", "script", "journal", "save_msgs", "units",
                          "show_units", "conn_help", "about", "local_update")}}

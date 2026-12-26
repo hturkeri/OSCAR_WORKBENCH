@@ -104,8 +104,8 @@ GUI_TOOLS = [
         "visible": {"type": "boolean", "default": True}}, ("view",)),
     _t("view_camera",
        "Proje şeması görünümü: fit (sığdır), zoom_in, zoom_out, reset (%100), zoom (factor ile), center (cell ya da "
-       "system üzerinde ortala).",
-       {"action": {"type": "string", "enum": ["fit", "zoom_in", "zoom_out", "reset", "zoom", "center"],
+       "system üzerinde ortala), running (koşan hücreleri ortala ve yakınlaştır).",
+       {"action": {"type": "string", "enum": ["fit", "zoom_in", "zoom_out", "reset", "zoom", "center", "running"],
                    "default": "fit"},
         "factor": {"type": "number", "minimum": 0.05, "maximum": 20},
         "ref": {"type": "string", "description": "center için hücre ya da sistem"}}),

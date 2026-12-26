@@ -83,6 +83,16 @@ class MainWindow(QMainWindow):
         self.dx_status.clicked.connect(self.open_dx_monitor)
         self._dx_status_uid = ""
         self.statusBar().addPermanentWidget(self.dx_status)
+        self.run_status = QPushButton("")
+        self.run_status.setObjectName("runStatusButton")
+        self.run_status.setFlat(True)
+        self.run_status.setCursor(Qt.PointingHandCursor)
+        self.run_status.setToolTip("Koşan hücreyi şemada yakından göster (Ctrl+2)")
+        self.run_status.setStyleSheet("QPushButton{color:#0b3d91; font-weight:bold; padding:0 8px; border:none;}"
+                                      "QPushButton:hover{text-decoration:underline;}")
+        self.run_status.hide()
+        self.run_status.clicked.connect(self.show_running)
+        self.statusBar().addPermanentWidget(self.run_status)
         self.zoom_label = QLabel("100%")
         self.statusBar().addPermanentWidget(self.zoom_label)
         hub = c.dx_hub
@@ -103,6 +113,11 @@ class MainWindow(QMainWindow):
         self.scene.actionRequested.connect(self._scene_action)
         self.view.zoomChanged.connect(lambda z: self.zoom_label.setText(f"{z * 100:.0f}%"))
         c.statusMessage.connect(self.show_status)
+        c.projectEvent.connect(self._running_update)
+        c.projectReplaced.connect(self._running_update)
+        c.busyChanged.connect(self._running_update)
+        hub.runStarted.connect(self._running_update)
+        hub.runFinished.connect(self._running_update)
         c.logMessage.connect(self.messages.add)
         c.updateFinished.connect(lambda *_: self.messages.flush())   # biriken günlük satırları güncelleme sonunda
         c.busyChanged.connect(self._busy)
@@ -165,6 +180,9 @@ class MainWindow(QMainWindow):
         self.act_zoom_out = A("Uzaklaştır", lambda: self.view.zoom(1 / 1.15), "actZoomOut", QKeySequence.ZoomOut,
                                "zoom_out")
         self.act_zoom_100 = A("%100", self.view.reset_zoom, "actZoom100", "Ctrl+1", "zoom_100")
+        self.act_running = A("Koşan Hücre", self.show_running, "actZoomRunning", "Ctrl+2", "zoom_running",
+                             "Koşan hücreyi şemada ortala ve yakınlaştır; birden çok koşan varsa hepsini sığdır")
+        self.act_running.setEnabled(False)
         self.act_params = A("Parametre Kümesi", self.open_parameters, "actParams", None, "params",
                             "Parametreler ve Tasarım Noktaları")
         self.act_update = A("Proje Güncelle", c.update_project, "actUpdateProject", "F5", "update_project",
@@ -228,7 +246,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self.act_delete)
         m = mb.addMenu("&Görünüm")
-        for a in (self.act_layout, self.act_fit, self.act_zoom_in, self.act_zoom_out, self.act_zoom_100):
+        for a in (self.act_layout, self.act_fit, self.act_zoom_in, self.act_zoom_out, self.act_zoom_100,
+                  self.act_running):
             m.addAction(a)
         m.addSeparator()
         m.addAction(self.act_params)
@@ -291,6 +310,7 @@ class MainWindow(QMainWindow):
         g = pg.add_group("Şema")
         g.add_large(self.act_layout, "Şemayı\nDüzenle")
         g.add_large(self.act_fit)
+        g.add_large(self.act_running, "Koşan\nHücre")
         g = pg.add_group("Parametreler")
         g.add_large(self.act_params, "Parametre\nKümesi")
         # ---- Sistemler (Araç Kutusu grupları)
@@ -304,6 +324,7 @@ class MainWindow(QMainWindow):
         pg = rb.add_page("Görünüm", "view")
         g = pg.add_group("Yakınlaştırma")
         g.add_large(self.act_fit)
+        g.add_large(self.act_running, "Koşan\nHücre")
         g.add_small(self.act_zoom_in)
         g.add_small(self.act_zoom_out)
         g.add_small(self.act_zoom_100)
@@ -404,6 +425,23 @@ class MainWindow(QMainWindow):
             self._dx_timer.start()
         elif not running:
             self._dx_timer.stop()
+
+    # ------------------------------------------------------------------ koşan hücre
+    def _running_update(self, *_):
+        """Durum çubuğundaki "⟳ BG2 Çözüm" düğmesi ve Koşan Hücre eylemi: yalnız koşan hücre varken."""
+        uids = self.scene.running_cells()
+        self.act_running.setEnabled(bool(uids))
+        self.run_status.setVisible(bool(uids))
+        if uids:
+            cells = self.controller.project.cells
+            more = f" +{len(uids) - 1}" if len(uids) > 1 else ""
+            self.run_status.setText(f"⟳ {uids[0]} {model.cell_label(cells[uids[0]])}{more}")
+
+    def show_running(self, *_) -> list[str]:
+        self.tabs.setCurrentIndex(0)
+        uids = self.view.zoom_running()
+        self.show_status(f"Koşan: {', '.join(uids)}" if uids else "Koşan hücre yok")
+        return uids
 
     def open_dx_monitor(self, uid=None):
         uid = uid or self._dx_status_uid
@@ -898,7 +936,7 @@ class MainWindow(QMainWindow):
             "7. Hücre sağ tık → Parametreleri Yönet → Parametre Kümesi\n"
             "8. Parametre Kümesi çift tık → Tasarım Noktaları\n"
             "9. DOE / Doğrudan Optimizasyon → Parametre Kümesi'ne otomatik bağlanır\n"
-            "Ctrl+Z / Ctrl+Y geri al / ileri al · Delete sil · Ctrl+tekerlek yakınlaştır · orta tuş kaydır"))
+            "Ctrl+Z / Ctrl+Y geri al / ileri al · Delete sil · tekerlek imleçte yakınlaştır · Shift+tekerlek yatay, orta tuş her yöne kaydır"))
 
     def _ask_close_busy(self, jobs: list[dict]) -> str:
         """Meşgulken ve ayrık hücre işi varken kapanış sorusu: 'detach' | 'stop' | 'cancel'.

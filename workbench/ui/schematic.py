@@ -10,7 +10,8 @@ import math
 import shiboken6
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter,
+from PySide6.QtGui import (QAction, QBrush, QColor, QCursor, QFont, QFontMetricsF, QKeySequence, QLinearGradient,
+                           QPainter,
                            QPainterPath, QPainterPathStroker, QPen, QPolygonF, QTransform)
 from PySide6.QtWidgets import (QApplication, QGraphicsItem, QGraphicsObject, QGraphicsPathItem, QGraphicsRectItem,
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsTextItem, QGraphicsView, QMenu,
@@ -719,6 +720,12 @@ class SchematicScene(QGraphicsScene):
         if event in ("message",):
             return
         self.schedule_rebuild()
+
+    def running_cells(self) -> list[str]:
+        """Şu an koşan hücreler: güncellemesi süren (PENDING) hücreler ve çalışan DOE / optimizasyon hücreleri."""
+        hub = getattr(self.controller, "dx_hub", None)
+        dx = set(hub.active()) if hub is not None else set()
+        return [uid for uid, c in list(self.project.cells.items()) if norm_state(c.state) == "pending" or uid in dx]
 
     def _on_dx_changed(self, uid):
         for it in self.system_items.values():
@@ -1514,6 +1521,11 @@ class SchematicScene(QGraphicsScene):
 
 
 # =========================================================================== görünüm
+ZOOM_STEP = 1.15            # tekerlek çentiği (angleDelta 120) başına yakınlaştırma
+ZOOM_MIN, ZOOM_MAX = 0.2, 4.0
+ZOOM_RUNNING = 2.0           # "Koşan Hücre" en çok bu ölçeğe yaklaşır
+
+
 class SchematicView(QGraphicsView):
     zoomChanged = Signal(float)
 
@@ -1524,10 +1536,12 @@ class SchematicView(QGraphicsView):
         self.setDragMode(QGraphicsView.RubberBandDrag)
         self.setAcceptDrops(True)
         self.setViewportUpdateMode(QGraphicsView.SmartViewportUpdate)
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)    # odak noktasını zoom_at korur
         self.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self._pan = None
+        self._zoom_anchor = None        # (imleç, görünüm dönüşümü, şema noktası): son yakınlaştırmanın odağı
         self._drag_tid: str | None = None
+        scene.sceneRectChanged.connect(self._scene_rect_changed)
 
     @property
     def sc(self) -> SchematicScene:
@@ -1535,21 +1549,54 @@ class SchematicView(QGraphicsView):
 
     # yakınlaştırma
     def wheelEvent(self, e):
-        if e.modifiers() & Qt.ControlModifier:
-            f = 1.15 if e.angleDelta().y() > 0 else 1 / 1.15
-            self.zoom(f)
-            e.accept()
-            return
-        super().wheelEvent(e)
+        """Tekerlek (Ctrl'li ya da Ctrl'siz) imlecin altındaki noktayı sabit tutarak yakınlaştırır;
+        Shift+tekerlek yatay kaydırır."""
+        d = e.angleDelta().y() or e.angleDelta().x()
+        if e.modifiers() & Qt.ShiftModifier:
+            bar = self.horizontalScrollBar()
+            bar.setValue(bar.value() - round(d / 120.0 * 3 * bar.singleStep()))
+        elif d:
+            self.zoom_at(e.position(), ZOOM_STEP ** (d / 120.0))
+        e.accept()
 
     def zoom(self, f):
-        s = self.transform().m11() * f
-        if 0.2 <= s <= 4.0:
-            self.scale(f, f)
-            self.zoomChanged.emit(self.transform().m11())
+        """İmleç şemanın üzerindeyse imleçte, değilse (şerit düğmesi) görünümün ortasında yakınlaştır."""
+        vp = self.viewport()
+        pos = vp.mapFromGlobal(QCursor.pos())
+        inside = vp.underMouse() and vp.rect().contains(pos)
+        self.zoom_at(QPointF(pos if inside else vp.rect().center()), f)
+
+    def zoom_at(self, pos: QPointF, f: float):
+        """Görünüm noktası pos'un altındaki şema noktası yerinde kalacak biçimde f kat yakınlaştır."""
+        s0 = self.transform().m11()
+        s = min(max(s0 * f, min(ZOOM_MIN, s0)), max(ZOOM_MAX, s0))
+        if s == s0:
+            return
+        # Kaydırma çubukları tam piksellidir: imleç ve görünüm değişmediyse aynı odak kullanılır, yuvarlama birikmez.
+        now = self.viewportTransform()
+        last = self._zoom_anchor
+        anchor = last[2] if last and last[0] == pos and last[1] == now else now.inverted()[0].map(pos)
+        # Kaydırma çubukları şema alanıyla sınırlıdır; görünür alan dışarı taşıyorsa görünümün alanı büyütülür,
+        # yoksa kenara yakın noktalar imlecin altından kayar.
+        size = self.viewport().size()
+        visible = QRectF(anchor.x() - pos.x() / s, anchor.y() - pos.y() / s, size.width() / s, size.height() / s)
+        self.setSceneRect(self.sc.sceneRect().united(visible.adjusted(-2 / s, -2 / s, 2 / s, 2 / s)))
+        self.setTransform(QTransform.fromScale(s, s))
+        shift = self.viewportTransform().map(anchor) - pos
+        for bar, d in ((self.horizontalScrollBar(), shift.x()), (self.verticalScrollBar(), shift.y())):
+            bar.setValue(bar.value() + round(d))
+        self._zoom_anchor = (QPointF(pos), self.viewportTransform(), anchor)
+        self.zoomChanged.emit(s)
+
+    def _scene_rect_changed(self, rect: QRectF):
+        """zoom_at görünüme kendi alanını verir; şema büyüyünce o alan da büyümeli."""
+        self.setSceneRect(self.sceneRect().united(rect))
 
     def reset_zoom(self):
+        c = self.mapToScene(self.viewport().rect().center())
+        self.setSceneRect(self.sc.sceneRect())
         self.setTransform(QTransform())
+        self.centerOn(c)
         self.zoomChanged.emit(1.0)
 
     def zoom_fit(self):
@@ -1561,11 +1608,32 @@ class SchematicView(QGraphicsView):
         if r.isNull():
             self.reset_zoom()
             return
+        self.setSceneRect(self.sc.sceneRect())
         self.fitInView(r.adjusted(-40, -40, 40, 40), Qt.KeepAspectRatio)
         if self.transform().m11() > 1.0:
             self.reset_zoom()
             self.centerOn(r.center())
         self.zoomChanged.emit(self.transform().m11())
+
+    def zoom_running(self) -> list[str]:
+        """Koşan hücrelerin sistemlerini ortala ve yakınlaştır (birden çoksa hepsini sığdır); koşan hücreleri döndür."""
+        uids = self.sc.running_cells()
+        r = QRectF()
+        for it in self.sc.system_items.values():
+            if any(ci.uid in uids and ci.cell().system == it.sid for ci in it.cell_items):
+                r = r.united(it.sceneBoundingRect().united(it.name_item.sceneBoundingRect()))
+        if r.isNull():
+            return []
+        r = r.adjusted(-40, -40, 40, 40)
+        size = self.viewport().size()
+        s = min(size.width() / r.width(), size.height() / r.height(), ZOOM_RUNNING)
+        visible = QRectF(0, 0, size.width() / s, size.height() / s)
+        visible.moveCenter(r.center())
+        self.setSceneRect(self.sc.sceneRect().united(visible))      # kenardaki sistem de ortaya gelebilsin
+        self.setTransform(QTransform.fromScale(s, s))
+        self.centerOn(r.center())
+        self.zoomChanged.emit(s)
+        return uids
 
     # kaydırma (orta tuş)
     def mousePressEvent(self, e):
