@@ -40,19 +40,39 @@ pub fn loose(
     // times the time), and none before it.
     let mut sector = lab.feature_named(&format!("{label} sector plane"))?;
     let first = r.loose.len();
+    // Each side is a boolean of its own: where the kernel fails on one
+    // (a body that runs along a seam of the other), the other side's
+    // pieces are kept all the same, and the report says which side is
+    // missing and why.
+    let failed = std::cell::RefCell::new(Vec::new());
+    let side = |lab: &mut Lab, kind: &'static str| -> Vec<(Value, Loose)> {
+        let (targets, tools): (&[String], &[String]) = if kind == "added" {
+            (&source, made)
+        } else {
+            (made, &source)
+        };
+        pieces(lab, kind, targets, tools, info).unwrap_or_else(|e| {
+            failed
+                .borrow_mut()
+                .push((if kind == "added" { "imported" } else { "made" }, e));
+            Vec::new()
+        })
+    };
     let added = match sides {
         Some(s) if s[1] < NONE * info.volume => nothing("added"),
-        _ => pieces(lab, "added", &source, made, info)?,
+        _ => side(lab, "added"),
     };
-    let removed = |lab: &mut Lab| match sides {
-        Some(s) if s[0] < NONE * info.volume => Ok(nothing("removed")),
-        _ => pieces(lab, "removed", made, &source, info),
+    let removed = |lab: &mut Lab| -> Result<Vec<(Value, Loose)>, String> {
+        Ok(match sides {
+            Some(s) if s[0] < NONE * info.volume => nothing("removed"),
+            _ => side(lab, "removed"),
+        })
     };
     if sector.is_none() {
         put(lab, made, info, label, r, "added", &added, &mut sector)?;
         let removed = removed(lab)?;
         put(lab, made, info, label, r, "removed", &removed, &mut sector)?;
-        return Ok(());
+        return told(r, first, failed.take());
     }
     // Before a sector what is removed goes first: a solid added on the
     // sector's planes is flush with what is cut next to it, and a cut
@@ -83,6 +103,32 @@ pub fn loose(
     put(lab, made, info, label, r, "added", &added, &mut sector)?;
     // The report lists what was added first, as where there is no sector.
     r.loose[first..].sort_by_key(|l| l.kind != "added");
+    told(r, first, failed.take())
+}
+
+/// The sides the kernel failed on, as notes beside the pieces that were
+/// kept; where none was kept, the failure itself (nothing changed, so
+/// nothing is to be measured again).
+fn told(
+    r: &mut BodyReport,
+    first: usize,
+    failed: Vec<(&'static str, String)>,
+) -> Result<(), String> {
+    if r.loose.len() == first && !failed.is_empty() {
+        let same = failed.iter().all(|f| f.1 == failed[0].1);
+        return Err(if same {
+            failed[0].1.clone()
+        } else {
+            failed
+                .iter()
+                .map(|(side, e)| format!("what only the {side} body has: {e}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        });
+    }
+    r.notes.extend(failed.iter().map(|(side, e)| {
+        format!("what only the {side} body has could not be kept as plain solids: {e}")
+    }));
     Ok(())
 }
 

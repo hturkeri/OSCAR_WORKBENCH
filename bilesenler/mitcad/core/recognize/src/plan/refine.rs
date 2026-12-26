@@ -303,7 +303,7 @@ impl Bench {
             ));
             return None;
         }
-        let frame = Frame::new(axis);
+        let frame = Frame::clear_of_seams(axis, shape);
         let mut curves = Vec::new();
         for f in &shape.faces {
             let mut own = meridian(shape, f, &axis).unwrap_or_default();

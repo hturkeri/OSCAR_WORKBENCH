@@ -269,7 +269,11 @@ impl Builder<'_, '_> {
                    "axis": {"origin": frame.axis.origin, "direction": frame.axis.dir}}),
         )?;
         let _ = uid;
-        self.gather()
+        self.gather()?;
+        // The arcs of its outline that came off the body as roundings,
+        // before the rows whose own roundings ran over them.
+        let pieces = self.pieces.clone();
+        self.hull_fillets("Base", &pieces, &frame.axis)
     }
 
     /// The body pushed along the frame's axis: its outline in a plane

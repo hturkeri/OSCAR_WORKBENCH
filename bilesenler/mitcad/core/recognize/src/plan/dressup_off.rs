@@ -34,6 +34,8 @@ pub struct Rounding {
     pub radius: f64,
     pub min: Vec3,
     pub max: Vec3,
+    /// The surface its face lay on.
+    pub surface: Surface,
     pub sharp: Vec<Sharp>,
     /// The roundings it hangs together with share this number: a fillet
     /// along an edge, its corners and where it runs out.
@@ -93,7 +95,13 @@ impl Varied {
 /// walls as faces of the body before, and the face that went.
 #[derive(Debug, Clone)]
 pub struct Stood {
+    /// The face that went from between the walls, the nearest to the
+    /// edge where several did.
     pub face: usize,
+    /// The others of them the edge runs beside: one edge stands for
+    /// all the faces of a fillet that something else parts (the two
+    /// halves of a dome's fillet on either side of a swirler).
+    pub along: Vec<usize>,
     pub edge: usize,
     pub walls: [usize; 2],
     pub sharp: Sharp,
@@ -325,7 +333,28 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
             }
         }
         let reach = between.iter().map(|x| x.1.abs()).fold(0.0, f64::max);
-        if between.is_empty() || outside(e.min, e.max, lo, hi) > REACH * reach + 0.05 {
+        if between.is_empty() {
+            continue;
+        }
+        // What went beside them on one of the two walls went from the
+        // edge's way too: where a fillet ran on over another rounding
+        // that is gone as well (an arc of an outline under it), the walls
+        // now meet all along both.
+        let mut chain: Vec<usize> = between.iter().map(|x| x.0).collect();
+        loop {
+            let next = off.iter().map(|x| x.0).find(|&f| {
+                !chain.contains(&f)
+                    && (touches(f, a) || touches(f, b))
+                    && chain.iter().any(|&c| touches(f, c))
+            });
+            let Some(f) = next else { break };
+            chain.push(f);
+            for i in 0..3 {
+                lo[i] = lo[i].min(before.faces[f].min[i]);
+                hi[i] = hi[i].max(before.faces[f].max[i]);
+            }
+        }
+        if outside(e.min, e.max, lo, hi) > REACH * reach + 0.05 {
             continue;
         }
         // The two walls met here before, in an edge that is in this one:
@@ -338,6 +367,24 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
         }) {
             continue;
         }
+        // Or in an edge that ends where this one begins, this one no
+        // longer than a rounding is wide: the piece the old edge grew by
+        // where a rounding of other walls ran across its end (a fin's
+        // edge that ends on the fillet round the fin's foot).
+        let near = |p: Vec3, q: Vec3| norm(sub(p, q)) < 5.0 * LINEAR;
+        if e.length < 1.5 * reach
+            && before.edges.iter().any(|o| {
+                o.faces.len() == 2
+                    && ((o.faces[0] == a && o.faces[1] == b)
+                        || (o.faces[0] == b && o.faces[1] == a))
+                    && o.length > 10.0 * LINEAR
+                    && [o.start, o.end]
+                        .iter()
+                        .any(|&p| near(p, e.start) || near(p, e.end))
+            })
+        {
+            continue;
+        }
         let from = between.iter().map(|x| x.0).min_by(|&p, &q| {
             let d = |f: usize| {
                 let f = &before.faces[f];
@@ -346,8 +393,18 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
             d(p).total_cmp(&d(q))
         });
         if let Some(f) = from {
+            let along = between
+                .iter()
+                .filter(|x| x.0 != f)
+                .filter(|x| {
+                    let (o, m) = (&before.faces[x.0], x.1.abs() + 0.05);
+                    (0..3).all(|i| e.min[i] < o.max[i] + m && o.min[i] < e.max[i] + m)
+                })
+                .map(|x| x.0)
+                .collect();
             out.push(Stood {
                 face: f,
+                along,
                 edge: at,
                 walls: [a, b],
                 sharp: Sharp {
@@ -801,6 +858,7 @@ fn beads_off(lab: &mut Lab, body: &str, shape: &mut Shape) -> Result<Vec<Roundin
                         radius,
                         min: f.min,
                         max: f.max,
+                        surface: f.surface,
                         sharp: stood
                             .iter()
                             .filter(|s| s.face == face)
@@ -914,6 +972,7 @@ fn varied_off(
                     radius: larger,
                     min: f.min,
                     max: f.max,
+                    surface: f.surface,
                     sharp: stood.into_iter().map(|s| s.sharp).collect(),
                     cluster,
                     bevel: None,
@@ -1088,6 +1147,28 @@ fn bevels_off(
             .iter()
             .map(|x| shape.faces[x.0].name.clone())
             .collect();
+        // A cone that goes on in a face that does not come off with these
+        // is a wall, cut in pieces by what crosses it (a dome's cone between
+        // the fillets of its vanes): its narrow pieces are no chamfers, and
+        // a body healed over one of them is another body.
+        let wall = class.iter().any(|x| {
+            let own = &shape.faces[x.0].surface;
+            matches!(own, Surface::Cone { .. })
+                && shape
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .any(|(i, f)| !class.iter().any(|c| c.0 == i) && alike(own, &f.surface))
+        });
+        if wall {
+            crate::convert::trace(&format!(
+                "  {} strips {least:.4} wide stay: pieces of a cone that goes on beside them",
+                class.len()
+            ));
+            stay = class.len().max(stay);
+            refused.extend(names);
+            continue;
+        }
         let volume = match whole {
             Some(v) => v,
             None => lab.volume(body)?,
@@ -1117,6 +1198,7 @@ fn bevels_off(
                         radius: *w,
                         min: f.min,
                         max: f.max,
+                        surface: f.surface,
                         sharp: Vec::new(),
                         cluster: cluster
                             + groups
@@ -1320,6 +1402,13 @@ fn rounds_off(
     // the arc as the file has it would leave a sliver no feature and no
     // boolean brings back.
     let mut over = !rings.is_empty() && !others.is_empty() && mostly;
+    if !rings.is_empty() {
+        crate::convert::trace(&format!(
+            "  {} rings a rounding ran over, {} other roundings; most of each ring is there: {mostly}",
+            rings.len(),
+            others.len()
+        ));
+    }
     if over {
         let volume = lab.volume(body)?;
         let touches = |group: &[(usize, f64)]| {
@@ -1412,6 +1501,7 @@ fn rounds_off(
                 radius: *r,
                 min: f.min,
                 max: f.max,
+                surface: f.surface,
                 sharp: Vec::new(),
                 cluster: clusters
                     .iter()
@@ -1425,12 +1515,17 @@ fn rounds_off(
         .collect();
     let faces: Vec<usize> = off.iter().map(|x| x.0).collect();
     for stood in sharp_edges(&before, shape, &off) {
+        for f in &stood.along {
+            if let Some(at) = faces.iter().position(|x| x == f) {
+                roundings[at].sharp.push(stood.sharp.clone());
+            }
+        }
         if let Some(at) = faces.iter().position(|x| *x == stood.face) {
             roundings[at].sharp.push(stood.sharp);
         }
     }
     crate::convert::trace(&format!(
-        "  {} sharp edges where they were",
+        "  {} sharp edges where they were, each counted with every face it stands for",
         roundings.iter().map(|r| r.sharp.len()).sum::<usize>()
     ));
     Ok(roundings)

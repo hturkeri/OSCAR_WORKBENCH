@@ -8,7 +8,7 @@ use crate::build::sketch::Share;
 use crate::build::{Builder, Labels, positive_angle};
 use std::f64::consts::TAU;
 
-use crate::geom::{ANGULAR, Axis, LINEAR, Shape, Surface, Vec3, cross, dot, mul, norm, sub};
+use crate::geom::{ANGULAR, Axis, LINEAR, Shape, Surface, Vec3, cross, dot, mul, norm, sub, turn};
 use crate::lab::Lab;
 use crate::plan::base::{Base, revolve, turned_body};
 use crate::plan::bench::{Bench, CLEAR};
@@ -539,7 +539,26 @@ impl Builder<'_, '_> {
             )?;
             return Ok(vec![uid]);
         }
-        let (uid, plane, origin) = if (parallel && norm(radial) > LINEAR) || (square && meets) {
+        // A frame turned away from the seams of the faces it was read from
+        // ([`Frame::clear_of_seams`]) is drawn in its own zero plane: in
+        // the plane through both axes its faces would close on themselves
+        // where the imported body's do, and the kernel cannot cut the one
+        // from the other there.
+        let zero = turn(t.frame.zero, frame.axis.dir, angle);
+        let clear = norm(cross(t.frame.zero, Frame::new(t.frame.axis).zero)) > ANGULAR
+            && dot(zero, own.dir).abs() < ANGULAR;
+        let (uid, plane, origin) = if clear {
+            let fixed = Plane {
+                origin: own.origin,
+                x: own.dir,
+                y: zero,
+            };
+            (
+                self.feature(&format!("{name} plane"), fixed.fixed())?,
+                fixed,
+                [0.0, 0.0],
+            )
+        } else if (parallel && norm(radial) > LINEAR) || (square && meets) {
             let toward = if parallel {
                 crate::geom::add(frame.axis.origin, radial)
             } else {
