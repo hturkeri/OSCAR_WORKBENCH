@@ -635,6 +635,21 @@ Sınırlar: sabitler metan alevlerine uydurulmuştur. Gazyağında sonucu tasar�
 olarak değil. Gaz is için karbon kaybetmez. Katı bölgeli (CHT) ağda kullanılamaz. Denklemler, doğrulama ve hata payları:
 `bilesenler/mihad_corrected/fgm/openfoam/src/fgmSoot/README.md`.
 
+## 5k. NOx ve CO emisyonu
+
+MiHAD penceresinde **Setup > Models > Emissions** hazır alev üzerinde NO ve CO için ayrı taşınım denklemi çözer. Yalnız MiHAD
+Corrected'dadır ve FGM tablosu ister; katı bölgeli (CHT) ağda kullanılamaz. Alev çözümü değişmez.
+
+1. **NOx** ve **CO** kutularını işaretleyin. *Prompt NO Rate* için GRI-Mech 2.11 önerilir.
+2. Kararlı çözümde emisyon her kayıtta ve koşunun sonunda hesaplanır. Zamana bağlı çözümde her adımda ilerler ve gazın odada
+   kalma süresi geçmeden çıkış değeri anlamlı olmaz.
+3. Sonuç aynı pencerede, her çıkış için: EINOx ve EICO (g/kg yakıt), NO ve CO (ppm, kuru, %15 O2). Alanlar **Results** içinde
+   *Emissions* başlığındadır.
+
+FGM tablosundaki CO (`Y_CO`) alevin zengin tarafında 1,5-3 kat yüksektir; emisyon için *Mass Fraction of CO (transported)*
+alanını kullanın. Isıl NO sıcaklığa çok duyarlıdır, ışınımı açık tutun (5i). Kurulumda `libfgmEmissions.dll` yoksa Check Case ve
+Calculate bunu bildirir. Doğrulama ve hata payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmEmissions/README.md`.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.

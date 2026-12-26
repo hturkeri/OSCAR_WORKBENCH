@@ -36,6 +36,7 @@ from . import polymesh
 from . import decomposition
 from . import debugmode
 from . import wallthermal
+from . import emissions
 from . import radiation
 from . import soot
 from . import vof
@@ -108,6 +109,7 @@ class CaseWriter:
         self.radiation_lib: bool | None = None
         # libfgmSoot, likewise
         self.soot_lib: bool | None = None
+        self.emissions_lib: bool | None = None
         self._table: FGMTable | None = None
         self._table_loaded = False
         self._table_error = ""
@@ -553,6 +555,8 @@ class CaseWriter:
             if missing:
                 msgs.append(("warning", "Boundary conditions for zones not in mesh: "
                              + ", ".join(missing)))
+        if m.models.emissions.enabled:
+            msgs += emissions.check(self)
         if m.models.radiation == radiation.WSGG:
             msgs += radiation.check(self)
         elif m.models.radiation != "off":
@@ -1224,6 +1228,7 @@ class CaseWriter:
         models = data["models"]
         models.pop("wsgg")                  # radiationProperties only, no field
         models.pop("soot")                  # its fields start from zero when they are missing
+        models.pop("emissions")             # controlDict only
         dpm = models.pop("dpm")
         # Injection rate, position, cone, size and timing affect NEW parcels only.
         # A liquid change also changes the meaning of already stored parcels.
@@ -1519,6 +1524,7 @@ class CaseWriter:
             fos[fo_type] = {"type": fo_type, "libs": Raw("(fieldFunctionObjects)"),
                             "executeControl": "writeTime", "writeControl": "writeTime",
                             "log": "false"}
+        fos.update(emissions.function_objects(self, Raw))
         fos["foamstudioStop"] = self.stop_function()
         # Fluent always writes the data at the end of a calculation; OpenFOAM
         # only writes on writeInterval multiples -> force a final write.

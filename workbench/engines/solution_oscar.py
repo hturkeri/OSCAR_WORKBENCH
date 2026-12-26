@@ -645,6 +645,10 @@ class OscarSolutionEngine(CellEngine):
             if getattr(w, "soot_on", False) and not inst.has_lib("fgmSoot"):
                 raise EngineError(f"İs modeli açık ama {w.lib_name('fgmSoot')} kurulumda yok: {inst.bin_dir}. "
                                   "Kütüphaneyi kurun ya da Models > Soot ayarını kapatın.")
+            emis = getattr(model.models, "emissions", None)      # emekli çözücülerin modelinde yok
+            if emis is not None and emis.enabled and not inst.has_lib("fgmEmissions"):
+                raise EngineError(f"Emisyon hesabı açık ama {w.lib_name('fgmEmissions')} kurulumda yok: "
+                                  f"{inst.bin_dir}. Kütüphaneyi kurun ya da Models > Emissions ayarını kapatın.")
             if nprocs > 1 and not inst.parallel_available:
                 raise EngineError("Çok çekirdekli çalıştırma için MS-MPI'li MiHAD CFD kurulumu gerekli.")
         env = inst.environment() if inst is not None else None

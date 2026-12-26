@@ -167,6 +167,10 @@ QUANTITIES = [
     ("Soot", "soot", "Mass Fraction of Soot", "", _field("Ysoot"), ("Ysoot",)),
     ("Soot", "soot-diameter", "Mean Soot Particle Diameter", "m", _field("sootDiameter"),
      ("sootDiameter",)),
+    ("Emissions", "emis-no", "Mass Fraction of NO (transported)", "", _field("YNO_emis"), ("YNO_emis",)),
+    ("Emissions", "emis-hcn", "Mass Fraction of HCN (transported)", "", _field("YHCN_emis"),
+     ("YHCN_emis",)),
+    ("Emissions", "emis-co", "Mass Fraction of CO (transported)", "", _field("YCO_emis"), ("YCO_emis",)),
     # FGM / partially premixed combustion (Fluent "Pdf" and "Premixed Combustion")
     ("Pdf", "fmean", "Mean Mixture Fraction", "", _field("Zmean"), ("Zmean",)),
     ("Pdf", "fvar", "Mixture Fraction Variance", "", _field("Zvar"), ("Zvar",)),

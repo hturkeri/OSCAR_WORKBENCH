@@ -73,7 +73,8 @@ class OutlineView(QWidget):
                                 ("soot", "Soot (Off)", "models"),
                                 ("species", "Species (Off)", "materials"),
                                 ("dpm", "Discrete Phase (Off)", "models"),
-                                ("ignition", "Spark Ignition (Off)", "light")):
+                                ("ignition", "Spark Ignition (Off)", "light"),
+                                ("emissions", "Emissions (Off)", "flame")):
             self._add(models, key, label, ico)
         mats = self._add(setup, "materials", "Materials", "materials", True)
         self._add(mats, "materials-fluid", "Fluid", "materials", True)
@@ -129,6 +130,9 @@ class OutlineView(QWidget):
         e["dpm"].setText(0, f"Discrete Phase ({'On' if mm.dpm.enabled else 'Off'})")
         e["ignition"].setText(0, f"Spark Ignition ({'On' if mm.ignition.enabled else 'Off'})")
         e["ignition"].setHidden(not mm.fgm_on)
+        species = [name for on, name in ((mm.emissions.no, "NOx"), (mm.emissions.co, "CO")) if on]
+        e["emissions"].setText(0, f"Emissions ({', '.join(species) or 'Off'})")
+        e["emissions"].setHidden(not mm.fgm_on)
         dpm = e["dpm"]
         dpm.takeChildren()
         e.pop("injections", None)
