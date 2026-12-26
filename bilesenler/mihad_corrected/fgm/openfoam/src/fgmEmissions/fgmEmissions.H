@@ -26,10 +26,11 @@ class fgmEmissions : public fvMeshFunctionObject, public writeFile
     scalar tolerance_, Sct_;
     autoPtr<fgmEmissionTable> table_;
     std::vector<fgmEmissionTable::Point> point_;
-    autoPtr<volScalarField> YNO_, YHCN_, YCO_;
+    // Owned by the mesh registry: the mesh is deleted before the function objects
+    volScalarField *YNO_ = nullptr, *YHCN_ = nullptr, *YCO_ = nullptr;
 
     const volScalarField& field(const word& name) const;
-    autoPtr<volScalarField> newField(const word& name) const;
+    volScalarField* newField(const word& name) const;
     void setInlets(volScalarField&, const word& species, label tableColumn) const;
     tmp<volScalarField> tableField(const word&, const dimensionSet&, label column) const;
     //- Transport operator without chemistry
