@@ -8,8 +8,14 @@
 //! [`Tool::kind`], and its recogniser in [`RECOGNISERS`].
 
 pub mod bore;
+pub mod freeform;
+pub mod frozen;
+pub mod helix;
 pub mod hole;
+pub mod loft;
 pub mod prism;
+pub mod sweep;
+pub mod tube;
 pub mod turned;
 
 use crate::arrangement::P2;
@@ -31,6 +37,10 @@ pub enum Tool {
     Prism(Box<Prism>),
     Turned(Box<Turned>),
     Bore(Box<bore::Bore>),
+    Frozen(Box<frozen::Frozen>),
+    Strut(Box<sweep::Strut>),
+    Helix(Box<helix::Helix>),
+    Loft(Box<loft::Loft>),
 }
 
 impl Tool {
@@ -40,6 +50,10 @@ impl Tool {
             Tool::Prism(p) => &**p,
             Tool::Turned(t) => &**t,
             Tool::Bore(b) => &**b,
+            Tool::Frozen(f) => &**f,
+            Tool::Strut(s) => &**s,
+            Tool::Helix(h) => &**h,
+            Tool::Loft(l) => &**l,
         }
     }
 }
@@ -124,6 +138,14 @@ pub trait ToolKind {
     fn trial_on(&self, lab: &mut Lab, base: &Base) -> Result<Vec<String>, String> {
         self.trial(lab, &base.frame())
     }
+
+    /// How much of it is parametric, for the report: `"exact"` (drawn and
+    /// named values), `"approximate"` (drawn, near the lump within the
+    /// trial's miss) or `"frozen"` (a stored solid; only its count is a
+    /// parameter).
+    fn tier(&self) -> &'static str {
+        "exact"
+    }
 }
 
 /// Tools that make a lump.
@@ -159,4 +181,5 @@ pub static RECOGNISERS: &[&dyn Recogniser] = &[
     &bore::Bores,
     &turned::Turnings,
     &prism::Prisms,
+    &freeform::FreeForms,
 ];

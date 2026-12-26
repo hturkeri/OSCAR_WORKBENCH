@@ -562,7 +562,21 @@ pub fn body(
     let mark = lab.mark();
     let (used, taken) = (names.used.clone(), labels.clone());
     let started = Instant::now();
-    let first = best_plan(lab, info, shape, engine, false)?;
+    // Turned base, pushed base, then a tube along a path: where no plan
+    // explains the body, a pipe that measures as the body is taken
+    // (a bracket is no chain of cylinders and bends, so it is no tube; a
+    // bent tube is not left as a poor pushed base).
+    let first = best_plan(lab, info, shape, engine, false);
+    if first
+        .as_ref()
+        .map_or(true, |p| p.unrecognised() > 1e-4 * p.volume)
+    {
+        let label = names::given_name(&info.name).unwrap_or_else(|| "Tube".to_owned());
+        if let Some(uid) = crate::tools::tube::body(lab, names, labels, &label, info, shape, r) {
+            return Ok(uid);
+        }
+    }
+    let first = first?;
     let made = one(lab, names, labels, info, &first, engine, r);
     let clean = made.is_ok() && r.result == "parametric";
     // A second reading costs as much as the first: not for a body that
@@ -657,7 +671,7 @@ pub fn one(
             count: row.places.count(),
             diameter: row.tool.kind().facts().diameter,
             tier: if made.undimensioned.is_empty() {
-                "exact"
+                row.tool.kind().tier()
             } else {
                 "undimensioned"
             },

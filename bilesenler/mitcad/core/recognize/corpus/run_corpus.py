@@ -180,7 +180,7 @@ def one_case(o, name):
         "bodies": len(truth["bodies"]), "parametric": 0, "mixed": 0, "plain": 0,
         "difference": None, "features": 0, "parameters": 0, "loose": 0, "undimensioned": 0,
         "notes": 0, "seconds": None, "grade": "F", "why": "", "truth": None, "import_volume": None,
-        "edit": None, "kinds": "",
+        "edit": None, "kinds": "", "frozen": 0,
     }
     if not o.regrade:
         for f in (made, rep):
@@ -227,6 +227,9 @@ def one_case(o, name):
         for f in b.get("features", []):
             kinds[f["kind"]] = kinds.get(f["kind"], 0) + 1
     row["kinds"] = ", ".join(f"{k} {n}" for k, n in sorted(kinds.items()))
+    # Rows whose seed is a stored solid: the count is a parameter, the shape
+    # is not.
+    row["frozen"] = sum(1 for b in bodies for f in b.get("features", []) if f.get("tier") == "frozen")
     reasons = [f'{b.get("source_name") or b.get("source")}: {b["reason"]}' for b in bodies if b.get("reason")]
     # The kernel's volume of the imported body against the truth's adaptive
     # integration: where this is large the converter's own volume checks are
@@ -254,10 +257,12 @@ def one_case(o, name):
     if row["plain"]:
         row["grade"] = "C"
         row["why"] = "; ".join(reasons)[:300]
-    elif (row["mixed"] or row["loose"] or row["undimensioned"]
+    elif (row["mixed"] or row["loose"] or row["undimensioned"] or row["frozen"]
           or (row["difference"] or 0.0) >= 1e-4):
         row["grade"] = "B"
         why = []
+        if row["frozen"]:
+            why.append(f'{row["frozen"]} rows of a stored solid (only the count is a parameter)')
         if row["loose"]:
             why.append(f'{row["loose"]} plain leftover solids')
         if row["undimensioned"]:
