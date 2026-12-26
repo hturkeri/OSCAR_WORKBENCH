@@ -10,17 +10,31 @@ use serde_json::json;
 use crate::geom::{LINEAR, Shape};
 use crate::lab::{BodyInfo, Lab};
 use crate::plan::dressup_off::{
-    Rounding, Sharp, joined, outside, references, restored, stands, whole,
+    NOT_THERE, Rounding, Sharp, alike, bevel_def, doubt, even, joined, outside, references,
+    restored, stands, whole,
 };
 use crate::plan::{self, Plan};
 
 use super::report::{BodyReport, Dressup, Feature};
 use super::trace;
 
-/// The roundings of one radius: the sharp edges where they were.
+/// An edge of the body to round or bevel: the rounding faces that were
+/// there, and for a chamfer its distances on the edge's two faces, in the
+/// order the edge lists them.
+#[derive(Debug, Clone)]
+struct Hit {
+    edge: usize,
+    faces: Vec<usize>,
+    bevel: Option<[f64; 2]>,
+}
+
+/// The roundings of one radius, or the chamfers of one size: the sharp
+/// edges where they were.
 struct Group<'p> {
-    /// The radius; less than 0: a guess.
+    /// The radius; less than 0: a guess. The width of a chamfer.
     own: f64,
+    /// A chamfer's two distances, the smaller first.
+    bevel: Option<[f64; 2]>,
     /// Each with the place of its rounding face in `faces`.
     sharp: Vec<(&'p Sharp, usize)>,
     /// The rounding faces that have sharp edges.
@@ -30,21 +44,31 @@ struct Group<'p> {
 }
 
 impl Group<'_> {
-    fn is(&self, radius: f64) -> bool {
-        if self.own < 0.0 {
-            // A guess is no measure: those a few hundredths apart are one
-            // size, and the volume tells it.
-            radius < 0.0 && (radius - self.own).abs() < 0.08 * self.own.abs()
+    fn is(&self, x: &Rounding) -> bool {
+        match (self.bevel, x.bevel) {
+            (Some(a), Some(b)) => even([a[0], b[0]]) && even([a[1], b[1]]),
+            (None, None) if self.own < 0.0 => {
+                // A guess is no measure: those a few hundredths apart are
+                // one size, and the volume tells it.
+                x.radius < 0.0 && (x.radius - self.own).abs() < 0.08 * self.own.abs()
+            }
+            (None, None) => (x.radius - self.own).abs() < LINEAR,
+            _ => false,
+        }
+    }
+    /// What the faces of the feature that brings them back are named by.
+    fn made(&self) -> &'static str {
+        if self.bevel.is_some() {
+            ":chamfer("
         } else {
-            (radius - self.own).abs() < LINEAR
+            ":fillet("
         }
     }
     /// The edges of the body to round, each with the rounding faces that
     /// were there; how many of the sharp edges have none, and how many
     /// are rounded already (a row's own fillet).
-    #[allow(clippy::type_complexity)]
-    fn edges(&self, shape: &Shape) -> (Vec<(usize, Vec<usize>)>, usize, usize) {
-        let (mut edges, mut none, mut done): (Vec<(usize, Vec<usize>)>, _, _) = (Vec::new(), 0, 0);
+    fn edges(&self, shape: &Shape) -> (Vec<Hit>, usize, usize) {
+        let (mut edges, mut none, mut done): (Vec<Hit>, _, _) = (Vec::new(), 0, 0);
         for (s, face) in &self.sharp {
             let hit = stands(shape, s, self.sharp.iter().map(|x| x.0));
             if hit.is_empty() {
@@ -53,6 +77,7 @@ impl Group<'_> {
                     s,
                     &joined(s, self.sharp.iter().map(|x| x.0)),
                     self.own.abs(),
+                    self.made(),
                 ) {
                     done += 1;
                 } else {
@@ -60,23 +85,36 @@ impl Group<'_> {
                 }
             }
             for e in hit {
-                let at = match edges.iter().position(|x| x.0 == e) {
+                let at = match edges.iter().position(|x| x.edge == e) {
                     Some(at) => at,
                     None => {
-                        edges.push((e, Vec::new()));
+                        // The distances on the edge's own two faces.
+                        let first = &shape.faces[shape.edges[e].faces[0]].surface;
+                        let bevel = s.bevel.map(|d| {
+                            if alike(first, &s.sides[0]) {
+                                d
+                            } else {
+                                [d[1], d[0]]
+                            }
+                        });
+                        edges.push(Hit {
+                            edge: e,
+                            faces: Vec::new(),
+                            bevel,
+                        });
                         edges.len() - 1
                     }
                 };
-                if !edges[at].1.contains(face) {
-                    edges[at].1.push(*face);
+                if !edges[at].faces.contains(face) {
+                    edges[at].faces.push(*face);
                 }
             }
         }
         (edges, none, done)
     }
     /// The rounding faces that were where the edges are.
-    fn were(&self, edges: &[(usize, Vec<usize>)]) -> Vec<&Rounding> {
-        let mut list: Vec<usize> = edges.iter().flat_map(|e| e.1.iter().copied()).collect();
+    fn were(&self, edges: &[Hit]) -> Vec<&Rounding> {
+        let mut list: Vec<usize> = edges.iter().flat_map(|e| e.faces.iter().copied()).collect();
         list.sort_unstable();
         list.dedup();
         list.into_iter().map(|k| self.faces[k]).collect()
@@ -85,18 +123,19 @@ impl Group<'_> {
 
 /// Whether a fillet's face is where the sharp edge was: within the box
 /// of all the sharp edges between its two walls, and at its own.
-fn rounded(shape: &Shape, s: &Sharp, all: &Sharp, radius: f64) -> bool {
+fn rounded(shape: &Shape, s: &Sharp, all: &Sharp, radius: f64, made: &str) -> bool {
     let m = 1.5 * radius + 0.05;
     let (lo, hi) = (all.min.map(|v| v - m), all.max.map(|v| v + m));
     shape.faces.iter().any(|f| {
-        f.name.contains(":fillet(")
+        f.name.contains(made)
             && outside(f.min, f.max, lo, hi) <= 0.0
             && (0..3).all(|i| f.min[i] < s.max[i] + m && s.min[i] < f.max[i] + m)
     })
 }
 
-/// Rounds the edges where the roundings were, those of one radius with one
-/// parameter; kept where it brings the body nearer to the imported one.
+/// Rounds and bevels the edges where the roundings and chamfers were,
+/// those of one size with one parameter; kept where the feature's faces
+/// lie where they were.
 pub fn fillets(
     lab: &mut Lab,
     body: &str,
@@ -107,11 +146,12 @@ pub fn fillets(
 ) -> Result<(), String> {
     let mut groups: Vec<Group> = Vec::new();
     for x in &plan.roundings {
-        let at = match groups.iter().position(|g| g.is(x.radius)) {
+        let at = match groups.iter().position(|g| g.is(x)) {
             Some(at) => at,
             None => {
                 groups.push(Group {
                     own: x.radius,
+                    bevel: x.bevel,
                     sharp: Vec::new(),
                     faces: Vec::new(),
                     bare: 0,
@@ -126,46 +166,63 @@ pub fn fillets(
         }
         groups[at].bare += usize::from(x.sharp.is_empty());
     }
-    // The small ones first: they are the likelier and the quicker. Those
-    // of unknown radius at last: their radii from the volume.
+    // The chamfers first: they were the last to come off, and a rounding
+    // may run over one. Then the small ones: they are the likelier and
+    // the quicker. Those of unknown radius at last: their radii from the
+    // volume.
     groups.sort_by(|a, b| {
-        (a.own < 0.0)
-            .cmp(&(b.own < 0.0))
+        b.bevel
+            .is_some()
+            .cmp(&a.bevel.is_some())
+            .then((a.own < 0.0).cmp(&(b.own < 0.0)))
             .then(a.own.abs().total_cmp(&b.own.abs()))
     });
     let started = Instant::now();
     let budget = budget();
     let nearer = |now: f64, before: f64| (now - info.volume).abs() < (before - info.volume).abs();
     let mut guessed: Vec<(usize, String)> = Vec::new();
-    let mut number = 0;
+    let (mut number, mut bevels) = (0, 0);
+    let plain = if plan.rest.is_empty() {
+        ""
+    } else {
+        "; what no feature was found for is kept as plain solids with its roundings"
+    };
     for (k, group) in groups.iter().enumerate() {
-        let radius = plan::tidy(group.own.abs());
+        let radius = plan::tidy(group.bevel.map_or(group.own.abs(), |d| d[0]));
+        let (what, kind) = if group.bevel.is_some() {
+            ("chamfers", "chamfer")
+        } else {
+            ("roundings", "fillet")
+        };
+        let dressup = |made: usize, left: usize, why: &str| Dressup {
+            kind,
+            ..dressup(radius, made, left, why)
+        };
         if group.sharp.is_empty() {
             // Corners between roundings come back with them; alone they
             // have no edge to go on.
             if groups.iter().all(|g| g.sharp.is_empty()) {
                 r.notes
-                    .push(format!("roundings of {radius:.3} mm: no edge found"));
-                r.dressups
-                    .push(dressup(radius, 0, group.bare, ": no edge found"));
+                    .push(format!("{what} of {radius:.3} mm: no edge found{plain}"));
+                r.dressups.push(dressup(0, group.bare, ": no edge found"));
             }
             continue;
         }
         // Fillets of a large body can take minutes each.
         if started.elapsed() > budget || lab.out_of_time() {
             r.notes.push(format!(
-                "roundings of {radius:.3} mm: not tried, the others took too long"
+                "{what} of {radius:.3} mm: not tried, the others took too long"
             ));
             r.dressups.push(Dressup {
                 not_tried: true,
-                ..dressup(radius, 0, group.sharp.len(), ": the others took too long")
+                ..dressup(0, group.sharp.len(), ": the others took too long")
             });
             continue;
         }
         let shape = lab.shape(body)?;
         let (edges, none, done) = group.edges(&shape);
         trace(&format!(
-            "  fillets of {radius}: {} sharp edges, {} edges stand there, {none} have none, {done} are rounded; the body has {}",
+            "  {what} of {radius}: {} sharp edges, {} edges stand there, {none} have none, {done} are made; the body has {}",
             group.sharp.len(),
             edges.len(),
             shape.edges.len()
@@ -173,11 +230,10 @@ pub fn fillets(
         if edges.is_empty() {
             if none > 0 {
                 r.notes
-                    .push(format!("roundings of {radius:.3} mm: no edge found"));
+                    .push(format!("{what} of {radius:.3} mm: no edge found{plain}"));
             }
             if none + done > 0 {
                 r.dressups.push(dressup(
-                    radius,
                     done,
                     none,
                     if none > 0 { ": no edge found" } else { "" },
@@ -185,57 +241,102 @@ pub fn fillets(
             }
             continue;
         }
-        number += 1;
-        let parameter = format!("{label}_Fillet{number}");
+        let (stem, n) = if group.bevel.is_some() {
+            bevels += 1;
+            ("Chamfer", bevels)
+        } else {
+            number += 1;
+            ("Fillet", number)
+        };
+        let parameter = format!("{label}_{stem}{n}");
         if group.own < 0.0 {
             guessed.push((k, parameter));
             continue;
         }
         let mark = lab.mark();
+        // A chamfer of two distances has a parameter for each.
+        let second = group
+            .bevel
+            .filter(|d| !even(*d))
+            .map(|d| (format!("{parameter}_D2"), d[1]));
+        let mut parameters = vec![parameter.clone()];
         lab.run(
             json!({"cmd": "add_parameter", "name": parameter, "expression": format!("{radius} mm"),
-                       "group": label, "comment": "radius of the fillets"}),
+            "group": label, "comment": match (&group.bevel, &second) {
+                (None, _) => "radius of the fillets",
+                (Some(_), None) => "distance of the chamfers on both faces",
+                (Some(_), Some(_)) => "the smaller distance of the chamfers",
+            }}),
         )?;
-        let ids =
-            |edges: &[(usize, Vec<usize>)]| -> Vec<usize> { edges.iter().map(|e| e.0).collect() };
-        // Whether the fillet was made and is where the roundings were; one
-        // that is elsewhere is undone.
-        let fillet = |lab: &mut Lab,
-                      name: &str,
-                      edges: &[(usize, Vec<usize>)]|
-         -> Result<bool, String> {
-            let at = lab.mark();
-            let uid = lab.feature(
-                &format!("{label} fillets {name}"),
-                json!({"type": "fillet", "body": body, "edges": references(&shape, &ids(edges)), "radius": parameter}),
+        if let Some((name, d)) = &second {
+            lab.run(
+                json!({"cmd": "add_parameter", "name": name, "expression": format!("{} mm", plan::tidy(*d)),
+                       "group": label, "comment": "the larger distance of the chamfers"}),
             )?;
-            let good = restored(&lab.shape(body)?, &uid, &group.were(edges));
-            if !good {
-                lab.back(at)?;
+            parameters.push(name.clone());
+        }
+        let ids = |edges: &[Hit]| -> Vec<usize> { edges.iter().map(|e| e.edge).collect() };
+
+        // The feature, kept where it is sound and where the roundings
+        // were; else undone, with the reason.
+        let fillet = |lab: &mut Lab, name: &str, edges: &[Hit]| -> Result<(), String> {
+            let at = lab.mark();
+            let def = if group.bevel.is_some() {
+                let sized: Vec<(usize, [f64; 2])> = edges
+                    .iter()
+                    .map(|e| (e.edge, e.bevel.unwrap_or_default()))
+                    .collect();
+                let larger = second.as_ref().map_or(&parameter, |x| &x.0);
+                bevel_def(&shape, body, &sized, [json!(parameter), json!(larger)])
+            } else {
+                json!({"type": "fillet", "body": body, "edges": references(&shape, &ids(edges)), "radius": parameter})
+            };
+            let uid = lab.feature(&format!("{label} {kind}s {name}"), def)?;
+            let why = match doubt(lab, &uid)? {
+                Some(warning) => Some(warning),
+                None => {
+                    let after = lab.shape(body)?;
+                    let were = group.were(edges);
+                    if restored(&after, &uid, &were, &plan.roundings) {
+                        None
+                    } else {
+                        Some(NOT_THERE.to_owned())
+                    }
+                }
+            };
+            match why {
+                Some(why) => {
+                    lab.back(at)?;
+                    Err(why)
+                }
+                None => Ok(()),
             }
-            Ok(good)
+        };
+        let feature = |count: usize| Feature {
+            kind,
+            features: vec![kind.to_owned()],
+            parameters: parameters.clone(),
+            ..fillet_feature(&parameter, count)
         };
         let mut why;
         // All in one where that works: fillets that meet need each other.
-        match fillet(lab, &format!("{number}"), &edges) {
-            Ok(true) => {
-                r.features.push(fillet_feature(&parameter, edges.len()));
-                r.dressups
-                    .push(dressup(radius, edges.len() + done, none, ""));
+        match fillet(lab, &format!("{n}"), &edges) {
+            Ok(()) => {
+                r.features.push(feature(edges.len()));
+                r.dressups.push(dressup(edges.len() + done, none, ""));
                 if none > 0 {
                     r.notes.push(format!(
-                        "roundings of {radius:.3} mm: {none} edges stay sharp: no edge found"
+                        "{what} of {radius:.3} mm: {none} edges stay sharp: no edge found{plain}"
                     ));
                 }
                 continue;
             }
-            Ok(false) => why = ": the fillet is not where the rounding was".to_owned(),
             Err(e) => why = format!(": {e}"),
         }
         // Else the same edge of all in a row together, row after row.
-        let mut rows: Vec<(String, Vec<(usize, Vec<usize>)>)> = Vec::new();
+        let mut rows: Vec<(String, Vec<Hit>)> = Vec::new();
         for e in &edges {
-            let key = first_of_row(&shape.edges[e.0].name);
+            let key = first_of_row(&shape.edges[e.edge].name);
             match rows.iter_mut().find(|x| x.0 == key) {
                 Some(x) => x.1.push(e.clone()),
                 None => rows.push((key, vec![e.clone()])),
@@ -243,39 +344,42 @@ pub fn fillets(
         }
         let mut count = 0;
         if rows.len() > 1 {
-            for (n, (_, row)) in rows.iter().enumerate() {
+            for (i, (_, row)) in rows.iter().enumerate() {
                 if started.elapsed() > budget || lab.out_of_time() {
                     why = ": the others took too long".to_owned();
                     break;
                 }
-                match fillet(lab, &format!("{number}.{}", n + 1), row) {
-                    Ok(true) => count += row.len(),
-                    Ok(false) => why = ": the fillet is not where the rounding was".to_owned(),
+                match fillet(lab, &format!("{n}.{}", i + 1), row) {
+                    Ok(()) => count += row.len(),
                     Err(e) => why = format!(": {e}"),
                 }
             }
         }
         trace(&format!(
-            "  fillets of {radius}: {count} of {} edges made in {} rows{why}",
+            "  {what} of {radius}: {count} of {} edges made in {} rows{why}",
             edges.len(),
             rows.len()
         ));
         let left = edges.len() - count + none;
         if count > 0 {
-            r.features.push(fillet_feature(&parameter, count));
-            r.dressups.push(dressup(radius, count + done, left, &why));
+            r.features.push(feature(count));
+            r.dressups.push(dressup(count + done, left, &why));
             if left > 0 {
                 r.notes.push(format!(
-                    "roundings of {radius:.3} mm: {left} edges stay sharp{why}"
+                    "{what} of {radius:.3} mm: {left} edges stay sharp{why}"
                 ));
             }
             continue;
         }
         lab.back(mark)?;
-        number -= 1;
+        if group.bevel.is_some() {
+            bevels -= 1;
+        } else {
+            number -= 1;
+        }
         r.notes
-            .push(format!("roundings of {radius:.3} mm stay sharp{why}"));
-        r.dressups.push(dressup(radius, done, left, &why));
+            .push(format!("{what} of {radius:.3} mm stay sharp{why}"));
+        r.dressups.push(dressup(done, left, &why));
     }
     if guessed.is_empty() {
         return Ok(());
@@ -283,6 +387,15 @@ pub fn fillets(
     // Radii the faces did not tell: the guesses, all larger or smaller by
     // one factor until the volume is the imported body's. What a rounding
     // takes grows with the square of its radius.
+    // A fitted chamfer's name, after those of the known ones.
+    let flat = |parameter: &str| -> String {
+        let n: usize = parameter
+            .rsplit("Fillet")
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        format!("{label}_Chamfer{}", n + bevels)
+    };
     let shape = lab.shape(body)?;
     let sharp = lab.volume(body)?;
     let wanted = info.volume - sharp;
@@ -308,12 +421,12 @@ pub fn fillets(
                 }
                 let group = &groups[*k];
                 let (edges, _, _) = group.edges(&shape);
-                let edges: Vec<usize> = edges.iter().map(|e| e.0).collect();
+                let edges: Vec<usize> = edges.iter().map(|e| e.edge).collect();
                 let radius = plan::tidy(group.own.abs() * factor);
                 let at = lab.mark();
                 let number = parameter.rsplit("Fillet").next().unwrap_or_default();
                 let (parameter, title, def) = if chamfer {
-                    let parameter = parameter.replace("Fillet", "Chamfer");
+                    let parameter = flat(parameter);
                     let def = json!({"type": "chamfer", "body": body, "edges": references(&shape, &edges),
                                      "size": {"type": "equal_distance", "distance": parameter}});
                     (parameter, format!("{label} chamfers {number}"), def)
@@ -389,7 +502,7 @@ pub fn fillets(
         let radius = plan::tidy(group.own.abs() * factor);
         if made && !out.contains(k) {
             if chamfer {
-                let mut f = fillet_feature(&parameter.replace("Fillet", "Chamfer"), edges.len());
+                let mut f = fillet_feature(&flat(parameter), edges.len());
                 (f.kind, f.features) = ("chamfer", vec!["chamfer".to_owned()]);
                 r.features.push(f);
                 let mut d = dressup(radius, edges.len() + done, none, "");

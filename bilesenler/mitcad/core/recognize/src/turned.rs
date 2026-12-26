@@ -555,6 +555,89 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
     }
 }
 
+/// The strips that may be chamfers, each with its width: narrow flat
+/// faces and parts of cones with two long edges to two walls and short
+/// ends. Not a cone about the axis (a line of the turned outline), not a
+/// cone that goes all the way
+/// round its own line (a countersink, the bevelled rim of a pin: a line of
+/// that tool's outline), not a flat strip square to a flat wall beside it
+/// (a step), between two parallel ones (the end of a sheet) or tangent to
+/// a cylinder beside it (the flat of a wall with a round end).
+pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
+    let (lo, hi) = shape.bounds();
+    let narrow = 0.03 * norm(sub(hi, lo));
+    let mut found = Vec::new();
+    for f in &shape.faces {
+        let w = width(shape, f);
+        if w >= narrow || f.edges.len() < 3 {
+            continue;
+        }
+        let edges = || f.edges.iter().map(|&e| &shape.edges[e]);
+        let flat = match f.surface {
+            Surface::Plane { normal, .. } => Some(normal),
+            Surface::Cone { axis: own, .. }
+                if !axis.same_line(own.origin, own.dir)
+                    && !edges().any(|e| e.seam() || e.full_circle()) =>
+            {
+                None
+            }
+            _ => continue,
+        };
+        let longest = edges().map(|e| e.length).fold(0.0, f64::max);
+        let long: Vec<&Edge> = edges().filter(|e| e.length > 0.5 * longest).collect();
+        // Its ends are short beside them.
+        let ends: f64 = edges()
+            .filter(|e| e.length <= 0.5 * longest)
+            .map(|e| e.length)
+            .sum();
+        if long.len() != 2 || ends > 0.5 * (long[0].length + long[1].length) {
+            continue;
+        }
+        let beside: Vec<usize> = long
+            .iter()
+            .flat_map(|e| e.faces.iter().copied().filter(|&o| o != f.index))
+            .collect();
+        if beside.len() != 2 || beside[0] == beside[1] {
+            continue;
+        }
+        if let Some(normal) = flat {
+            let walls: Vec<Vec3> = beside
+                .iter()
+                .filter_map(|&o| match shape.faces[o].surface {
+                    Surface::Plane { normal, .. } => Some(normal),
+                    _ => None,
+                })
+                .collect();
+            // Square to a wall or level with it: a step, a part of it.
+            if walls.iter().any(|n| {
+                let c = dot(normal, *n).abs();
+                !(0.05..0.9986).contains(&c)
+            }) {
+                continue;
+            }
+            if walls.len() == 2 && norm(cross(walls[0], walls[1])) < 5.0 * ANGULAR {
+                continue;
+            }
+            // Going on smoothly into a round wall: a wall's flat part.
+            if long.iter().zip(&beside).any(|(e, &o)| {
+                e.line
+                    && match shape.faces[o].surface {
+                        Surface::Cylinder { axis: own, radius } => {
+                            own.square(normal)
+                                && (dot(sub(own.origin, e.start), normal).abs() - radius).abs()
+                                    < 5.0 * LINEAR
+                        }
+                        _ => false,
+                    }
+            }) {
+                continue;
+            }
+        }
+        found.push((f.index, w));
+    }
+    found
+}
+
 /// The direction all the faces run along (planes and cylinders contain
 /// it), the axis' own first.
 pub fn common_direction(shape: &Shape, faces: &[usize], axis: &Axis) -> Option<Vec3> {
