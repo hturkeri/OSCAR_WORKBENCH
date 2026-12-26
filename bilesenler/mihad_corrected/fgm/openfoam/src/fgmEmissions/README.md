@@ -13,7 +13,7 @@ fgmEmissions
 {
     type            fgmEmissions;
     libs            ("libfgmEmissions.dll");       // Linux: libfgmEmissions.so
-    executeControl  writeTime;                     // zamana bağlı çözücüde timeStep
+    executeControl  onEnd;                         // zamana bağlı çözücüde timeStep
     writeControl    writeTime;
     NO              yes;
     CO              yes;
@@ -24,7 +24,7 @@ fgmEmissions
 
 Bitmiş bir sonuç için çözücüyü başlatmadan: `fgmEmissionFoam -latestTime`. Paralelde `-parallel`.
 
-- Kararlı çözücü: denklemler her kayıtta yakınsayana kadar çözülür (denenen vakalarda 21-24 iterasyon).
+- Kararlı çözücü: denklemler her kayıtta ve koşunun sonunda yakınsayana kadar çözülür (denenen vakalarda 21-24 iterasyon).
 - Zamana bağlı çözücü: her zaman adımında bir adım ilerler. NO sıfırdan (ya da son kayıttan) başlar; çıkıştaki değer gazın
   odada kalma süresi geçmeden anlamlı değildir. Başlangıç alanı için önce kararlı sonuç kullanın.
 - Çıktı: `YNO_emis`, `YHCN_emis`, `YCO_emis` ve `postProcessing/fgmEmissions/<zaman>/fgmEmissions.dat`

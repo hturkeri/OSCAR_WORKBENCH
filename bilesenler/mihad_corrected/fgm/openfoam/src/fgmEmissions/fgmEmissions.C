@@ -311,8 +311,9 @@ const volScalarField& fgmEmissions::field(const word& name) const
     return mesh_.lookupObject<volScalarField>(name);
 }
 
-autoPtr<volScalarField> fgmEmissions::newField(const word& name) const
+volScalarField* fgmEmissions::newField(const word& name) const
 {
+    if (auto* old = mesh_.getObjectPtr<volScalarField>(name)) return old;
     const volScalarField& Z = field("Zmean");
     wordList types(Z.boundaryField().types());
     forAll(types, p)
@@ -322,7 +323,8 @@ autoPtr<volScalarField> fgmEmissions::newField(const word& name) const
           : Z.boundaryField()[p].fixesValue() ? "fixedValue" : "zeroGradient";
     }
     IOobject io(name, time_.timeName(), mesh_, IOobject::NO_READ, IOobject::AUTO_WRITE);
-    autoPtr<volScalarField> result(new volScalarField(io, mesh_, dimensionedScalar(dimless, 0), types));
+    auto* result = new volScalarField(io, mesh_, dimensionedScalar(dimless, 0), types);
+    regIOobject::store(result);
     IOobject saved(name, time_.timeName(), mesh_, IOobject::MUST_READ, IOobject::NO_WRITE, false);
     if (saved.typeHeaderOk<volScalarField>(true))
     {
