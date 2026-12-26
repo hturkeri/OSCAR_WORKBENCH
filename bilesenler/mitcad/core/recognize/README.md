@@ -576,6 +576,37 @@ of all roundings (`plan.roundings`: 65 of the 67 s of the plan of
 booleans of two whole bodies that find the lumps (`plan.lumps`) and
 confirm a tool that touches nothing (`Lab::overlap` in `plan.tools`).
 
+The reading of other bases only as far as they can be simpler, the
+shares and the order of the check, measured the same way (the converter
+before and after at the same time on each case, load 15 to 28, so the
+seconds are 4 to 8 times those of an idle machine; the calls do not
+depend on the load):
+
+| case | calls before / after | before, s | after, s |
+|---|---|---|---|
+| a combustor flow volume of one body (11 rows of jets, a group of vanes) | 4457 / 2163 | 1339.7 | 1072.1 |
+| `flowvol_swirler_double` | 4120 / 3387 | 23.7 | 14.3 (not at the same time) |
+| `flowvol_swirler_radial` | 2823 / 2471 | 119.1 | 119.3 |
+| `assy_reverse_flow_full` | 2231 / 2219 | 527.4 | 521.2 |
+| `assy_reverse_flow_sector_45` | 2058 / 2046 | 173.8 | 174.9 |
+| `assy_straight_annular_full` | 2111 / 2103 | 292.5 | 288.1 |
+| `effusion_staggered` | 515 / 513 | 127.6 | 122.5 |
+| `double_wall_impingement` | 516 / 512 | 53.5 | 50.8 |
+| `slots_rect_rounded` | 223 / 221 | 51.4 | 51.3 |
+| `fillet_vane_roots` | 307 / 305 | 32.1 | 31.8 |
+
+The same features, tiers, parameters and differences on both sides. It
+gains where a second base was read to the end and thrown away (flow
+volumes with a group: the plan of the first went from 4043 calls to
+1752, the check from 12 to 9) and next to nothing elsewhere: the solid
+parts of the corpus spend their time in a few booleans of whole bodies
+that each tell something nothing else tells (one `delete_face` of all
+roundings, the cut that finds the lumps, the common volume of a tool
+that fits and the body, the pattern of the build). A trial that asked
+the cut of a tool and the body before their plain common volume was
+taken back: it saved the plain one where a tool fits and cost a cut,
+many times dearer, for every tool that does not.
+
 ## The report
 
 `Report` (JSON, `--report`, the `report` of the model commands), version 2.
