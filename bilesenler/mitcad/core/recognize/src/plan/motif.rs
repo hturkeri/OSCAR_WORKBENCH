@@ -247,6 +247,48 @@ impl Motif {
             inside: vec![self.inside],
         }
     }
+    /// Where the first one starts on its level and how wide it is there.
+    pub fn foot(&self) -> (f64, f64) {
+        let (a, b) = (
+            self.chain[0].start()[self.way],
+            self.chain[self.chain.len() - 1].end()[self.way],
+        );
+        (a.min(b), (a - b).abs())
+    }
+    /// The length the row stands on: the stretch of the envelope's lines
+    /// on the motif's level that holds all of the row, from where to
+    /// where along the motif's coordinate. None where no such stretch
+    /// holds it.
+    pub fn length(&self, envelope: &Profile) -> Option<(f64, f64)> {
+        let (w, o) = (self.way, 1 - self.way);
+        let mut pieces: Vec<(f64, f64)> = envelope
+            .curves
+            .iter()
+            .filter(|c| {
+                c.curve == Curve::Line
+                    && (c.a[o] - self.level).abs() < SAME
+                    && (c.b[o] - self.level).abs() < SAME
+            })
+            .map(|c| (c.a[w].min(c.b[w]), c.a[w].max(c.b[w])))
+            .collect();
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut joined: Vec<(f64, f64)> = Vec::new();
+        for p in pieces {
+            match joined.last_mut() {
+                Some(last) if p.0 <= last.1 + SAME => last.1 = last.1.max(p.1),
+                _ => joined.push(p),
+            }
+        }
+        let (start, width) = self.foot();
+        let (lo, hi) = if self.pitch >= 0.0 {
+            (start, start + self.pitch * (self.count - 1) as f64 + width)
+        } else {
+            (start + self.pitch * (self.count - 1) as f64, start + width)
+        };
+        joined
+            .into_iter()
+            .find(|(a, b)| *a <= lo + SAME && hi <= *b + SAME)
+    }
     /// How far it reaches from the level, with its sign.
     pub fn height(&self) -> f64 {
         let o = 1 - self.way;
@@ -740,6 +782,22 @@ mod tests {
         }
         p.push([0.0, 34.0]);
         outline(&p)
+    }
+
+    #[test]
+    fn a_row_of_teeth_stands_on_a_length_of_the_envelope() {
+        // Five teeth 2 wide, 5 apart from 4, on the level from 0 to 30.
+        let s = split(&labyrinth(5), &[0]).unwrap();
+        let m = &s.motifs[0];
+        let (start, width) = m.foot();
+        assert!((start - 4.0).abs() < 1e-9 && (width - 2.0).abs() < 1e-9);
+        let (lo, hi) = m.length(&s.envelope).unwrap();
+        assert!(lo.abs() < 1e-9 && (hi - 30.0).abs() < 1e-9);
+        // 4 before the first, 4 after the last: centred on it.
+        assert_eq!(
+            crate::plan::rows::centred(start, m.pitch, m.count, (lo, hi - width)),
+            Some(4.0)
+        );
     }
 
     #[test]

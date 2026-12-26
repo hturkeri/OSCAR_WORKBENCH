@@ -228,6 +228,28 @@ pub fn field(rows: &[(f64, f64)], count: usize) -> Option<(Vec<usize>, f64, f64)
     Some((order, pitch, stagger))
 }
 
+/// How near the two margins of a row on a length are to be equal, in mm:
+/// what a value of the file is rounded to.
+pub const MARGIN: f64 = 2e-5;
+
+/// The margin a row keeps to both ends of the length it is on, where the
+/// two are equal: `count` places `pitch` apart from `first`, the length
+/// from `lo` to `hi`. None where the row is not centred on the length,
+/// reaches past it or is one place alone.
+pub fn centred(first: f64, pitch: f64, count: usize, (lo, hi): (f64, f64)) -> Option<f64> {
+    if count < 2 || pitch <= 0.0 {
+        return None;
+    }
+    let last = first + pitch * (count - 1) as f64;
+    let (before, after) = (first - lo, hi - last);
+    ((before - after).abs() < MARGIN && before > -MARGIN).then_some(before.max(0.0))
+}
+
+/// Whether one more place of such a row lies past the end of its length.
+pub fn past_end(first: f64, pitch: f64, count: usize, hi: f64) -> bool {
+    first + pitch * count as f64 > hi + MARGIN
+}
+
 /// The share of a ring's places that may be missing and it is still one
 /// ring.
 pub const GAPS: f64 = 0.4;
@@ -869,6 +891,23 @@ mod tests {
         let mut off = rows.clone();
         off[4].1 += 0.2 * step;
         assert!(field(&off, 36).is_none());
+    }
+
+    #[test]
+    fn a_row_with_equal_margins_is_centred_on_its_length() {
+        // Five bolts 15 apart from 10 on a length of 80: 10 at each end.
+        assert_eq!(centred(10.0, 15.0, 5, (0.0, 80.0)), Some(10.0));
+        // Three holes 12 apart from -12 in a part from -20 to 20.
+        assert_eq!(centred(-12.0, 12.0, 3, (-20.0, 20.0)), Some(8.0));
+        // Ribs 15 apart from 10 on 68 (their width taken off): 10 and 13.
+        assert_eq!(centred(10.0, 15.0, 4, (0.0, 68.0)), None);
+        // From end to end: no margin. Past the ends, one alone: none.
+        assert_eq!(centred(0.0, 10.0, 4, (0.0, 30.0)), Some(0.0));
+        assert_eq!(centred(-5.0, 10.0, 5, (0.0, 30.0)), None);
+        assert_eq!(centred(15.0, 10.0, 1, (0.0, 30.0)), None);
+        // One more rib would start at 70, past 68; a hole at 68 of 70 not.
+        assert!(past_end(10.0, 15.0, 4, 68.0));
+        assert!(!past_end(24.0, 11.0, 4, 70.0));
     }
 
     #[test]

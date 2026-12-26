@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::arrangement::{Curve, P2};
 use crate::plan::base::{extruded_body, turned_body};
 use crate::plan::motif::{self, Motif};
+use crate::plan::rows::{centred, past_end};
 use crate::plan::{Plane, Profile, entities, tidy};
 use crate::turned::Frame;
 
@@ -168,23 +169,50 @@ impl Builder<'_, '_> {
                        "operation": if m.adds { "join" } else { "cut" }, "participants": self.pieces,
                        "axis": {"origin": frame.axis.origin, "direction": frame.axis.dir}}),
             )?;
+            // A row with equal margins to both ends of the length it
+            // stands on is spaced between them: one more lies on it too.
+            let (start, width) = m.foot();
+            let own = |b: &Self, v: &str| {
+                let name = format!("{}_{stem}_{v}", b.prefix);
+                b.made.parameters[from[0]..].contains(&name).then_some(name)
+            };
+            let on = m.length(envelope).filter(|_| m.pitch > 0.0);
+            let fits = on.and_then(|(lo, hi)| {
+                let margin = centred(start, m.pitch, m.count, (lo, hi - width))?;
+                Some((margin, lo, hi, own(self, "X")?, own(self, "W")?))
+            });
+            let past = on.is_some_and(|(_, hi)| past_end(start, m.pitch, m.count, hi - width));
             let n = self.parameter(
                 &format!("{stem}_N"),
                 format!("{}", m.count),
-                "how many along the axis",
+                if fits.is_none() && past {
+                    "how many along the axis: one more lies past the end of the part \
+                     (the row is not centred on its length, its pitch is kept)"
+                } else {
+                    "how many along the axis"
+                },
             )?;
-            let pitch = self.length(
-                &format!("{stem}_Pitch"),
-                m.pitch,
-                "from one to the next along the axis",
-            )?;
+            let (distance, by) = match fits {
+                Some((margin, lo, hi, x, w)) => (
+                    self.margins((&stem, ""), margin, (lo, hi), &x, Some(&w), None)?,
+                    "extent",
+                ),
+                None => (
+                    self.length(
+                        &format!("{stem}_Pitch"),
+                        m.pitch,
+                        "from one to the next along the axis",
+                    )?,
+                    "spacing",
+                ),
+            };
             self.feature(
                 &format!("{stem} row"),
                 json!({"type": "rectangular_pattern",
                        "objects": {"type": "features", "features": [seed]},
                        "direction1": {"axis": {"origin": frame.axis.origin, "direction": frame.axis.dir},
-                                      "quantity": n, "distance": pitch},
-                       "distance_type": "spacing"}),
+                                      "quantity": n, "distance": distance},
+                       "distance_type": by}),
             )?;
             let made = self.made.since(from);
             self.counted.push(Counted {

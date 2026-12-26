@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 use serde_json::json;
 
-use crate::plan::rows::{GAPS, near};
+use crate::plan::rows::{GAPS, centred, near, past_end};
 use crate::plan::{Places, Row};
 use crate::tools::{Seat, Seeds};
 use crate::turned::Frame;
@@ -160,6 +160,79 @@ impl Builder<'_, '_> {
             .cloned()
     }
 
+    /// A place along the axis as an expression: the base's own value of
+    /// it where its sketch has one, else the number.
+    pub(super) fn along(&self, v: f64) -> String {
+        let t = crate::plan::tidy(v);
+        self.dress
+            .known
+            .iter()
+            .find(|(way, value, _)| *way == 0 && *value == t)
+            .map_or_else(|| format!("{t} mm"), |(_, _, p)| p.clone())
+    }
+
+    /// The values of a row that keeps equal margins to both ends of the
+    /// length `lo..hi` it is on: `<label>_Margin`, and `<label>_Span`
+    /// (both with `tail`, the number of the direction where the row has
+    /// two)
+    /// from its first place to its last as what the margins (and `width`,
+    /// what one takes of the length) leave of the length, so that
+    /// another count spaces the row anew between the same margins.
+    /// `start`: the parameter of the first one's place, which then is
+    /// the length's start and the margin. `length`: the length as an
+    /// expression where it is a value of its own (how far a pushed base
+    /// goes), else the base's values of its ends are taken.
+    pub(super) fn margins(
+        &mut self,
+        (label, tail): (&str, &str),
+        margin: f64,
+        (lo, hi): (f64, f64),
+        start: &str,
+        width: Option<&str>,
+        length: Option<String>,
+    ) -> Result<String, String> {
+        let gap = self.length(
+            &format!("{label}_Margin{tail}"),
+            margin,
+            "from each end of the length the row is on to the row: it is centred on it",
+        )?;
+        let from = self.along(lo);
+        let length = length.unwrap_or_else(|| {
+            if lo == 0.0 {
+                self.along(hi)
+            } else {
+                format!("({} - {from})", self.along(hi))
+            }
+        });
+        let first = if lo == 0.0 {
+            gap.clone()
+        } else {
+            format!("{from} + {gap}")
+        };
+        self.lab
+            .run(json!({"cmd": "set_parameter", "name": start, "expression": first}))?;
+        let width = width.map_or_else(String::new, |w| format!(" - {w}"));
+        self.parameter(
+            &format!("{label}_Span{tail}"),
+            format!("{length} - 2 * {gap}{width}"),
+            "from the first to the last: what the margins leave of the length, whatever the count",
+        )
+    }
+
+    /// The value of a parameter as the document has it (mm, radians).
+    pub(super) fn value_of(&mut self, name: &str) -> Result<f64, String> {
+        let list = self.lab.cad.query(&json!({"query": "parameters"}))?;
+        let list = list
+            .as_array()
+            .or_else(|| list["parameters"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        list.iter()
+            .find(|p| p["name"] == name)
+            .and_then(|p| p["value"].as_f64())
+            .ok_or_else(|| format!("{name} has no value"))
+    }
+
     /// A field: the seed, its copies along the axis and all of them round
     /// it. With a stagger a second seed one pitch on, turned by the share
     /// of the angle between two places, and each seed's copies two pitches
@@ -243,11 +316,48 @@ impl Builder<'_, '_> {
                 "how many along the axis"
             },
         )?;
-        let step = self.length(
-            &format!("{name}_{}", if grid { "Pitch1" } else { "Pitch" }),
-            pitch,
-            "from one to the next",
-        )?;
+        // A row along the axis that keeps equal margins to the base's two
+        // ends is spaced between them: its span is a value, not its
+        // pitch, and one more place lies in the part.
+        let fits = if across || stagger != 0.0 || !skipped.is_empty() || rows < 2 {
+            None
+        } else {
+            match (self.reach, shared.get(1).cloned()) {
+                (Some((lo, hi, pushed)), Some(x)) => {
+                    let first = self.value_of(&x)?;
+                    centred(first, pitch, rows, (lo, hi)).map(|m| (m, lo, hi, pushed, x))
+                }
+                _ => None,
+            }
+        };
+        let rings = match (&fits, self.reach, shared.get(1).cloned()) {
+            (None, Some((_, hi, _)), Some(x))
+                if !across && rows >= 2 && past_end(self.value_of(&x)?, pitch, rows, hi) =>
+            {
+                self.lab.run(json!({"cmd": "set_parameter", "name": rings,
+                    "comment": "how many along the axis: one more lies past the end of the part \
+                                (the row is not centred on it, its pitch is kept)"}))?;
+                rings
+            }
+            _ => rings,
+        };
+        let (step, by) = match fits {
+            Some((margin, lo, hi, pushed, x)) => {
+                let height = format!("{}_H", self.prefix);
+                let length = (pushed && self.made.parameters.contains(&height)).then_some(height);
+                let tail = if grid { "1" } else { "" };
+                let span = self.margins((name, tail), margin, (lo, hi), &x, None, length)?;
+                (span, "extent")
+            }
+            None => (
+                self.length(
+                    &format!("{name}_{}", if grid { "Pitch1" } else { "Pitch" }),
+                    pitch,
+                    "from one to the next",
+                )?,
+                "spacing",
+            ),
+        };
         let axis = if across {
             json!({"origin": frame.axis.origin, "direction": side()?})
         } else {
@@ -261,6 +371,13 @@ impl Builder<'_, '_> {
                 "how many rows side by side",
             )?;
             let d = self.length(&format!("{name}_Pitch2"), beside.1, "from row to row")?;
+            // Where the first direction is told by its span, this one is
+            // too: from its first row to its last.
+            let d = if by == "extent" {
+                format!("({n} - 1) * {d}")
+            } else {
+                d
+            };
             Some(
                 json!({"axis": {"origin": frame.axis.origin, "direction": direction},
                         "quantity": n, "distance": d}),
@@ -272,7 +389,7 @@ impl Builder<'_, '_> {
             let mut def = json!({"type": "rectangular_pattern",
                    "objects": {"type": "features", "features": features},
                    "direction1": {"axis": axis, "quantity": quantity, "distance": distance},
-                   "distance_type": "spacing"});
+                   "distance_type": by});
             if let Some(second) = &second {
                 def["direction2"] = second.clone();
             }

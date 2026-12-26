@@ -139,6 +139,9 @@ pub struct Builder<'l, 'a> {
     /// Where the body's sector starts and ends, where it is one, and the
     /// axis it is about.
     pub span: Option<(f64, f64, crate::geom::Axis)>,
+    /// From where to where the base goes along its axis, and whether it
+    /// is pushed along it (else turned about it).
+    pub reach: Option<(f64, f64, bool)>,
     /// The parameter of how many such sectors make the whole turn, and
     /// its value: where a whole number of them does.
     pub sectors: Option<(String, usize)>,
@@ -165,6 +168,7 @@ impl<'l, 'a> Builder<'l, 'a> {
             counted: Vec::new(),
             sector_values: None,
             span: None,
+            reach: None,
             sectors: None,
         }
     }
@@ -324,6 +328,19 @@ impl Builder<'_, '_> {
         if let Some((from, to, _)) = self.span {
             self.sector_span(from, to)?;
         }
+        self.reach = match &plan.base {
+            crate::plan::Base::Turned { profile, .. } => {
+                let ends = profile
+                    .curves
+                    .iter()
+                    .flat_map(|c| [c.a[0], c.b[0], c.at(0.5)[0]])
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
+                        (l.min(v), h.max(v))
+                    });
+                (ends.0 < ends.1).then_some((ends.0, ends.1, false))
+            }
+            crate::plan::Base::Extruded { from, to, .. } => Some((*from, *to, true)),
+        };
         plan.base.build(self)?;
         let mut base = self.made.since(start);
         let mut failed = Vec::new();
