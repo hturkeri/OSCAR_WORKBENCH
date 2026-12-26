@@ -555,6 +555,199 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
     }
 }
 
+/// The strips that may be chamfers, each with its width: narrow flat
+/// faces and parts of cones with two long edges to two walls and short
+/// ends. Not a cone about the axis (a line of the turned outline), not a
+/// cone that goes all the way
+/// round its own line (a countersink, the bevelled rim of a pin: a line of
+/// that tool's outline), not a flat strip square to a flat wall beside it
+/// (a step), between two parallel ones (the end of a sheet) or tangent to
+/// a cylinder beside it (the flat of a wall with a round end).
+pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
+    let (lo, hi) = shape.bounds();
+    let narrow = 0.03 * norm(sub(hi, lo));
+    let mut found = Vec::new();
+    for f in &shape.faces {
+        let w = width(shape, f);
+        if w >= narrow || f.edges.len() < 3 {
+            continue;
+        }
+        let edges = || f.edges.iter().map(|&e| &shape.edges[e]);
+        let flat = match f.surface {
+            Surface::Plane { normal, .. } => Some(normal),
+            Surface::Cone { axis: own, .. }
+                if !axis.same_line(own.origin, own.dir)
+                    && !edges().any(|e| e.seam() || e.full_circle()) =>
+            {
+                None
+            }
+            _ => continue,
+        };
+        let longest = edges().map(|e| e.length).fold(0.0, f64::max);
+        let long: Vec<&Edge> = edges().filter(|e| e.length > 0.5 * longest).collect();
+        // Its ends are short beside them.
+        let ends: f64 = edges()
+            .filter(|e| e.length <= 0.5 * longest)
+            .map(|e| e.length)
+            .sum();
+        if long.len() != 2 || ends > 0.5 * (long[0].length + long[1].length) {
+            continue;
+        }
+        let beside: Vec<usize> = long
+            .iter()
+            .flat_map(|e| e.faces.iter().copied().filter(|&o| o != f.index))
+            .collect();
+        if beside.len() != 2 || beside[0] == beside[1] {
+            continue;
+        }
+        if let Some(normal) = flat {
+            let walls: Vec<Vec3> = beside
+                .iter()
+                .filter_map(|&o| match shape.faces[o].surface {
+                    Surface::Plane { normal, .. } => Some(normal),
+                    _ => None,
+                })
+                .collect();
+            // Square to a wall or level with it: a step, a part of it.
+            if walls.iter().any(|n| {
+                let c = dot(normal, *n).abs();
+                !(0.05..0.9986).contains(&c)
+            }) {
+                continue;
+            }
+            if walls.len() == 2 && norm(cross(walls[0], walls[1])) < 5.0 * ANGULAR {
+                continue;
+            }
+            // Going on smoothly into a round wall: a wall's flat part.
+            if long.iter().zip(&beside).any(|(e, &o)| {
+                e.line
+                    && match shape.faces[o].surface {
+                        Surface::Cylinder { axis: own, radius } => {
+                            own.square(normal)
+                                && (dot(sub(own.origin, e.start), normal).abs() - radius).abs()
+                                    < 5.0 * LINEAR
+                        }
+                        _ => false,
+                    }
+            }) {
+                continue;
+            }
+        }
+        found.push((f.index, w));
+    }
+    found
+}
+
+/// The free-form strips that may be roundings whose radius changes along
+/// the edge: two ends that are arcs of unlike radii, each with its centre
+/// and radius, and long edges to two walls between them.
+pub fn tapered(shape: &Shape) -> Vec<(usize, [(Vec3, f64); 2])> {
+    let mut found = Vec::new();
+    for f in &shape.faces {
+        if f.surface != Surface::Other {
+            continue;
+        }
+        let edges = || f.edges.iter().map(|&e| &shape.edges[e]);
+        let ends: Vec<(Vec3, f64)> = edges()
+            .filter(|e| !e.full_circle() && !e.seam())
+            .filter_map(|e| e.circle.map(|(c, r, _)| (c, r)))
+            .collect();
+        if ends.len() != 2 || (ends[0].1 - ends[1].1).abs() < 1e-3 * ends[0].1.max(ends[1].1) {
+            continue;
+        }
+        // The edges between the ends lead to two walls.
+        let mut walls: Vec<usize> = edges()
+            .filter(|e| e.circle.is_none())
+            .flat_map(|e| e.faces.iter().copied().filter(|&o| o != f.index))
+            .collect();
+        walls.sort_unstable();
+        walls.dedup();
+        if walls.len() != 2 {
+            continue;
+        }
+        found.push((f.index, [ends[0], ends[1]]));
+    }
+    found
+}
+
+/// How far a point is off a surface; none for a free-form one.
+pub fn off(surface: &Surface, p: Vec3) -> Option<f64> {
+    match surface {
+        Surface::Plane { origin, normal } => Some(dot(sub(p, *origin), *normal).abs()),
+        Surface::Cylinder { axis, radius } => Some((axis.distance(p) - radius).abs()),
+        Surface::Sphere { center, radius } => Some((norm(sub(p, *center)) - radius).abs()),
+        _ => None,
+    }
+}
+
+/// The free-form strips that may be a bead laid along an edge (a weld
+/// seam): a round tube about the edge two walls meet in. Its strips hang
+/// together at arcs of one radius, the tube's, whose centres are on both
+/// walls, where a fillet's are the radius off them; the other edges lead
+/// to the two walls. Each bead with its faces and its radius.
+pub fn beads(shape: &Shape) -> Vec<(Vec<usize>, f64)> {
+    // The arcs a free-form face ends in at another, or at itself.
+    let free = |f: usize| shape.faces[f].surface == Surface::Other;
+    let arcs = |f: &Face| -> Vec<(usize, Vec3, f64)> {
+        f.edges
+            .iter()
+            .filter_map(|&e| {
+                let edge = &shape.edges[e];
+                let (c, r, _) = edge.circle?;
+                (!edge.full_circle() && edge.faces.iter().all(|&o| free(o))).then_some((e, c, r))
+            })
+            .collect()
+    };
+    let mut found: Vec<(Vec<usize>, f64)> = Vec::new();
+    let mut seen = vec![false; shape.faces.len()];
+    for f in &shape.faces {
+        if seen[f.index] || !free(f.index) || arcs(f).is_empty() {
+            continue;
+        }
+        // All that hangs together at such arcs.
+        let (mut group, mut next) = (vec![f.index], 0);
+        seen[f.index] = true;
+        while next < group.len() {
+            for (e, _, _) in arcs(&shape.faces[group[next]]) {
+                for &o in &shape.edges[e].faces {
+                    if !seen[o] {
+                        seen[o] = true;
+                        group.push(o);
+                    }
+                }
+            }
+            next += 1;
+        }
+        let ends: Vec<(Vec3, f64)> = group
+            .iter()
+            .flat_map(|&g| arcs(&shape.faces[g]))
+            .map(|(_, c, r)| (c, r))
+            .collect();
+        let radius = ends[0].1;
+        if ends.iter().any(|x| (x.1 - radius).abs() > 1e-3 * radius) {
+            continue;
+        }
+        let mut walls: Vec<usize> = group
+            .iter()
+            .flat_map(|&g| &shape.faces[g].edges)
+            .flat_map(|&e| shape.edges[e].faces.iter().copied())
+            .filter(|o| !group.contains(o))
+            .collect();
+        walls.sort_unstable();
+        walls.dedup();
+        let on_walls = ends.iter().all(|(c, _)| {
+            walls
+                .iter()
+                .all(|&w| off(&shape.faces[w].surface, *c).is_none_or(|d| d < 0.01 * radius))
+        });
+        if walls.len() == 2 && on_walls {
+            group.sort_unstable();
+            found.push((group, radius));
+        }
+    }
+    found
+}
+
 /// The direction all the faces run along (planes and cylinders contain
 /// it), the axis' own first.
 pub fn common_direction(shape: &Shape, faces: &[usize], axis: &Axis) -> Option<Vec3> {

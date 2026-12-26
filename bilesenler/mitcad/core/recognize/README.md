@@ -28,9 +28,9 @@ with trial features that are undone again.
    axis and most of whose area runs along or lies across a direction is
    tried as a profile pushed along that direction first ("Bases and
    prisms").
-2. **Roundings** that are not turned about the axis are taken off
-   (`delete_face`) and come back as fillets at the end ("Fillets, chamfers
-   and turned outlines").
+2. **Roundings, chamfers and beads** that are not turned about the axis
+   are taken off (`delete_face`) and come back as fillets, chamfers and
+   pipes at the end ("Fillets, chamfers and turned outlines").
 3. **Areas** (`arrangement.rs`): the meridian curves of the faces turned
    about the axis, and the axis, part the meridian plane into areas (for a
    pushed base: the walls along the direction part the plane across it).
@@ -60,8 +60,8 @@ with trial features that are undone again.
 7. **Building** (`build/`): the base is a dimensioned sketch revolved or
    extruded, a row is one seed and a pattern, a sector is cut last from
    the whole ring, so that a count or the sector's angle can be changed.
-8. **Fillets** (`convert/dressup.rs`) on the edges that stand where the
-   roundings were.
+8. **Fillets, chamfers and beads** (`convert/dressup.rs`) on the edges
+   that stand where the roundings, chamfers and beads were.
 9. **Check** (`convert/`): the material in only one of the two bodies.
    What is left over is kept as plain solids, joined or cut, and listed;
    a body whose features differ by more than 1 % stays as imported, with
@@ -211,16 +211,65 @@ are named jets. Nothing but the name follows from it.
   touched a face that was taken off. The fillets go on those edges
   (`convert/dressup.rs`), one feature and one parameter `…_Fillet<n>` for
   a radius, and a fillet is kept only where its faces lie where the
-  roundings were. Edges are named without the pieces of their walls
-  (`#k`), so a fillet finds them again when a count changes.
-- A boss' **foot fillet** is made on the seed, as `<row>_Fillet`, and goes
-  into the row's pattern with it (`build/sketch.rs`, `seed_fillets`); the
-  base's faces close on themselves at an angle no rounding lies at.
+  roundings were: their box holds that of the roundings and of those of
+  their size that hung on them without an edge of their own (where the
+  file's fillet ran on over a neighbour), and lies within that of the
+  roundings and of all that hung on them (corners, run-outs). What
+  hangs together with roundings that stay sharp stays sharp with them,
+  so the plain solid holds the whole of it and not a sliver beside a
+  fillet.
+  Edges are named without the pieces of their walls (`#k`), so a fillet
+  finds them again when a count changes. An edge that only grew at its
+  end when the roundings went (a sector's side), or that reaches more
+  than four radii past them, is no edge of theirs.
+- A fillet or chamfer **the kernel itself warns of** (one that hangs past
+  the face beside it) is undone and its roundings are kept as plain
+  solids, with the warning as the reason: a feature with a warning is no
+  sound design. MitCad's fillet of a boss' foot that runs over the arc
+  of a flange is such a one (the casing of `assy_reverse_flow_*`).
+- A **ring about the axis that a rounding ran over** (the arc of a
+  flange a boss' foot fillet crosses) is an arc of the turned outline:
+  where most of each such ring is there, the other roundings are taken
+  off first, and the rings stay where the body heals and each then goes
+  all the way round (or from one side of a sector to the other), and
+  where the fillets that ran over them come back: of each kind of
+  rounding that touches a ring one is taken off alone, and a fillet on
+  the edge that then stands there must give the volume back without a
+  warning. Else all go as before.
+- The **seed's dress-ups**: a boss' foot fillet and the roundings and
+  chamfers of an extruded row's edges are made on the seed, as
+  `<row>_Fillet`, `<row>_Chamfer` (`_Chamfer_D2`), and go into the row's
+  pattern with it (`build/sketch.rs`, `seed_fillets`), so a new place
+  has them too; only where the pattern takes them, else they are made at
+  the end on all places. The base's faces close on themselves at an
+  angle no rounding lies at.
+- **Chamfers** (`bevels_off`): a narrow flat strip or a piece of a cone
+  between two walls, with two long edges and short ends, that is neither
+  square nor level to a flat neighbour nor tangent to a round one, is
+  taken off alone, the narrowest kind first. It is a chamfer where the
+  body heals and a chamfer of the edge that stands there, with the
+  distances its rims ran beside that edge, gives the volume back (within
+  a hundredth of what the strip took). It comes back as a chamfer
+  feature `…_Chamfer<n>` of one distance, or of two (`…_D2`) with the
+  face the first lies on. Chamfers square to the axis of a turned
+  outline or of a hole (full rings) are lines of its sketch and never
+  taken off.
+- A **radius that changes along the edge** (`varied_off`): a free-form
+  strip that ends in two arcs of unlike radii is taken off alone and is
+  a variable fillet where a fillet from the one radius to the other on
+  the edge that stands there gives the volume and both end arcs back
+  (centre and radius; this tells which end is which). Its radii are
+  `…_Fillet<n>_R0` and `_R1`.
+- A **bead along an edge** (a weld seam, `beads_off`): free-form strips
+  that hang together at arcs of one radius whose centres lie on both
+  their walls (a fillet's lie the radius off them) are taken off alone;
+  they are a bead where a round pipe of that radius along the edge that
+  stands there gives the volume back. It comes back as a pipe along the
+  body's edge, its diameter `…_Bead<n>_D`.
 - A radius the faces do not tell (a rounding on a saddle edge) is fitted
   to the volume, as a fillet and, where that leaves a difference, as a
-  **chamfer** of equal distances (`…_Chamfer<n>`); the one that leaves
-  less of a difference stays. Chamfers square to the axis of a turned
-  outline or of a hole are lines of its sketch and never taken off.
+  chamfer of equal distances; the one that leaves less of a difference
+  stays.
 - A **full round** (a vane's or slot's end, an arc between two parallel
   lines) is no rounding: it is an arc of the outline, placed by one
   distance `…_End_R`.
@@ -274,7 +323,8 @@ and centre within 1e-3, or what the bench leaves) is taken.
 The report's `tier` of a feature says which. The section's splines are
 fixed points, not dimensions: chord and thickness are measured
 (`curves::chord`, `curves::thickness`) and told, not driven. A single
-free-form lump (a weld bead) stays a plain leftover.
+free-form lump stays a plain leftover (a bead along an edge is a pipe:
+"Fillets, chamfers and turned outlines").
 
 A body without a turned base whose faces are cylinders and tori of one
 radius (`tools/tube.rs`) is a pipe along a 3D sketch of legs with
@@ -444,13 +494,26 @@ notes, and the time that was not enough.
 Each of these is a result that is told in the report (a plain solid, a
 tier, a note), never a silent loss: the check measures every body.
 
-- **Chamfers as features with their distances**: a chamfer square to the
-  axis is a line of a turned outline or of a hole's sketch; one on an
-  edge of unknown size is fitted with equal distances; the chamfers of a
-  lug (`chamfer_lug`) stay plain solids.
-- **Fillets of a radius that changes along the edge**; a **weld bead** (a
-  rounding that adds material; one plain solid); a blend that swallowed a
-  face (the face is not in the file).
+- **Chamfers of full rings as chamfer features**: a chamfer square to
+  the axis, or on a hole's rim, is a line of the turned outline or of the
+  hole's sketch, with its own values there. A chamfer strip the body
+  does not heal without stays in a plain solid.
+- **Fillets the kernel does not make as the file has them**: a foot
+  fillet that runs over another rounding's arc and on up the wall behind
+  it (the 2 mm fillet of the casing's boss in `assy_reverse_flow_*`,
+  which climbs the 2.5 mm arc of the flange and fills the gap between
+  boss and flange) comes out of MitCad's kernel with a warning and
+  another volume, or only at the boss' foot; it is refused ("the fillet
+  is not where the rounding was") and stays, with the arc, one plain
+  solid. Roundings on a lump no feature was found for stay in that
+  lump's plain solid ("no edge found"). A fillet whose radius changes
+  other than evenly from one end to the other; a bead that is not round
+  or not centred on its edge; a blend that swallowed a face (the face is
+  not in the file).
+- **Dress-ups in the pattern of every row**: a row whose seed is a body
+  of its own (clipped at a wall), or whose pattern the kernel does not
+  make with the fillet in it (the vanes of `fillet_vane_roots`), has its
+  fillets made at the end on all places; a new place then has none.
 - **Counted motifs that are not one bump on one level**: rings stacked
   along a cone or stepping obliquely (`stacked_ring_liner`), louvres whose
   lips differ, a motif that repeats off the axis (a ring moved outward is

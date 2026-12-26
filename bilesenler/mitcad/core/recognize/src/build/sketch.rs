@@ -11,7 +11,9 @@ use crate::geom::{ANGULAR, LINEAR};
 use crate::plan::{Profile, entities, tidy};
 
 use crate::plan::Plan;
-use crate::plan::dressup_off::{Rounding, references, restored, stands};
+use crate::plan::dressup_off::{
+    NOT_THERE, Rounding, alike, bevel_def, doubt, even, references, restored, stands,
+};
 use crate::tools::Seat;
 use crate::turned::Frame;
 
@@ -156,10 +158,19 @@ impl Builder<'_, '_> {
                 continue;
             }
             // The edges of the seed's own faces where a sharp edge was,
-            // by radius.
-            let mut sets: Vec<(f64, Vec<usize>, Vec<usize>)> = Vec::new();
+            // by radius, or by a chamfer's two distances: each edge with
+            // a chamfer's distances on its two faces.
+            #[allow(clippy::type_complexity)]
+            let mut sets: Vec<(
+                f64,
+                Option<[f64; 2]>,
+                Vec<(usize, [f64; 2])>,
+                Vec<usize>,
+            )> = Vec::new();
             for (k, r) in self.dress.roundings.iter().enumerate() {
-                if r.radius < LINEAR {
+                // A radius that changes along the edge is put back at the
+                // end: which end is which is told by the whole body.
+                if r.radius < LINEAR || r.varied.is_some() || r.bead {
                     continue;
                 }
                 for s in &r.sharp {
@@ -176,42 +187,82 @@ impl Builder<'_, '_> {
                     if hit.is_empty() {
                         continue;
                     }
-                    let at = match sets.iter().position(|x| (x.0 - r.radius).abs() < LINEAR) {
+                    let same = |x: &(f64, Option<[f64; 2]>, _, _)| match (x.1, r.bevel) {
+                        (Some(a), Some(b)) => even([a[0], b[0]]) && even([a[1], b[1]]),
+                        (None, None) => (x.0 - r.radius).abs() < LINEAR,
+                        _ => false,
+                    };
+                    let at = match sets.iter().position(same) {
                         Some(at) => at,
                         None => {
-                            sets.push((r.radius, Vec::new(), Vec::new()));
+                            sets.push((r.radius, r.bevel, Vec::new(), Vec::new()));
                             sets.len() - 1
                         }
                     };
                     for e in hit {
-                        if !sets[at].1.contains(&e) {
-                            sets[at].1.push(e);
+                        if !sets[at].2.iter().any(|x| x.0 == e) {
+                            let first = &shape.faces[shape.edges[e].faces[0]].surface;
+                            let d = s.bevel.unwrap_or_default();
+                            let d = if alike(first, &s.sides[0]) {
+                                d
+                            } else {
+                                [d[1], d[0]]
+                            };
+                            sets[at].2.push((e, d));
                         }
                     }
-                    if !sets[at].2.contains(&k) {
-                        sets[at].2.push(k);
+                    if !sets[at].3.contains(&k) {
+                        sets[at].3.push(k);
                     }
                 }
             }
-            for (radius, edges, from) in sets {
+            for (radius, bevel, edges, from) in sets {
                 let mark = self.lab.mark();
                 let used = self.names.used.clone();
                 let log = self.made.mark();
                 let made = (|| -> Result<String, String> {
-                    let p = self.length(
-                        &format!("{}_Fillet", seat.name),
-                        radius,
-                        "radius of the rounding at its foot",
-                    )?;
-                    let uid = self.feature(
-                        &format!("{} fillet", seat.label),
-                        json!({"type": "fillet", "body": body, "edges": references(&shape, &edges), "radius": p}),
-                    )?;
+                    let uid = match bevel {
+                        None => {
+                            let p = self.length(
+                                &format!("{}_Fillet", seat.name),
+                                radius,
+                                "radius of the rounding at its foot",
+                            )?;
+                            let ids: Vec<usize> = edges.iter().map(|x| x.0).collect();
+                            self.feature(
+                                &format!("{} fillet", seat.label),
+                                json!({"type": "fillet", "body": body, "edges": references(&shape, &ids), "radius": p}),
+                            )?
+                        }
+                        Some(d) => {
+                            let p = self.length(
+                                &format!("{}_Chamfer", seat.name),
+                                d[0],
+                                "distance of the chamfer of its edges",
+                            )?;
+                            let q = if even(d) {
+                                p.clone()
+                            } else {
+                                self.length(
+                                    &format!("{}_Chamfer_D2", seat.name),
+                                    d[1],
+                                    "the larger distance of the chamfer of its edges",
+                                )?
+                            };
+                            self.feature(
+                                &format!("{} chamfer", seat.label),
+                                bevel_def(&shape, &body, &edges, [json!(p), json!(q)]),
+                            )?
+                        }
+                    };
                     let after = self.lab.shape(&body)?;
                     let were: Vec<&Rounding> =
                         from.iter().map(|&k| &self.dress.roundings[k]).collect();
-                    if !restored(&after, &uid, &were) {
-                        return Err("the fillet is not where the rounding was".to_owned());
+                    if let Some(warning) = doubt(self.lab, &uid)? {
+                        return Err(warning);
+                    }
+                    if !restored(&after, &uid, &were, &self.dress.roundings) {
+                        return Err(NOT_THERE.to_owned());
                     }
                     // The row's pattern must take it: tried here, where a
                     // failure costs the fillet and not the row.

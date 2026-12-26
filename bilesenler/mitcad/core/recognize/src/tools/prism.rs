@@ -756,8 +756,12 @@ impl ToolKind for Prism {
         seat: &Seat,
         shared: &mut Vec<String>,
     ) -> Result<Seeds, String> {
-        let (uids, bodies) =
+        let (mut uids, bodies) =
             b.prism(seat.label, seat.frame, self, shared, seat.first, seat.adds)?;
+        // The roundings and chamfers of its edges go with it into the row.
+        if let (false, Some(last)) = (bodies, uids.last().cloned()) {
+            uids.extend(b.seed_fillets(seat, &last)?);
+        }
         Ok(Seeds { uids, bodies })
     }
 }
