@@ -40,6 +40,50 @@ pub struct Rounding {
     pub cluster: usize,
     /// A chamfer: its two distances, the smaller first.
     pub bevel: Option<[f64; 2]>,
+    /// A rounding whose radius changes along its edge.
+    pub varied: Option<Varied>,
+}
+
+/// A rounding whose radius changes along its edge: the arc at each of its
+/// ends, by centre and radius.
+#[derive(Debug, Clone, Copy)]
+pub struct Varied {
+    pub ends: [(Vec3, f64); 2],
+}
+
+impl Varied {
+    /// The fillet feature of the edges with the two radii (values or
+    /// parameters), the first at the edge's start as the kernel has it or
+    /// at its end.
+    pub fn def(
+        body: &str,
+        edges: &[String],
+        radii: &[serde_json::Value; 2],
+        turned: bool,
+    ) -> serde_json::Value {
+        let (start, end) = if turned {
+            (&radii[1], &radii[0])
+        } else {
+            (&radii[0], &radii[1])
+        };
+        json!({"type": "fillet", "body": body, "sets": [
+            {"edges": edges, "size": {"type": "variable", "start": start, "end": end}}]})
+    }
+    /// Whether the faces a feature made end in the arcs the rounding
+    /// ended in: each arc again, at its centre with its radius.
+    pub fn again(&self, shape: &Shape, feature: &str) -> bool {
+        let own = format!("{feature}:");
+        self.ends.iter().all(|(center, radius)| {
+            shape.edges.iter().any(|e| {
+                e.faces
+                    .iter()
+                    .any(|&f| shape.faces[f].name.starts_with(&own))
+                    && e.circle.is_some_and(|(c, r, _)| {
+                        (r - radius).abs() < 0.01 * radius && norm(sub(c, *center)) < 0.01 * radius
+                    })
+            })
+        })
+    }
 }
 
 /// What stood between two walls: the edge of the healed body, its two
@@ -554,6 +598,110 @@ pub fn take_off(
         out.extend(bevels);
         grown(shape, &mut out);
     }
+    let first = out.iter().map(|r| r.cluster + 1).max().unwrap_or(0);
+    out.extend(varied_off(lab, body, shape, first)?);
+    Ok(out)
+}
+
+/// Takes the roundings off whose radius changes along the edge: a
+/// free-form strip that ends in two arcs of unlike radii is one where the
+/// body heals without it and a fillet from the one radius to the other on
+/// the edge that then stands there gives the body its volume and the
+/// strip's two end arcs back.
+fn varied_off(
+    lab: &mut Lab,
+    body: &str,
+    shape: &mut Shape,
+    mut cluster: usize,
+) -> Result<Vec<Rounding>, String> {
+    let started = Instant::now();
+    let mut out = Vec::new();
+    let names: Vec<(String, [(Vec3, f64); 2])> = turned::tapered(shape)
+        .into_iter()
+        .map(|(f, ends)| (shape.faces[f].name.clone(), ends))
+        .collect();
+    for (name, ends) in names {
+        if started.elapsed() > OFF || lab.out_of_time() {
+            break;
+        }
+        let Some(face) = shape.faces.iter().position(|f| f.name == name) else {
+            continue;
+        };
+        let volume = lab.volume(body)?;
+        let mark = lab.mark();
+        let tried = (|| -> Result<Option<(Shape, Rounding)>, String> {
+            if lab
+                .feature(
+                    "",
+                    json!({"type": "delete_face", "body": body, "faces": [name]}),
+                )
+                .is_err()
+            {
+                return Ok(None);
+            }
+            let after = lab.shape(body)?;
+            let healed = lab.volume(body)?;
+            let larger = ends[0].1.max(ends[1].1);
+            let stood = sharp_edges(shape, &after, &[(face, larger)]);
+            if stood.is_empty() {
+                return Ok(None);
+            }
+            let edges: Vec<usize> = stood.iter().map(|s| s.edge).collect();
+            let varied = Varied { ends };
+            let radii = [json!(ends[0].1), json!(ends[1].1)];
+            let mut made = false;
+            for turned in [false, true] {
+                let trial = lab.mark();
+                let def = Varied::def(body, &references(&after, &edges), &radii, turned);
+                let good = match lab.feature("", def) {
+                    Ok(uid) => {
+                        let again = lab.volume(body)?;
+                        crate::convert::trace(&format!(
+                            "  a rounding from {} to {}: volume {volume:.4}, healed {healed:.4}, rounded again {again:.4}",
+                            ends[0].1, ends[1].1
+                        ));
+                        doubt(lab, &uid)?.is_none()
+                            && (again - volume).abs()
+                                < 0.01 * (healed - volume).abs() + 1e-9 * volume
+                            && varied.again(&lab.shape(body)?, &uid)
+                    }
+                    Err(_) => false,
+                };
+                lab.back(trial)?;
+                if good {
+                    made = true;
+                    break;
+                }
+            }
+            if !made {
+                return Ok(None);
+            }
+            let f = &shape.faces[face];
+            Ok(Some((
+                after,
+                Rounding {
+                    radius: larger,
+                    min: f.min,
+                    max: f.max,
+                    sharp: stood.into_iter().map(|s| s.sharp).collect(),
+                    cluster,
+                    bevel: None,
+                    varied: Some(varied),
+                },
+            )))
+        })();
+        match tried? {
+            Some((after, rounding)) => {
+                cluster += 1;
+                out.push(rounding);
+                *shape = after;
+            }
+            None => lab.back(mark)?,
+        }
+    }
+    if !out.is_empty() {
+        crate::convert::trace(&format!("  {} roundings of changing radius off", out.len()));
+    }
     Ok(out)
 }
 
@@ -744,6 +892,7 @@ fn bevels_off(
                                 .position(|c| c.iter().any(|x| x.0 == *i))
                                 .unwrap_or(0),
                         bevel: None,
+                        varied: None,
                     }
                 })
                 .collect();
@@ -1001,6 +1150,7 @@ fn rounds_off(
                     .position(|c| c.iter().any(|x| x.0 == *i))
                     .unwrap_or(0),
                 bevel: None,
+                varied: None,
             }
         })
         .collect();

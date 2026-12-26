@@ -167,7 +167,9 @@ impl Builder<'_, '_> {
                 Vec<usize>,
             )> = Vec::new();
             for (k, r) in self.dress.roundings.iter().enumerate() {
-                if r.radius < LINEAR {
+                // A radius that changes along the edge is put back at the
+                // end: which end is which is told by the whole body.
+                if r.radius < LINEAR || r.varied.is_some() {
                     continue;
                 }
                 for s in &r.sharp {

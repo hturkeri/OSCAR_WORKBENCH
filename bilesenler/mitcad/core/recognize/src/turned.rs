@@ -638,6 +638,38 @@ pub fn chamfers(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
     found
 }
 
+/// The free-form strips that may be roundings whose radius changes along
+/// the edge: two ends that are arcs of unlike radii, each with its centre
+/// and radius, and long edges to two walls between them.
+pub fn tapered(shape: &Shape) -> Vec<(usize, [(Vec3, f64); 2])> {
+    let mut found = Vec::new();
+    for f in &shape.faces {
+        if f.surface != Surface::Other {
+            continue;
+        }
+        let edges = || f.edges.iter().map(|&e| &shape.edges[e]);
+        let ends: Vec<(Vec3, f64)> = edges()
+            .filter(|e| !e.full_circle() && !e.seam())
+            .filter_map(|e| e.circle.map(|(c, r, _)| (c, r)))
+            .collect();
+        if ends.len() != 2 || (ends[0].1 - ends[1].1).abs() < 1e-3 * ends[0].1.max(ends[1].1) {
+            continue;
+        }
+        // The edges between the ends lead to two walls.
+        let mut walls: Vec<usize> = edges()
+            .filter(|e| e.circle.is_none())
+            .flat_map(|e| e.faces.iter().copied().filter(|&o| o != f.index))
+            .collect();
+        walls.sort_unstable();
+        walls.dedup();
+        if walls.len() != 2 {
+            continue;
+        }
+        found.push((f.index, [ends[0], ends[1]]));
+    }
+    found
+}
+
 /// The direction all the faces run along (planes and cylinders contain
 /// it), the axis' own first.
 pub fn common_direction(shape: &Shape, faces: &[usize], axis: &Axis) -> Option<Vec3> {

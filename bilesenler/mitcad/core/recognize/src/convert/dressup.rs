@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::geom::{LINEAR, Shape};
 use crate::lab::{BodyInfo, Lab};
 use crate::plan::dressup_off::{
-    NOT_THERE, Rounding, Sharp, alike, bevel_def, doubt, even, joined, outside, references,
+    NOT_THERE, Rounding, Sharp, Varied, alike, bevel_def, doubt, even, joined, outside, references,
     restored, stands, whole,
 };
 use crate::plan::{self, Plan};
@@ -35,6 +35,8 @@ struct Group<'p> {
     own: f64,
     /// A chamfer's two distances, the smaller first.
     bevel: Option<[f64; 2]>,
+    /// A rounding whose radius changes along its edge: a group of its own.
+    varied: Option<Varied>,
     /// Each with the place of its rounding face in `faces`.
     sharp: Vec<(&'p Sharp, usize)>,
     /// The rounding faces that have sharp edges.
@@ -45,6 +47,9 @@ struct Group<'p> {
 
 impl Group<'_> {
     fn is(&self, x: &Rounding) -> bool {
+        if self.varied.is_some() || x.varied.is_some() {
+            return false;
+        }
         match (self.bevel, x.bevel) {
             (Some(a), Some(b)) => even([a[0], b[0]]) && even([a[1], b[1]]),
             (None, None) if self.own < 0.0 => {
@@ -152,6 +157,7 @@ pub fn fillets(
                 groups.push(Group {
                     own: x.radius,
                     bevel: x.bevel,
+                    varied: x.varied,
                     sharp: Vec::new(),
                     faces: Vec::new(),
                     bare: 0,
@@ -260,6 +266,62 @@ pub fn fillets(
             .filter(|d| !even(*d))
             .map(|d| (format!("{parameter}_D2"), d[1]));
         let mut parameters = vec![parameter.clone()];
+        if let Some(varied) = &group.varied {
+            // Its two radii, and which end of the edge the first is at:
+            // the one that gives the rounding's own two end arcs back.
+            let names = [format!("{parameter}_R0"), format!("{parameter}_R1")];
+            for (name, end) in names.iter().zip(&varied.ends) {
+                lab.run(
+                    json!({"cmd": "add_parameter", "name": name, "expression": format!("{} mm", plan::tidy(end.1)),
+                           "group": label, "comment": "radius at one end of the fillet"}),
+                )?;
+            }
+            let ids: Vec<usize> = edges.iter().map(|e| e.edge).collect();
+            let radii = [json!(names[0]), json!(names[1])];
+            let mut why = format!(": {NOT_THERE}");
+            let mut made = false;
+            for turned in [false, true] {
+                let at = lab.mark();
+                let def = Varied::def(body, &references(&shape, &ids), &radii, turned);
+                match lab.feature(&format!("{label} fillets {n}"), def) {
+                    Ok(uid) => {
+                        let warning = doubt(lab, &uid)?;
+                        let after = lab.shape(body)?;
+                        if warning.is_none()
+                            && varied.again(&after, &uid)
+                            && restored(&after, &uid, &group.were(&edges), &plan.roundings)
+                        {
+                            made = true;
+                            break;
+                        }
+                        if let Some(warning) = warning {
+                            why = format!(": {warning}");
+                        }
+                        lab.back(at)?;
+                    }
+                    Err(e) => why = format!(": {e}"),
+                }
+            }
+            let (lo, hi) = (
+                plan::tidy(varied.ends[0].1.min(varied.ends[1].1)),
+                plan::tidy(varied.ends[0].1.max(varied.ends[1].1)),
+            );
+            if made {
+                r.features.push(Feature {
+                    parameters: names.to_vec(),
+                    ..fillet_feature(&parameter, edges.len())
+                });
+                r.dressups.push(dressup(edges.len(), none, ""));
+            } else {
+                lab.back(mark)?;
+                number -= 1;
+                r.notes.push(format!(
+                    "roundings from {lo:.3} to {hi:.3} mm stay sharp{why}"
+                ));
+                r.dressups.push(dressup(0, edges.len() + none, &why));
+            }
+            continue;
+        }
         lab.run(
             json!({"cmd": "add_parameter", "name": parameter, "expression": format!("{radius} mm"),
             "group": label, "comment": match (&group.bevel, &second) {
