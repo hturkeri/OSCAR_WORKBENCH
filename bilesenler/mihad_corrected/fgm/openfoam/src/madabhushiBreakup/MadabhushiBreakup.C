@@ -130,27 +130,31 @@ void Foam::MadabhushiBreakup<CloudType>::droplet
     const scalar slip = mag(p.U() - td_->Uc());
     const scalar We = rhoc*sqr(slip)*p.d()/p.sigma();
 
+    const scalar Oh =
+        madabhushi::ohnesorge(p.mu(), p.rho(), p.d(), p.sigma());
+
+    if (We <= madabhushi::WeCritical(Oh))
+    {
+        // Surface tension holds the droplet together, also one that has
+        // slowed down on the way: it becomes round again
+        startDroplet(p, p.user() < 200 ? 100 : 200);
+        return;
+    }
     if (p.tMom() <= 0)
     {
-        const scalar Oh =
-            madabhushi::ohnesorge(p.mu(), p.rho(), p.d(), p.sigma());
-        if (We <= madabhushi::WeCritical(Oh))
-        {
-            return;
-        }
         p.KHindex() =
             constant::mathematical::twoPi
            *this->owner().rndGen().template sample01<scalar>();
     }
 
-    // Values at the start of the breakup; a droplet that meets faster gas on
-    // the way breaks as from the higher Weber number
+    // The correlations are defined with the values at the start of the breakup;
+    // a droplet that meets faster gas on the way breaks as from the higher
+    // Weber number
     if (We > p.yDot())
     {
         p.yDot() = We;
         p.tMom() = madabhushi::tStar(p.d(), slip, p.rho(), rhoc);
     }
-
     const scalar We0 = p.yDot();
     p.tc() += dt/p.tMom();
     p.y() = min(p.tc()/madabhushi::Tdef, scalar(1));

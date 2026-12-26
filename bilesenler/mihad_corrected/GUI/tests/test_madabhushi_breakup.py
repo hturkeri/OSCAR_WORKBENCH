@@ -1,4 +1,7 @@
 """Madabhushi (liquid jet in crossflow) breakup: written as cloud function + drag force."""
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,7 +22,19 @@ def writer(coeffs=None, breakup="Madabhushi", time="transient", **injection):
     return w
 
 
+RELATIONS = Path(__file__).resolve().parents[2] / "fgm/openfoam/tests/madabhushi/relations.cpp"
+
+
 class MadabhushiTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("g++"), "needs g++")
+    def test_relations(self):
+        """The C++ formulas of the library against published values."""
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / "relations"
+            subprocess.run(["g++", "-O2", "-o", exe, RELATIONS], check=True)
+            r = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_cloud(self):
         cloud = writer({"ligamentFactor": 1.0, "CdDisc": 1.5}).spray_cloud_properties()
         sub = cloud["subModels"]

@@ -686,7 +686,9 @@ class CaseWriter:
             for j in inj:
                 d = j.d_mean if j.diameter_dist == "rosin-rammler" else j.diameter
                 drop = 700.0 * math.pi / 6.0 * d ** 3          # ~liquid density 700 kg/m3
-                if transient_p and j.parcels > 0:
+                # A jet is one drop wide: its parcels are parts of a drop, which
+                # libfgmLagrangian injects as well.
+                if transient_p and j.parcels > 0 and not self.madabhushi:
                     per_parcel = j.mass_flow * max(j.duration, 1e-30) / j.parcels
                     if per_parcel < drop:
                         msgs.append(("warning", f"Injection {j.name}: one parcel carries "
