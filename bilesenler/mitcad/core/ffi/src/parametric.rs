@@ -296,10 +296,10 @@ impl Document {
             let ahead = started.elapsed().as_secs_f64();
             let rest = mitcad_recognize::Options {
                 // The time the plans took is gone.
-                seconds: if convert.seconds > 0.0 {
+                seconds: if convert.seconds > 0.0 && beside {
                     (convert.seconds - ahead).max(1.0)
                 } else {
-                    0.0
+                    convert.seconds
                 },
                 ..convert.clone()
             };

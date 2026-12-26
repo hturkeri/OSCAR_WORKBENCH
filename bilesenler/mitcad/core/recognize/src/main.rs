@@ -357,7 +357,7 @@ fn run() -> Result<(), String> {
     };
     // The time the plans took is gone.
     let ahead = started.elapsed().as_secs_f64();
-    if options.seconds > 0.0 {
+    if options.seconds > 0.0 && jobs > 1 {
         options.seconds = (options.seconds - ahead).max(1.0);
     }
     let mut result = convert_planned(&mut server, &options, planned)?;
