@@ -62,6 +62,37 @@ class TestLayerPanel(unittest.TestCase):
         self.w.chk_bl_const.setChecked(False)
         self.assertIn("layerConstant off", self.layer_lines())
 
+    def test_keep_layers_at_sharp_edges(self):
+        self.w.chk_bl_sharp.setChecked(True)
+        self.assertIn("layerConstant on lastRatio 0.4 maxGrowth 1.5 sharpEdges keep", self.layer_lines())
+        self.w.chk_bl_const.setChecked(False)
+        self.assertFalse(self.w.chk_bl_sharp.isEnabled())
+        self.assertIn("layerConstant off", self.layer_lines())
+
+    def test_yplus_window_fills_the_layer_fields(self):
+        from pmgui.yplus_widgets import YPlusDialog
+        w = self.w
+        dlg = YPlusDialog("", 1.2, w)
+        self.addCleanup(dlg.close)
+        dlg.apply.connect(w._apply_yplus)
+        dlg.sp_t.setValue(470)
+        dlg.sp_p.setValue(370000)
+        dlg.bt_est.click()
+        h1, n = dlg.result["h1_m"], dlg.result["layers"]
+        self.assertEqual(self.layer_lines()[-1], f"layers n {n} growth 1.2 firstHeight {float(f'{h1 * 1e3:.3g}'):g} patches walls")
+        w.cb_unit.setCurrentText("m")   # micron-level height in metres: not cut to 6 decimals
+        dlg.bt_est.click()
+        self.assertAlmostEqual(w.sp_bl_first.value() / h1, 1, delta=0.01)
+        # check page: a mesh without a solution gives the heights and no recommendation
+        case = os.path.join(REPO, "tests", "data", "openfoam1912_binary", "blok_3x2x2")
+        dlg.ed_case.setText(case)
+        dlg.check()
+        self.assertTrue(dlg._worker.wait(20000))
+        self.app.processEvents()
+        self.assertGreater(dlg.table.rowCount(), 1)
+        self.assertFalse(dlg.bt_next.isEnabled())
+        self.assertTrue(dlg.bt_check.isEnabled())
+
     def test_three_modes_and_legacy(self):
         w = self.w
         w.chk_bl_const.setChecked(False)  # the old modes without constant h1 + N

@@ -2,9 +2,9 @@
  "catalog_version": 1,
  "release_version": "v34.0",
  "source": {
-  "cpp_sha256": "5e0ec47ef68aed0642055ed15c85dcddce54f3fcdc5927a90ac2a3092e209047",
+  "cpp_sha256": "104f19e82978f50ec4b9a18ee4180c5992acc5c2b9edbd54f8a892a451e12c1a",
   "from_snapshot": false,
-  "inputs_digest": "3c1f2dfb0fd7b627f3eb1f65919bcc35f42dd5280cc9c3637038a0acccb07003"
+  "inputs_digest": "687ddafd46034bfd710e674e34e5f03fd0a8ba8459e1cc6fffb57036cd618ec0"
  },
  "stats": {
   "total": 196,
@@ -1883,14 +1883,14 @@
   },
   {
    "key": "layerConstant",
-   "syntax": "layerConstant on|off",
+   "syntax": "layerConstant on|off [lastRatio <oran>] [maxGrowth <g>] [sharpEdges drop|keep]",
    "default": "off",
    "default_note_tr": "",
    "values": [
     "on",
     "off"
    ],
-   "type": "onoff",
+   "type": "complex",
    "category": "layers",
    "since": null,
    "affects": "volume",
@@ -1901,7 +1901,7 @@
    "max": null,
    "min_exclusive": false,
    "max_exclusive": false,
-   "doc_en": "layerConstant auto on [lastRatio <ratio>] [maxGrowth <g>] | off: constant h_1 AND the same layer count N on every wall (default since 2026-12-10: on with firstHeight / firstHeightRel / lastRatio and layerMethod first, off otherwise; 'layerConstant off' gives the old termination / stair rules) node (aero BL: no termination / stair / pinch-out at sharp edges, junctions, gaps, squeezed columns). Only the growth rate of a column changes: r = min(g, (ratio L_b / h_1)^(1/(N-1))) >= 1 (no lastRatio: the 'growth' value); a restricted column keeps h_1 and N and lowers r; only where even N x h_1 does not fit are the N layers compressed uniformly (recorded as first-height-conflict). The optimiser does not move level 1. At edges / corners the wall-normal first height is h_1 cos(angle / 2) (plain path; fan columns are a later step). Needs firstHeight | firstHeightRel | lastRatio and layerMethod first. Exceptions, counted in the log: columns without any marching direction (knife edge with opposing normals, corner of three non-BL boundaries).",
+   "doc_en": "layerConstant auto on [lastRatio <ratio>] [maxGrowth <g>] [sharpEdges drop|keep] | off: constant h_1 AND the same layer count N on every wall (default since 2026-12-10: on with firstHeight / firstHeightRel / lastRatio and layerMethod first, off otherwise; 'layerConstant off' gives the old termination / stair rules) node (aero BL: no termination / stair / pinch-out at sharp edges, junctions, gaps, squeezed columns). Only the growth rate of a column changes: r = min(g, (ratio L_b / h_1)^(1/(N-1))) >= 1 (no lastRatio: the 'growth' value); a restricted column keeps h_1 and N and lowers r; only where even N x h_1 does not fit are the N layers compressed uniformly (recorded as first-height-conflict). The optimiser does not move level 1. At edges / corners the wall-normal first height is h_1 cos(angle / 2) (plain path; fan columns are a later step). Needs firstHeight | firstHeightRel | lastRatio and layerMethod first. Exceptions, counted in the log: columns without any marching direction (knife edge with opposing normals, corner of three non-BL boundaries).",
    "doc_tr_tooltip": "",
    "doc_tr_derleme": "",
    "affects_unclassified": false
@@ -2369,11 +2369,12 @@
   },
   {
    "key": "layers",
-   "syntax": "layers n <N> growth <r> (firstHeight <h1> | aspectRatio <A1> | transition <oran> | lastRatio <h1> <oran>) patches <duvar yamaları ...>",
+   "syntax": "layers n <N> growth <r> (firstHeight <h1> | firstHeightRel <oran> | aspectRatio <A1> | transition <oran> | lastRatio <h1> <oran>) patches <duvar yamaları ...>",
    "default": null,
    "default_note_tr": "",
    "values": [
     "firstHeight",
+    "firstHeightRel",
     "aspectRatio",
     "transition",
     "lastRatio"

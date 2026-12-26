@@ -36,7 +36,7 @@
 //                        Without 'patches' no wall gets layers (logged decision); only type 'wall' patches are accepted
 //                        firstHeightRel <f> (instead of firstHeight): h_1 = f x reference L_b of the BL wall nodes, ONE
 //                        value for the whole surface (layerFirstHeightRef median (default) | min | mean); BL-first only
-//   layerConstant auto   on [lastRatio <ratio>] [maxGrowth <g>] | off: constant h_1 AND the same layer count N on every wall
+//   layerConstant auto   on [lastRatio <ratio>] [maxGrowth <g>] [sharpEdges drop|keep] | off: constant h_1 AND the same layer count N on every wall
 //                        (default since 2026-12-10: on with firstHeight / firstHeightRel / lastRatio and layerMethod
 //                        first, off otherwise; 'layerConstant off' gives the old termination / stair rules)
 //                        node (aero BL: no termination / stair / pinch-out at sharp edges, junctions, gaps, squeezed
@@ -1114,6 +1114,7 @@ struct Config
     bool layerConstantSet = false;  // layerConstant given in the cfg (otherwise: on for firstHeight / firstHeightRel / lastRatio)
     double layerConstantLast = 0;   // layerConstant ... lastRatio <ratio>: last layer ~ ratio x L_b (0: 'growth' everywhere)
     double layerConstantMaxGrowth = 0; // layerConstant ... maxGrowth <g> (0: no bound)
+    bool layerConstantKeepSharp = false; // layerConstant ... sharpEdges keep: N layers at sharp concave edges too (no stair)
     double maxNonOrtho = 70, maxSkewness = 4;
     double maxNonOrthoCap = 0; // maxNonOrthoCap: angle no face may exceed in the last local repair, even at the cost of skewness (0: off)
     int layerSmoothIter = 100;
@@ -1600,14 +1601,21 @@ static Config readConfig(const std::string& file)
         }
         else if (key == "layerConstant")
         {
-            // layerConstant on [lastRatio <ratio>] [maxGrowth <g>] | off
+            // layerConstant on [lastRatio <ratio>] [maxGrowth <g>] [sharpEdges drop|keep] | off
             c.layerConstant = onOff(s, key), c.layerConstantSet = true;
             std::string w;
             while (s >> w)
             {
                 if (w == "lastRatio") c.layerConstantLast = num(s);
                 else if (w == "maxGrowth") c.layerConstantMaxGrowth = num(s);
-                else throw std::runtime_error(file + ":" + std::to_string(ln) + ": layerConstant on|off [lastRatio <ratio>] [maxGrowth <g>]");
+                else if (w == "sharpEdges")
+                {
+                    std::string v;
+                    s >> v;
+                    if (v != "drop" && v != "keep") throw std::runtime_error(file + ":" + std::to_string(ln) + ": layerConstant sharpEdges drop | keep");
+                    c.layerConstantKeepSharp = v == "keep";
+                }
+                else throw std::runtime_error(file + ":" + std::to_string(ln) + ": layerConstant on|off [lastRatio <ratio>] [maxGrowth <g>] [sharpEdges drop|keep]");
             }
         }
         else if (key == "layerFirstHeightRef")
@@ -13319,9 +13327,9 @@ int main(int argc, char** argv)
             P.constant = cfg.layerConstant, P.constLastRatio = cfg.layerConstantLast, P.constMaxGrowth = cfg.layerConstantMaxGrowth;
             {
                 // (v35) layerConstant stair at sharp edges / where N x h_1 does not fit (docs/bl_keskin_kenar_basamak.md);
-                // PM_BL_CONST_DROP=0 restores the v34 rule (N layers compressed below h_1)
+                // 'layerConstant on sharpEdges keep' (or PM_BL_CONST_DROP=0): N layers there too, compressed below h_1
                 const char* e = std::getenv("PM_BL_CONST_DROP");
-                P.constDrop = P.constant && !(e && e[0] == '0');
+                P.constDrop = P.constant && !cfg.layerConstantKeepSharp && !(e && e[0] == '0');
             }
             P.perFaceSize = cfg.layerPerFace && (cfg.layerMode != 0 || P.constant);
             if (cfg.layerDetGuard == 1 || (cfg.layerDetGuard < 0 && cfg.checkMeshLimits)) // (v33.8) checkMesh cell determinant
@@ -13372,7 +13380,9 @@ int main(int argc, char** argv)
                             P.constMaxGrowth > 0 ? (", at most " + num(P.constMaxGrowth)).c_str() : "");
                 if (P.constDrop)
                     std::printf("    layerConstant stair (v35): around a sharp concave edge (columns nearly tangential to a wall face) the columns "
-                                "where N x h_1 does not fit keep h_1 and drop upper layers; PM_BL_CONST_DROP=0 compresses N layers there as before\n");
+                                "where N x h_1 does not fit keep h_1 and drop upper layers; 'layerConstant on sharpEdges keep' compresses N layers there instead\n");
+                else
+                    std::printf("    layerConstant sharpEdges keep: N layers at sharp concave edges too (compressed below h_1 where N x h_1 does not fit)\n");
                 if (cfg.layerJunctionThinning || g_jt.autoPass)
                     std::printf("    layerConstant: layerJunctionThinning only thins (growth); squeezed columns keep their layers\n");
             }
@@ -16655,7 +16665,7 @@ int main(int argc, char** argv)
                         {"layerGapClearanceRel", num(cfg.layerGapClearanceRel)}, {"layerHeightFloor", num(cfg.layerHeightFloor)},
                         {"layerHeightFloorRel", num(cfg.layerHeightFloorRel)},
                         {"layerConstant", cfg.layerConstant ? "true" : "false"}, {"layerConstantLastRatio", num(cfg.layerConstantLast)},
-                        {"layerConstantMaxGrowth", num(cfg.layerConstantMaxGrowth)}, {"firstHeightRel", num(cfg.firstHeightRel)},
+                        {"layerConstantMaxGrowth", num(cfg.layerConstantMaxGrowth)}, {"layerConstantSharpEdges", cfg.layerConstantKeepSharp ? "\"keep\"" : "\"drop\""}, {"firstHeightRel", num(cfg.firstHeightRel)},
                         {"firstHeightUsed", num(B.active ? B.res.h1Used : -1)}, {"layerKeepFirstHeight", cfg.layerKeepFirst == 2 ? "\"grow\"" : cfg.layerKeepFirst ? "true" : "false"},
                         {"sizeGrowth", std::string("\"") + sizeMethodName(cfg.sizeGrowth) + "\""},
                         {"sizeFieldMode", cfg.sizeFieldMode == 1 ? "\"field\"" : "\"geometric\""},

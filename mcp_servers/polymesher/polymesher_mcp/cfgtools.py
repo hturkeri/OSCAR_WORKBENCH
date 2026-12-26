@@ -201,6 +201,11 @@ def _parse_layers_line(toks: list[str], st: dict[str, Any], prob: _Problems, no:
             if v:
                 st.update(first_height=v[0], mode="firstHeight")
             in_patches = False
+        elif w == "firstHeightRel":
+            v = need(1, "firstHeightRel")
+            if v:
+                st.update(first_height_rel=v[0], mode="firstHeightRel", first_height=-1.0)
+            in_patches = False
         elif w == "aspectRatio":
             v = need(1, "aspectRatio")
             if v:
@@ -218,14 +223,15 @@ def _parse_layers_line(toks: list[str], st: dict[str, Any], prob: _Problems, no:
             st["patches"].append(w)
             i += 1
         else:
-            prob.add(no, "layers", f"layers: beklenmeyen '{w}' (n, growth, firstHeight|aspectRatio|transition|lastRatio, patches).",
+            prob.add(no, "layers", f"layers: beklenmeyen '{w}' (n, growth, firstHeight|firstHeightRel|aspectRatio|"
+                     "transition|lastRatio, patches).",
                      code="unexpected_token")
             i += 1
 
 
 def _new_layers_state() -> dict[str, Any]:
     return {"given": False, "n": 0, "n_raw": 0.0, "growth": 1.2, "mode": "transition", "transition": 0.272,
-            "first_height": -1.0, "aspect": -1.0, "last_h1": -1.0, "patches": []}
+            "first_height": -1.0, "first_height_rel": -1.0, "aspect": -1.0, "last_h1": -1.0, "patches": []}
 
 
 def _layers_public(st: dict[str, Any]) -> dict[str, Any] | None:
@@ -234,6 +240,8 @@ def _layers_public(st: dict[str, Any]) -> dict[str, Any] | None:
     mode = st["mode"]
     if mode == "firstHeight":
         value: Any = st["first_height"]
+    elif mode == "firstHeightRel":
+        value = st["first_height_rel"]
     elif mode == "aspectRatio":
         value = st["aspect"]
     elif mode == "lastRatio":
@@ -565,6 +573,28 @@ def _check_special(key: str, toks: list[str], no: int, line_code: str, P: _Probl
                 P.add(no, key, f"narrowFaceSpread <n> [aspect <A>] [maxGrowth <g>]: bilinmeyen sözcük '{w}'.", code="syntax")
                 break
         return True
+    if key == "layerConstant":
+        form = "layerConstant on|off [lastRatio <oran>] [maxGrowth <g>] [sharpEdges drop|keep]"
+        if not toks or toks[0] not in ("on", "off"):
+            P.add(no, key, f"{form} bekleniyor.", code="enum")
+            return True
+        i = 1
+        while i < len(toks):
+            w = toks[i]
+            v = toks[i + 1] if i + 1 < len(toks) else ""
+            if w in ("lastRatio", "maxGrowth"):
+                if not isnum(v):
+                    P.add(no, key, f"layerConstant {w}: sayı bekleniyor.", code="number_expected")
+                    break
+            elif w == "sharpEdges":
+                if v not in ("drop", "keep"):
+                    P.add(no, key, "layerConstant sharpEdges: drop | keep olmalı.", code="enum")
+                    break
+            else:
+                P.add(no, key, f"{form}: bilinmeyen sözcük '{w}'.", code="syntax")
+                break
+            i += 2
+        return True
     if key == "layerThicknessSmooth":
         if not toks:
             P.add(no, key, "layerThicknessSmooth: <eğim>|off [up <f>] bekleniyor.", code="value_missing")
@@ -811,13 +841,13 @@ def validate(text: str, *, cfg_dir: Path, sandbox: Any, catalog: dict[str, Any],
         if lay["growth"] < 1:
             add(no_l, "layers", f"layers: growth >= 1 olmalı (growth = {lay['growth']:g}).", code="layers_growth")
         mode = lay["mode"]
-        val = {"firstHeight": lay["first_height"], "aspectRatio": lay["aspect"], "transition": lay["transition"],
+        val = {"firstHeight": lay["first_height"], "firstHeightRel": lay["first_height_rel"], "aspectRatio": lay["aspect"], "transition": lay["transition"],
                "lastRatio": lay["transition"]}[mode]
         if not val > 0:
             add(no_l, "layers", f"layers: {mode} değeri > 0 olmalı ({val:g}).", code="layers_value")
         if mode == "lastRatio" and not lay["last_h1"] > 0:
             add(no_l, "layers", f"layers lastRatio: h1 > 0 olmalı ({lay['last_h1']:g}).", code="layers_value")
-        if mode in ("aspectRatio", "lastRatio") and legacy:
+        if mode in ("firstHeightRel", "aspectRatio", "lastRatio") and legacy:
             add(no_l, "layers", f"layers {mode}: yalnız layerMethod first ile kullanılabilir (layerMethod legacy bu kipi bilmez).",
                 code="layers_legacy_mode")
         if not lay["patches"]:

@@ -29,11 +29,12 @@ EXPECTED_TOOLS = {
     "list_jobs", "get_mesh_result", "check_mesh_quality", "get_job_result", "compare_runs", "list_cases",
     "prepare_case", "list_docs", "read_doc", "open_gui", "gui_command", "tune_mesh",
     "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch", "run_check_mesh",
+    "check_yplus",
 }
 RO_TOOLS = {"server_info", "inspect_geometry", "suggest_patches", "cfg_key_reference", "read_cfg", "validate_cfg",
             "diff_cfg", "get_job", "wait_job", "tail_job_log", "list_jobs", "get_mesh_result", "check_mesh_quality",
             "get_job_result", "compare_runs", "list_cases", "list_docs", "read_doc",
-            "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch"}
+            "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch", "check_yplus"}
 WRITE_TOOLS = {"create_cfg", "edit_cfg", "start_mesh_job", "prepare_case", "run_check_mesh"}
 EX = MESHER_DIR / "ornek"
 POLYMESH = MESHER_DIR / "tests" / "data" / "openfoam1912_binary" / "blok_3x2x2"
@@ -88,7 +89,7 @@ def test_tool_list_schemas_annotations(mk):
     async def body(c, server):
         tools = (await c.list_tools()).tools
         names = [t.name for t in tools]
-        assert len(names) == 32 and set(names) == EXPECTED_TOOLS == set(TOOL_NAMES)
+        assert len(names) == 33 and set(names) == EXPECTED_TOOLS == set(TOOL_NAMES)
         by = {t.name: t for t in tools}
         for t in tools:
             assert re.fullmatch(r"[a-z][a-z0-9_]*", t.name)
@@ -266,6 +267,10 @@ def test_error_paths(mk):
             ("prepare_case", {"source_cfg": "yok.cfg", "dest_name": "../x"}, "Hedef ad"),
             ("inspect_geometry", {"step_path": "yok.step"}, "Bulunamadı"),
             ("check_mesh_quality", {"case_path": "yok"}, "Bulunamadı"),
+            ("check_yplus", {}, "ikisinden biri"),
+            ("check_yplus", {"case_path": "yok"}, "Bulunamadı"),
+            ("check_yplus", {"speed_m_s": 50}, "length_m"),
+            ("check_yplus", {"speed_m_s": 50, "length_m": 0.02}, "sıcaklık ve basınç"),
             ("diff_cfg", {"a": "yok.cfg", "b": "yok2.cfg"}, "Bulunamadı"),
         ):
             r = await call(c, name, args, ok=False)
@@ -279,6 +284,21 @@ def test_error_paths(mk):
         # kaynak hatası
         with pytest.raises(Exception):
             await c.read_resource("polymesher://docs/yok--belge")
+
+    run_client(cfg, body)
+
+
+def test_check_yplus_estimate_and_case(mk):
+    cfg = mk()
+
+    async def body(c, server):
+        r = (await call(c, "check_yplus", {"speed_m_s": 50, "length_m": 0.02, "rho_kg_m3": 1.0, "mu_Pa_s": 1e-5})).structured_content
+        assert r["kind"] == "yplus_estimate" and r["layers"] >= 10
+        assert abs(r["h1_m"] - 2 * r["nu_m2_s"] / r["u_tau_m_s"]) < 1e-15
+        r = (await call(c, "check_yplus", {"case_path": str(POLYMESH), "wait_sec": 25})).structured_content
+        assert r["kind"] == "yplus" and r["yplus_source"] is None and r["patches"][0]["h1_um"]["p50"] > 0
+        r = await call(c, "check_yplus", {"case_path": str(POLYMESH), "patches": ["yok"], "wait_sec": 25}, ok=False)
+        assert "Duvar yaması yok" in text_of(r)
 
     run_client(cfg, body)
 

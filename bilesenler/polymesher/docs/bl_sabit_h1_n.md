@@ -33,7 +33,11 @@ layerConstant on lastRatio 0.4 maxGrowth 1.5             # sabit h1 + sabit N
   - `lastRatio <oran>`: son katman ≈ `oran x L_b` olacak biçimde her sütunun büyüme oranı
     `r = (oran L_b / h1)^(1/(N-1))`, `r >= 1`. Verilmezse her yerde `growth`. `layers ... lastRatio h1 oran` modunda
     o modun oranı kullanılır.
-  - `maxGrowth <g>`: sütun büyüme oranının üst sınırı (0: yok).
+  - `maxGrowth <g>`: sütun büyüme oranının üst sınırı (0: yok). `layerDetGuard` açıkken (varsayılan) checkMesh
+    determinantı için bu sınır aşılabilir; mikron düzeyinde `h1` ile sınırın geçerli olması için `layerDetGuard off`.
+  - `sharpEdges drop|keep`: keskin iç köşede (`bl_keskin_kenar_basamak.md`) `drop` (varsayılan) `h1`'i korur, üst
+    katmanları düşürür; `keep` orada da `N` katman bırakır ve `h1`'in altına sıkıştırır (`PM_BL_CONST_DROP=0` ile aynı
+    kural). `keep` ile köşedeki hücreler kalite sınırını aşabilir ve onarım aşaması uzayabilir.
 
 ## Davranış
 
@@ -42,7 +46,7 @@ layerConstant on lastRatio 0.4 maxGrowth 1.5             # sabit h1 + sabit N
 | Dar aralık (`[18]` sıkıştırma) | orantılı küçülme, taban, sonlandırma | `h1` ve `N` kalır, `r` 1'e kadar iner |
 | `N x h1` bile sığmıyor | sonlandırma / basamak | `N` eşit katman (`h1`'in altında), `first-height-conflict` kaydı |
 | Emniyet payı `c` aralıktan büyük | `gap-no-room` → sonlandırma | pay aralığın en çok yarısı, `N` katman |
-| Keskin kenar (`q < cos(layerTerminateAngle)`, `q > 0`) | sütun yok | v35: sütun yok; ona bağlı, `N x h1` sığmayan sütunlar `h1`'i korur ve üst katmanları düşürür (basamak, `bl_keskin_kenar_basamak.md`). `PM_BL_CONST_DROP=0`: v34 (sütun var, en ince yığın `N x h1`, komşular rampayla) |
+| Keskin kenar (`q < cos(layerTerminateAngle)`, `q > 0`) | sütun yok | v35: sütun yok; ona bağlı, `N x h1` sığmayan sütunlar `h1`'i korur ve üst katmanları düşürür (basamak, `bl_keskin_kenar_basamak.md`). `sharpEdges keep`: v34 (sütun var, en ince yığın `N x h1`, komşular rampayla) |
 | Pinch bölgesi, `squeezeEnd`, geçerlilik turunda 4. vuruş | sonlandırma | yok; sütun %60 inceltilir (önce büyüme, sonra eşit sıkıştırma) |
 | İyileştirici | 1. seviye noktaları aday | 1. seviye noktaları sabit (`h1` korunur) |
 
@@ -63,7 +67,8 @@ sayısının her yerde korunduğunu gösterir.
 ## GUI
 
 Sınır tabakası paneli: kalınlık modu "ilk yükseklik: hücre boyuna oran" (`firstHeightRel`) ve
-"Sabit h1 ve sabit katman sayısı" kutusu (son katman / L_b oranı, en büyük büyüme oranı).
+"Sabit h1 ve sabit katman sayısı" kutusu (son katman / L_b oranı, en büyük büyüme oranı). Gelişmiş bölümünde "Keskin
+köşede de katman düşürme" (`sharpEdges keep`). "y+ hesabı ve denetimi…" düğmesi: `yplus_ewt.md`.
 
 ## Bilinen sınırlar
 

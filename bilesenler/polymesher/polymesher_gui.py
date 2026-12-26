@@ -41,6 +41,7 @@ from pmgui import cht as pm_cht  # noqa: E402
 from pmgui import tani as pm_tani  # noqa: E402
 from pmgui import live_feed  # noqa: E402
 from pmgui.cht_widgets import RegionPanel  # noqa: E402
+from pmgui.yplus_widgets import YPlusDialog  # noqa: E402
 from pmgui.prefs_dialog import PreferencesDialog  # noqa: E402
 from pmgui.ribbon import RibbonBar  # noqa: E402
 from pmgui.view_tools import ToolStrip, ViewTabs  # noqa: E402
@@ -111,7 +112,7 @@ def default_state():
                    "firstHeight": 0.1, "thickness": "local", "zones": [],
                    "layerMethod": "first", "mode": "firstHeightRel", "aspectRatio": 5.0, "keepFirstHeight": False,
                    "keepFirstMode": "grow", "offsetCorrection": False, "termination": "full", "blRecord": True,
-                   "firstHeightRel": 0.05, "constant": True, "constLastRatio": 0.4, "constMaxGrowth": 1.5},
+                   "firstHeightRel": 0.05, "constant": True, "constLastRatio": 0.4, "constMaxGrowth": 1.5, "constKeepSharp": False},
         "volume": {"maxNonOrtho": 70.0, "maxSkew": 4.0, "featureAngle": 40.0, "foamCase": "foamCase",
                    "fluent": True, "fluentFile": "mesh.msh", "faceTetPolish": True, "renumber": True, "maxCellSize": 0.0,
                    "threads": 0, "tetThreads": 1, "tetAlgorithm": "hxt", "mesher": "mimesh",
@@ -3728,9 +3729,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chk_bl_const = QtWidgets.QCheckBox("Sabit h1 ve sabit katman sayısı")
         self.chk_bl_const.setChecked(True)
         self.chk_bl_const.setToolTip("layerConstant: ilk katman yüksekliği h1 tüm yüzeyde aynı kalır ve her duvar "
-                                     "düğümünde N katman bulunur (köşe, firar kenarı, kanat-gövde birleşimi, dar "
-                                     "aralık dahil katman düşürülmez). Yalnız sütunun büyüme oranı değişir; N × h1 "
-                                     "bile sığmayan yerde katmanlar eşit sıkıştırılır ve kayda yazılır.\n"
+                                     "düğümünde N katman bulunur (firar kenarı, kanat-gövde birleşimi, dar aralık "
+                                     "dahil). Yalnız sütunun büyüme oranı değişir; N × h1 bile sığmayan yerde "
+                                     "katmanlar eşit sıkıştırılır ve kayda yazılır. Tek istisna keskin iç köşedir: "
+                                     "orada üst katmanlar düşer (Gelişmiş: Keskin köşede de katman düşürme).\n"
                                      "Kalınlık modu: ilk yükseklik, hücre boyuna oran veya son katman oranı.")
         self.sp_bl_const_last = self._spin(0.4, 0.0, 1.0, 3, 0.05, name="Son katman / hücre boyu",
                                            tip="Sabit katman sayısında son katman ≈ oran × L_b olacak biçimde büyüme "
@@ -3748,6 +3750,12 @@ class MainWindow(QtWidgets.QMainWindow):
         _cl.addWidget(self.sp_bl_const_rmax, 1)
         f.addRow(self.chk_bl_const)
         f.addRow("", self.box_bl_const)
+        self.btn_bl_yplus = QtWidgets.QPushButton("y+ hesabı ve denetimi…")
+        self.btn_bl_yplus.setToolTip("Hedef y+ için ilk katman yüksekliğini ve katman sayısını hesaplar; biten ağda ya da "
+                                     "çözümde gerçek h1 ve y+ değerlerini duvar duvar gösterir (EWT için y+ ≈ 1).")
+        self.btn_bl_yplus.setAccessibleName("y+ hesabı ve denetimi")
+        self.btn_bl_yplus.clicked.connect(self._yplus_dialog)
+        f.addRow("", self.btn_bl_yplus)
         self.chk_bl_const.toggled.connect(lambda *_: self._bl_method_changed())
         self.sp_bl_const_last.valueChanged.connect(lambda *_: self._bl_method_changed())
         self.lst_bl_zones = QtWidgets.QListWidget()
@@ -3794,6 +3802,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chk_bl_record.setChecked(True)
         self.chk_bl_record.setToolTip("blRecord: BL aşamasından hemen sonra sütun ayrıntılarını içeren kayıt yazılır "
                                       "(büyük modellerde onlarca MB olabilir). Kapalı: blRecord off.")
+        self.chk_bl_sharp = QtWidgets.QCheckBox("Keskin köşede de katman düşürme")
+        self.chk_bl_sharp.setToolTip("layerConstant sharpEdges keep: keskin iç köşede (dar kama ucu) de N katman kalır; "
+                                     "sığmayan katmanlar h1'in altına sıkıştırılır, bu hücreler kalite sınırını aşabilir "
+                                     "ve onarım uzun sürebilir.\nKapalı (varsayılan): köşede h1 korunur, üst katmanlar "
+                                     "basamaklı düşer.")
+        fa.addRow(self.chk_bl_sharp)
         fa.addRow(self.chk_bl_keep)
         fa.addRow("Koruma biçimi", self.cb_bl_keep_mode)
         fa.addRow(self.chk_bl_offset)
@@ -4164,7 +4178,8 @@ class MainWindow(QtWidgets.QMainWindow):
         hook(T_LAYERS, self.grp_layers, self.cb_bl_algo, self.cb_bl_mode, self.sp_bl_n, self.sp_bl_growth,
              self.sp_bl_trans, self.sp_bl_ar, self.sp_bl_first, self.cb_bl_thick, self.lst_bl_zones, self.chk_bl_keep,
              self.cb_bl_keep_mode, self.sp_bl_lr_first, self.sp_bl_lr_trans, self.chk_bl_offset, self.cb_bl_term, self.chk_bl_record,
-             self.sp_bl_first_rel, self.chk_bl_const, self.sp_bl_const_last, self.sp_bl_const_rmax)
+             self.sp_bl_first_rel, self.chk_bl_const, self.sp_bl_const_last, self.sp_bl_const_rmax,
+             self.chk_bl_sharp)
         hook(T_VOLUME, self.sp_nonortho, self.sp_skew, self.chk_checkmesh, self.sp_feature, self.cb_tet, self.cb_mesher, self.chk_polish, self.chk_renumber,
              self.chk_fluent, self.ed_fluent, self.ed_foam, self.sp_vol_ratio, self.cb_size_sources, self.chk_cap_start,
              self.sp_cap_ratio, self.sp_cap_gap, self.cb_size_growth, self.cb_size_mode, self.sp_vol_scale,
@@ -4206,6 +4221,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.sp_bl_growth.setValue(L["growth"])
             self.sp_bl_trans.setValue(L["transition"])
             self.sp_bl_ar.setValue(L["aspectRatio"])
+            self._first_height_decimals(s["unit"])
             self.sp_bl_first.setValue(L["firstHeight"])
             self.sp_bl_lr_first.setValue(L["firstHeight"])
             self.sp_bl_lr_trans.setValue(L["transition"])
@@ -4213,6 +4229,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.chk_bl_const.setChecked(bool(L["constant"]))
             self.sp_bl_const_last.setValue(L["constLastRatio"])
             self.sp_bl_const_rmax.setValue(L["constMaxGrowth"])
+            self.chk_bl_sharp.setChecked(bool(L["constKeepSharp"]))
             self.cb_bl_thick.setCurrentIndex(max(0, self.cb_bl_thick.findData(L["thickness"])))
             self.chk_bl_keep.setChecked(bool(L["keepFirstHeight"]))
             self.cb_bl_keep_mode.setCurrentIndex(max(0, self.cb_bl_keep_mode.findData(L["keepFirstMode"])))
@@ -4992,7 +5009,8 @@ class MainWindow(QtWidgets.QMainWindow):
                        "offsetCorrection": self.chk_bl_offset.isChecked(), "termination": self.cb_bl_term.currentData(),
                        "blRecord": self.chk_bl_record.isChecked(),
                        "firstHeightRel": self.sp_bl_first_rel.value(), "constant": self.chk_bl_const.isChecked(),
-                       "constLastRatio": self.sp_bl_const_last.value(), "constMaxGrowth": self.sp_bl_const_rmax.value()}
+                       "constLastRatio": self.sp_bl_const_last.value(), "constMaxGrowth": self.sp_bl_const_rmax.value(),
+                       "constKeepSharp": self.chk_bl_sharp.isChecked()}
         _vol_old = dict(s.get("volume") or {})  # panelde karşılığı olmayan anahtarlar (ör. splitAngle) korunur
         s["volume"] = {"maxNonOrtho": self.sp_nonortho.value(), "maxSkew": self.sp_skew.value(),
                        "featureAngle": self.sp_feature.value(), "foamCase": self.ed_foam.text().strip() or "foamCase",
@@ -5102,6 +5120,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.box_bl_const.setEnabled(const and not legacy)
         self.sp_bl_const_last.setEnabled(const and mode != "lastRatio")
         self.chk_bl_const.setEnabled(not legacy)
+        self.chk_bl_sharp.setEnabled(const and not legacy)
         label, wdg = self._bl_value_widgets.get(mode, self._bl_value_widgets["transition"])
         self.lbl_bl_value.setText(label)
         self.lbl_bl_value.setBuddy(wdg)
@@ -5116,6 +5135,33 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_bl_adv.setToolTip("Seyrek kullanılan katman ayarlarını göster / gizle." +
                                    ("\n\nEski yöntemde bu ayarlar kullanılmaz." if legacy else ""))
         self._bl_notice_update()
+
+    def _yplus_dialog(self):
+        """y+ estimate / check window (pmgui.yplus_widgets); 'Uygula' fills the layer fields of this panel."""
+        m = getattr(self, "mesh", None)
+        case = os.path.dirname(os.path.dirname(m.polymesh_dir)) if getattr(m, "polymesh_dir", None) else ""
+        dlg = YPlusDialog(case, self.sp_bl_growth.value(), self)
+        dlg.apply.connect(self._apply_yplus)
+        dlg.exec_()
+
+    def _first_height_decimals(self, unit):
+        """A micron-level first height in metres needs more than the usual 6 decimals."""
+        for sp in (self.sp_bl_first, self.sp_bl_lr_first):
+            sp.setDecimals(9 if unit == "m" else 6)
+
+    def _apply_yplus(self, h1_m, layers):
+        """h1 [m] and layer count of the y+ window -> layer fields (lastRatio keeps its mode, others: first height)."""
+        h1 = h1_m / dict(UNITS)[self.cb_unit.currentText()]
+        lr = self.cb_bl_mode.currentData() == "lastRatio"
+        sp = self.sp_bl_lr_first if lr else self.sp_bl_first
+        self._first_height_decimals(self.cb_unit.currentText())
+        sp.setValue(float(f"{h1:.3g}"))
+        if not lr:
+            self.cb_bl_mode.setCurrentIndex(self.cb_bl_mode.findData("firstHeight"))
+        if layers:
+            self.sp_bl_n.setValue(layers)
+        self.log(f"y+ hesabı: ilk yükseklik {sp.value():g} {self.cb_unit.currentText()}" +
+                 (f", {layers} katman" if layers else "") + " katman ayarlarına yazıldı.")
 
     def _bl_notice_update(self):
         """Inline notice of the layer panel: periodic pairs force the old method; aspect ratio is then impossible."""

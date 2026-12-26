@@ -145,7 +145,7 @@ def parse_layers(line: str) -> dict:
             d["n"] = t[i + 1]; i += 2
         elif k == "growth" and i + 1 < len(t):
             d["growth"] = t[i + 1]; i += 2
-        elif k in ("firstHeight", "aspectRatio", "transition") and i + 1 < len(t):
+        elif k in ("firstHeight", "firstHeightRel", "aspectRatio", "transition") and i + 1 < len(t):
             d["mode"], d["thick"] = k, [t[i + 1]]; i += 2
         elif k == "lastRatio" and i + 2 < len(t):
             d["mode"], d["thick"] = k, [t[i + 1], t[i + 2]]; i += 3
@@ -832,7 +832,7 @@ def state_from_cfg(lines: list[str], base: dict | None = None) -> dict:
                 lay["n"] = int(f(d["n"]))
             if d["growth"] is not None and f(d["growth"]) is not None:
                 lay["growth"] = f(d["growth"])
-            if d["mode"] in ("transition", "firstHeight", "aspectRatio") and d["thick"] and f(d["thick"][0]) is not None:
+            if d["mode"] in ("transition", "firstHeight", "firstHeightRel", "aspectRatio") and d["thick"] and f(d["thick"][0]) is not None:
                 lay["mode"] = d["mode"]
                 lay[d["mode"]] = f(d["thick"][0])
             elif d["mode"] == "lastRatio" and len(d["thick"]) >= 2 and None not in (f(d["thick"][0]), f(d["thick"][1])):

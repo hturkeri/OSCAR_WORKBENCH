@@ -148,3 +148,12 @@ def test_fallback_names_from_step_text(tmp_path):
     assert "boiBody volume 2 0.5" in out and "boiBody volume 3 0.5" in out
     assert p == [("periodic_1", "patch", [5])]
     assert any("STEP dosyasından" in m for m in logs)
+
+
+def test_layers_first_height_rel_kept():
+    """polyMesher arayüzünün varsayılan kalınlık kipi (firstHeightRel) düzenleme ve arayüz durumunda korunur."""
+    from workbench.engines import mesher_cfg
+    lines = ["layers n 3 growth 1.2 firstHeightRel 0.05 patches a b"]
+    assert mesher_cfg.set_param(lines, "layers_n", 8) == ["layers n 8 growth 1.2 firstHeightRel 0.05 patches a b"]
+    lay = mesher_cfg.state_from_cfg(lines)["layers"]
+    assert (lay["mode"], lay["firstHeightRel"]) == ("firstHeightRel", 0.05)

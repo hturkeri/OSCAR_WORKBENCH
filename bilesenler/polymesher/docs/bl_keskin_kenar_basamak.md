@@ -38,7 +38,7 @@ layers (102 of them have no layer left)`.
 Bedel: uçta açıklığın iki `h1` + emniyet payından dar olduğu şeritte (572 duvar yüzünün 91'i) katman yoktur, 121 yüzde
 katman sayısı 3'ten azdır.
 
-**Kapatma.** `PM_BL_CONST_DROP=0`: v34 kuralı (`keskin_kama`'da `base` ile bayt bayt aynı ağ). cfg ile: `layerConstant off`
+**Kapatma.** cfg'de `layerConstant on sharpEdges keep` ya da `PM_BL_CONST_DROP=0`: v34 kuralı. `layerConstant off`
 bütün yüzeyde eski sonlandırma kurallarına döner.
 
 ## 2. Periyodik çiftte biten sütun: `BL fail` (geçersiz prizma) kök nedeni
