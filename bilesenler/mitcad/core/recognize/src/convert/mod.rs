@@ -31,7 +31,7 @@ pub use dressup::set_fillet_seconds;
 pub fn fillet_seconds() -> u64 {
     dressup::budget().as_secs()
 }
-pub use report::{BodyReport, Dressup, Fallback, Feature, Report};
+pub use report::{BodyReport, Dressup, Fallback, Feature, GroupRow, GroupRows, Report};
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -65,6 +65,18 @@ pub fn unlike_sides(
     b: &str,
     known: bool,
 ) -> Result<(f64, Option<[f64; 2]>), String> {
+    unlike_whole(lab, a, b, known, true)
+}
+
+/// [`unlike_sides`]. `plain`: the plain common volume of the two is
+/// asked before the booleans of the document ([`Lab::alike`]).
+fn unlike_whole(
+    lab: &mut Lab,
+    a: &str,
+    b: &str,
+    known: bool,
+    plain: bool,
+) -> Result<(f64, Option<[f64; 2]>), String> {
     let near = if known { 1e-4 } else { 1e-5 };
     let list = lab.bodies()?;
     if let (Some(p), Some(q)) = (
@@ -80,7 +92,7 @@ pub fn unlike_sides(
         }
     }
     let (v, w) = (lab.volume(a)?, lab.volume(b)?);
-    Ok(match lab.overlap(a, b) {
+    Ok(match lab.alike(a, b, plain) {
         Ok(o) => ((v + w - 2.0 * o).abs(), Some([v - o, w - o])),
         // Where no boolean of the two works, what is left to tell them
         // apart: the largest of the differences in volume, in area and in
@@ -224,6 +236,10 @@ pub fn convert_planned(
         match made {
             Ok(body) => {
                 r.body = body;
+                // How many edges took their rounding again, by size: told
+                // last, the notes before these are read by the check.
+                let sums = r.dressup_notes();
+                r.notes.extend(sums);
                 if group.len() > 1
                     && let Some(axis) = &engine
                     && let Err(e) = lab.built(|lab| copies(lab, &r, group, &all, axis))
@@ -264,6 +280,7 @@ pub fn convert_planned(
                 r.features.clear();
                 r.loose.clear();
                 r.dressups.clear();
+                r.groups.clear();
                 r.fallbacks.clear();
                 r.base = "none";
                 lab.take_shortfalls();
@@ -795,6 +812,23 @@ pub fn one(
             miss: row.miss,
             verified: "trial",
         });
+        // A group is one feature: its rows are told beside it, named as
+        // the builder names their features and parameters.
+        if let crate::tools::Tool::Group(g) = &row.tool {
+            let rows = g.plan.rows.iter().zip(g.labels());
+            r.groups.push(GroupRows {
+                feature: format!("{label}_{name}"),
+                rows: rows
+                    .map(|(inner, of)| GroupRow {
+                        name: format!("{label}_{name}_{of}"),
+                        kind: inner.tool.kind().stems(inner.adds).0,
+                        count: inner.places.count(),
+                        diameter: inner.tool.kind().facts().diameter,
+                        tier: inner.tool.kind().tier(),
+                    })
+                    .collect(),
+            });
+        }
     }
     if pieces.len() > 1 {
         // What holds them together was not recognised.
@@ -822,14 +856,18 @@ pub fn one(
     // A turned group is taken by volume, area and centre where no boolean
     // measures it ([`crate::plan::bench::Bench::composed`]): a body with
     // one is never known, the booleans of the whole body tell.
-    let known = plan.unrecognised() < 1e-6 * plan.volume
-        && r.notes.is_empty()
-        && !plan
-            .rows
-            .iter()
-            .any(|row| matches!(row.tool, crate::tools::Tool::Group(_)));
+    let group = plan
+        .rows
+        .iter()
+        .any(|row| matches!(row.tool, crate::tools::Tool::Group(_)));
+    let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty() && !group;
     let checking = Instant::now();
-    let (mut off, sides) = lab.phase("check", |lab| unlike_sides(lab, &body, &info.uid, known))?;
+    // A group is made of its lump's own faces, so the body with it lies
+    // on the imported one all over: the plain common volume of two such
+    // finds nothing (and takes a boolean of the two to do so).
+    let (mut off, sides) = lab.phase("check", |lab| {
+        unlike_whole(lab, &body, &info.uid, known, !group)
+    })?;
     // The leftovers take several booleans of the two whole bodies, of
     // which the check was one or two.
     let needed = 4.0 * checking.elapsed().as_secs_f64();

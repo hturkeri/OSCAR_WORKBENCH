@@ -2,7 +2,8 @@
 //! The document the conversion works in: commands and queries as JSON,
 //! trial features that are undone, and the measurements of their bodies.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -63,6 +64,48 @@ pub const CANCELLED: &str = "the conversion was canceled";
 /// How often the progress is told between phases.
 const TELL: Duration = Duration::from_millis(500);
 
+/// How often it is told while one call of the document runs: a boolean
+/// of two whole bodies or the roundings of a body taken off can take a
+/// minute, in which whoever shows the progress would see nothing move.
+const BEAT: Duration = Duration::from_secs(1);
+
+/// What the conversion and the thread that tells the progress during a
+/// long call ([`BEAT`]) share.
+struct Pulse {
+    /// Where the conversion is, and since when a call of the document
+    /// runs. Held while the progress is told: it is never told twice at
+    /// once.
+    state: Mutex<(Event, Option<Instant>)>,
+    progress: Progress,
+    started: Instant,
+    /// The progress asked to stop, during a call.
+    cancelled: AtomicBool,
+    /// The conversion is over.
+    done: AtomicBool,
+}
+
+impl Pulse {
+    /// Tells the progress once a second while a call runs, until the
+    /// conversion is over.
+    fn beat(&self) {
+        let mut told = Instant::now();
+        while !self.done.load(Ordering::Relaxed) {
+            std::thread::park_timeout(BEAT / 4);
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(since) = state.1 else { continue };
+            if since.elapsed() < BEAT || told.elapsed() < BEAT {
+                continue;
+            }
+            told = Instant::now();
+            let mut at = state.0.clone();
+            at.seconds = self.started.elapsed().as_secs_f64();
+            if !(self.progress.0)(&at) {
+                self.cancelled.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 /// What a command may still take once the time is over: enough to end a
 /// body in order (undo, the last booleans), a tenth of the time given.
 fn grace(budget: f64) -> f64 {
@@ -94,12 +137,62 @@ pub struct Meter<'a> {
     started: Instant,
     told: Instant,
     cancelled: bool,
+    /// Tells the progress while a call runs ([`BEAT`]).
+    pulse: Option<(Arc<Pulse>, std::thread::JoinHandle<()>)>,
+}
+
+impl Drop for Meter<'_> {
+    fn drop(&mut self) {
+        self.rest();
+    }
 }
 
 impl Meter<'_> {
+    /// Ends the thread that tells the progress during a call.
+    fn rest(&mut self) {
+        if let Some((pulse, thread)) = self.pulse.take() {
+            pulse.done.store(true, Ordering::Relaxed);
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
+    }
+    /// Starts it, for the progress there is now.
+    fn wake(&mut self) {
+        self.rest();
+        let Some(progress) = self.progress.clone() else {
+            return;
+        };
+        let pulse = Arc::new(Pulse {
+            state: Mutex::new((self.at.clone(), None)),
+            progress,
+            started: self.started,
+            cancelled: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+        });
+        let beating = Arc::clone(&pulse);
+        // Without the thread the progress is told between calls only.
+        if let Ok(thread) = std::thread::Builder::new()
+            .name("mitcad-recognize-progress".to_owned())
+            .spawn(move || beating.beat())
+        {
+            self.pulse = Some((pulse, thread));
+        }
+    }
+    /// Notes for the pulse that a call begins (`true`) or ended.
+    fn calling(&mut self, on: bool) {
+        if let Some((pulse, _)) = &self.pulse {
+            let mut state = pulse.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.1 = on.then(Instant::now);
+            if pulse.cancelled.load(Ordering::Relaxed) {
+                self.cancelled = true;
+            }
+        }
+    }
     fn timed<T>(&mut self, call: impl FnOnce(&mut dyn Cad) -> T) -> T {
         let start = Instant::now();
+        self.calling(true);
         let out = call(self.inner);
+        self.calling(false);
         self.calls += 1;
         self.seconds += start.elapsed().as_secs_f64();
         if self.told.elapsed() > TELL {
@@ -111,11 +204,18 @@ impl Meter<'_> {
     fn tell(&mut self) {
         self.told = Instant::now();
         self.at.seconds = self.started.elapsed().as_secs_f64();
+        // The pulse tells the same place from now on, and not meanwhile.
+        let held = self.pulse.as_ref().map(|(pulse, _)| {
+            let mut state = pulse.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.0 = self.at.clone();
+            state
+        });
         if let Some(p) = &self.progress
             && !(p.0)(&self.at)
         {
             self.cancelled = true;
         }
+        drop(held);
     }
     pub fn command(&mut self, command: &Value) -> Result<Value, String> {
         self.timed(|c| c.command(command))
@@ -189,6 +289,10 @@ pub struct Lab<'a> {
     /// `MITCAD_RECOGNIZE_TRACE` is set: the phases are printed as they
     /// begin and end, between the calls the program prints.
     tracing: bool,
+    /// The plan being read is only of use if it is simpler than one that
+    /// explains the whole body ([`Lab::simpler`]): the volume it may
+    /// leave unexplained.
+    simpler: Option<f64>,
 }
 
 /// Where in the timeline the features that stay are put: before the
@@ -263,6 +367,7 @@ impl<'a> Lab<'a> {
                 started: Instant::now(),
                 told: Instant::now(),
                 cancelled: false,
+                pulse: None,
             },
             depth: 0,
             phases: Vec::new(),
@@ -276,7 +381,25 @@ impl<'a> Lab<'a> {
             building: false,
             part_end: None,
             tracing: std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some(),
+            simpler: None,
         }
+    }
+    /// Runs the reading of a plan that is only of use if it is simpler
+    /// than one that already explains the whole body. `left`: the volume
+    /// it may leave unexplained and still be taken. While it runs
+    /// [`Lab::simpler`] tells that volume: the reading ends once more is
+    /// left, and a lump is not read as a body of its own (the costliest
+    /// tool to look for, and never a simple one).
+    pub fn only_simpler<T>(&mut self, left: f64, run: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.simpler.replace(left);
+        let out = run(self);
+        self.simpler = was;
+        out
+    }
+    /// The volume the plan being read may leave unexplained, where only
+    /// a simpler plan than one there is is looked for.
+    pub fn simpler(&self) -> Option<f64> {
+        self.simpler
     }
     /// From now on the features that stay ([`Lab::built`]) go before the
     /// features of the bodies that are converted, where the design allows
@@ -342,6 +465,7 @@ impl<'a> Lab<'a> {
         self.cad.started = Instant::now();
         self.cad.at.budget = seconds.max(0.0);
         self.cad.progress = progress;
+        self.cad.wake();
         self.run_end = (seconds > 0.0).then(|| self.cad.started + Duration::from_secs_f64(seconds));
     }
     /// A body begins: its name, its number from 1 of how many, and the
@@ -707,17 +831,38 @@ impl<'a> Lab<'a> {
     }
     /// The volume two bodies share.
     pub fn overlap(&mut self, a: &str, b: &str) -> Result<f64, String> {
-        let r = self
-            .cad
-            .query(&json!({"query": "interference", "bodies": [a, b], "min_volume": 1e-9}));
-        let shared: f64 = r
-            .ok()
-            .and_then(|r| {
-                r["pairs"]
-                    .as_array()
-                    .map(|p| p.iter().filter_map(|x| x["volume"].as_f64()).sum())
-            })
-            .unwrap_or(0.0);
+        self.shared(a, b, true, ["cut", "intersect"])
+    }
+    /// The volume two bodies share that are meant to be one and the same
+    /// (the made body and the imported one): what they have in common
+    /// before what one leaves of the other, which is the boolean that
+    /// fails where the two are alike all over (and takes as long as the
+    /// other before it does). `plain`: the plain common volume is asked
+    /// first, as [`Lab::overlap`] does; not for bodies of which it is
+    /// known to find nothing.
+    pub fn alike(&mut self, a: &str, b: &str, plain: bool) -> Result<f64, String> {
+        self.shared(a, b, plain, ["intersect", "cut"])
+    }
+    fn shared(
+        &mut self,
+        a: &str,
+        b: &str,
+        plain: bool,
+        operations: [&str; 2],
+    ) -> Result<f64, String> {
+        let shared: f64 = if plain {
+            self.cad
+                .query(&json!({"query": "interference", "bodies": [a, b], "min_volume": 1e-9}))
+                .ok()
+                .and_then(|r| {
+                    r["pairs"]
+                        .as_array()
+                        .map(|p| p.iter().filter_map(|x| x["volume"].as_f64()).sum())
+                })
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
         if shared > 0.0 {
             return Ok(shared);
         }
@@ -737,7 +882,7 @@ impl<'a> Lab<'a> {
         // What the first has left without the second; where that boolean
         // fails (bodies alike all over), what the two have in common.
         let mut failed = String::new();
-        for operation in ["cut", "intersect"] {
+        for operation in operations {
             let mark = self.mark();
             let made = self.feature(
                 "",
@@ -1052,6 +1197,49 @@ mod tests {
         assert_eq!(lab.run(json!({"cmd": "x"})), Err(CANCELLED.to_owned()));
         // What was done can still be undone.
         lab.back(0).unwrap();
+    }
+
+    /// A document whose commands take a while.
+    struct Slow(Duration);
+
+    impl Cad for Slow {
+        fn command(&mut self, _: &Value) -> Result<Value, String> {
+            std::thread::sleep(self.0);
+            Ok(Value::Null)
+        }
+        fn query(&mut self, _: &Value) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn brep(&mut self, _: &str) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn progress_is_told_during_a_long_call_and_can_stop_after_it() {
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&told);
+        let progress = Progress(Arc::new(move |e: &Event| {
+            let mut seen = seen.lock().unwrap();
+            seen.push((e.phase.clone(), e.seconds));
+            // Stops at the second it hears of during the call.
+            seen.len() < 4
+        }));
+        let mut cad = Slow(Duration::from_millis(2600));
+        let mut lab = Lab::new(&mut cad);
+        lab.watch(0.0, Some(progress));
+        lab.body("a", 1, 1, 0.0);
+        lab.phase("check", |lab| lab.run(json!({"cmd": "x"})))
+            .unwrap();
+        let told = told.lock().unwrap().clone();
+        // The body, the phase, two beats during the call (after 1 s and
+        // 2 s), each with the phase and a later time, then the call's end.
+        assert!(told.len() >= 4, "{told:?}");
+        assert_eq!(told[2].0, "check");
+        assert!(told[2].1 >= 0.9 && told[3].1 > told[2].1 + 0.9, "{told:?}");
+        // The second beat asked to stop: known when the call is back.
+        assert!(lab.cancelled());
+        assert_eq!(lab.run(json!({"cmd": "x"})), Err(CANCELLED.to_owned()));
     }
 
     #[test]

@@ -144,10 +144,32 @@ impl Bench {
     }
 }
 
+/// What the shares of the areas tell for certain about a base of the
+/// `filled` ones: the least volume the body has outside the base made a
+/// little larger, and the least the base made a little smaller has that
+/// the body has not. Each area's share was measured a little inside the
+/// area ([`shares`]), which the larger base does not reach where the
+/// area is not of it, and which lies in the smaller base where it is.
+pub fn certain(shares: &[f64], rings: &[f64], filled: &[usize]) -> [f64; 2] {
+    let mut out = [0.0_f64; 2];
+    for (i, (share, ring)) in shares.iter().zip(rings).enumerate() {
+        if filled.contains(&i) {
+            out[1] = out[1].max((1.0 - share) * ring);
+        } else {
+            out[0] = out[0].max(share * ring);
+        }
+    }
+    out
+}
+
 /// How far trial bodies keep off the faces of the body (mm).
 pub const CLEAR: f64 = 1e-3;
 
-/// The base's areas and the shares of material in all of them.
+/// The base's areas and the shares of material in all of them. `rings`
+/// gets, for each area, the volume the share was measured in where that
+/// lies a little inside the area (0 where it was measured otherwise, or
+/// not at all): so much of the area's ring is material, or is none, for
+/// certain ([`certain`]).
 pub fn shares(
     lab: &mut Lab,
     body: &str,
@@ -155,8 +177,10 @@ pub fn shares(
     angle: Option<f64>,
     arrangement: &Arrangement,
     known: &[Free<P2>],
+    rings: &mut Vec<f64>,
 ) -> Result<Vec<f64>, String> {
     let mut out = Vec::new();
+    rings.clear();
     for (i, area) in arrangement.areas.iter().enumerate() {
         if lab.out_of_time() {
             return Err(format!(
@@ -164,6 +188,7 @@ pub fn shares(
                 lab.time_message()
             ));
         }
+        rings.push(0.0);
         if area.inside[1] < 0.0 || area.area <= 0.0 {
             out.push(0.0);
             continue;
@@ -176,7 +201,10 @@ pub fn shares(
             .ok_or_else(|| "too narrow".to_owned())
             .and_then(|p| turned_body(lab, frame, &p, angle))
             .and_then(|t| Ok((lab.volumes(&t)?, lab.interference(&t, body)?)))
-            .map(|(whole, shared)| shared / whole);
+            .map(|(whole, shared)| {
+                rings[i] = whole;
+                shared / whole
+            });
         lab.back(mark)?;
         let share = share.or_else(|_| {
             let mark = lab.mark();

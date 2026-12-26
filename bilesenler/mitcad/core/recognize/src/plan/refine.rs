@@ -291,7 +291,7 @@ impl Bench {
     /// axis. It counts when it has a row of two or more and makes the
     /// lump as every tool does, by the bench's volumes.
     pub fn composed(&self, lab: &mut Lab, lump: &Lump, own: &[usize]) -> Option<(Tool, f64)> {
-        if DEPTH.get() > 0 || lab.out_of_time() {
+        if DEPTH.get() > 0 || lab.out_of_time() || lab.simpler().is_some() {
             return None;
         }
         let shape = &lump.shape;
