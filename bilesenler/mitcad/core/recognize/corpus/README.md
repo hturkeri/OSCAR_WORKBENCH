@@ -149,14 +149,14 @@ worst tier among a case's features (`exact`, `section`, `undimensioned`,
 | C. dome | `dome_swirler_seats`, `dome_canted`, `dome_cooling_pattern_of_patterns`, `dome_torus_fillet`, `heat_shield_deflectors`, `deflector_pin_fins` |
 | D. swirlers | `swirler_radial_flat_vanes` (also `_axis_z`), `swirler_radial_curved_vanes`, `swirler_axial_flat_vanes`, `swirler_axial_helical_vanes`, `swirler_aerofoil_vanes_extruded`, `swirler_aerofoil_vanes_twisted`, `swirler_tangential_ports`, `swirler_double_radial_counter`, `swirler_venturi_flare`, `ferrule_anti_rotation_tabs` |
 | E. bosses and fittings | `boss_igniter_liner`, `boss_injector_casing`, `boss_borescope_hex_pad`, `boss_borescope_square_pad`, `boss_on_cone`, `boss_inclined` |
-| F. flanges and mounts | `flange_bolt_circle`, `flange_scalloped`, `flange_unequal_missing_bolt`, `flange_spot_faces`, `ring_radial_pin_holes`, `mount_lugs`, `mount_ears_tangential_hole`, `bracket_l`, `sheet_clip`, `dowel_pins_patterned`, `studs_patterned` |
+| F. flanges and mounts | `flange_bolt_circle`, `flange_scalloped`, `flange_unequal_missing_bolt`, `flange_spot_faces`, `ring_radial_pin_holes`, `mount_lugs`, `mount_ears_tangential_hole`, `bracket_l`, `sheet_clip`, `dowel_pins_patterned`, `studs_patterned`, `plate_hole_rows`, `bracket_hole_rows` |
 | G. seals and grooves | `groove_oring_outer`, `groove_piston_ring_inner`, `groove_face_seal`, `fishmouth_seal_land`, `rim_castellations`, `key_slot`, `labyrinth_teeth` |
 | H. casing and diffuser | `casing_flanged_bosses`, `prediffuser_struts`, `diffuser_struts_leaned`, `dump_diffuser_cowl`, `ogv_twisted`, `reverse_flow_turning_duct`, `casing_split_line` |
 | I. edge treatments | `chamfer_hole_edges`, `chamfer_radial_hole_edges`, `chamfer_lug`, `fillet_vane_roots`, `fillet_vane_roots_obround`, `fillet_variable_radius`, `fillet_boss_saddle`, `fillet_full_round_leading_edge`, `fillet_removes_face` |
 | J. thin sheet, welds, ribs | `sheet_liner_thin`, `ribs_axial`, `ribs_circumferential`, `gussets_flange`, `weld_bead_turned`, `weld_bead_boss_swept`, `corrugated_wiggle_strip` |
-| K. fuel side | `injector_body`, `fuel_manifold_pigtails`, `banjo_fitting` |
+| K. fuel side | `injector_body`, `fuel_manifold_pigtails`, `banjo_fitting`, `cross_drilled_block`, `cross_drilled_gallery`, `cross_drilled_tee` |
 | L. periodic sectors and copies | `sector_45_liner_half_holes`, `sector_one_swirler`, `bolts_equal_bodies`, `bolts_equal_instances` |
-| M. further combustor features | `double_wall_impingement`, `hula_seal_fingers`, `keyhole_expansion_slits`, `swirler_helical_slots`, `liner_tile_pedestals`, `sheet_swaged_bead`, `holes_fan_shaped` |
+| M. further combustor features | `double_wall_impingement`, `hula_seal_fingers`, `keyhole_expansion_slits`, `swirler_helical_slots`, `liner_tile_pedestals`, `sheet_swaged_bead`, `holes_fan_shaped`, `flow_volume_jets`, `flowvol_swirler_radial`, `flowvol_swirler_double`, `flowvol_swirler_axial_slots` |
 | Z. assemblies | `assy_reverse_flow_sector_45`, `assy_reverse_flow_full`, `assy_dome_module_sector`, `assy_straight_annular_full` |
 
 Cases about another axis on purpose: `holes_radial_row_axis_z`,
@@ -164,13 +164,15 @@ Cases about another axis on purpose: `holes_radial_row_axis_z`,
 (through (25, -40, 10) along (2, 1, 2)/3), `injector_body` and
 `banjo_fitting` (turned about Y).
 
-`make_extra.py` (same environment, `--out /home/user/corpus_r3`) makes
-cases for placements and drillings the main corpus has none of:
-`plate_hole_rows`, `bracket_hole_rows` (linear rows and a grid on a
-pushed base), `flow_volume_jets` (the fluid between two walls with the
-holes of the wall as round bars), `cross_drilled_block`,
-`cross_drilled_gallery`, `cross_drilled_tee` (drillings that meet). Run
-the harness on them with `--corpus /home/user/corpus_r3`.
+The cases for placements, fluid volumes and drillings are in the same
+generator: `plate_hole_rows`, `bracket_hole_rows` (linear rows and a
+grid on a pushed base, class F), `flow_volume_jets` (the fluid between
+two walls with the holes of the wall as round bars),
+`flowvol_swirler_radial`, `flowvol_swirler_double`,
+`flowvol_swirler_axial_slots` (the fluid of a swirler: a passage turned
+about its own axis with the vanes missing from it; class M),
+`cross_drilled_block`, `cross_drilled_gallery`, `cross_drilled_tee`
+(drillings that meet, class K).
 
 ## Adding a case
 

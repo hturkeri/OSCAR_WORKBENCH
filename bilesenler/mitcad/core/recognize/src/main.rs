@@ -329,8 +329,13 @@ fn run() -> Result<(), String> {
         Some(options.body_seconds.max(5.0))
     } else if options.seconds > 0.0 {
         Some((options.seconds / 4.0).clamp(5.0, 300.0))
-    } else {
+    } else if std::env::var_os("MITCAD_KERNEL_TIME_LIMIT").is_some() {
         None
+    } else {
+        // Without a time no call may take longer than all the fillets of
+        // a body together may: a fillet the kernel does not finish held
+        // a conversion for the server's own 300 s.
+        Some(mitcad_recognize::fillet_seconds() as f64)
     };
     let name = out.file_name().unwrap().to_string_lossy().into_owned();
     let mut server = open(&cli, &folder, &name, limit)?;

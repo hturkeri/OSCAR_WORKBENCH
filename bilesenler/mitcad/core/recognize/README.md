@@ -168,6 +168,24 @@ are named jets. Nothing but the name follows from it.
   `_Clip_X<i>`, `_Clip_R<i>` and those of its rows,
   `<Body>_Group<n>_Vane1_N`, `…_Wall_Angle`, `…_T`, `…_H`; the report
   counts the group, the rows' counts are in the parameters.
+  Three things keep the group's body the lump and the check honest.
+  A row that is itself turned about the body's axis and only takes away
+  (an opening through the group) is no row: it is taken out of the areas
+  of `… ends` in the sketch (`Group::ends`, `Profile::without`), so its
+  cone or cylinder is the clip's own line. As a revolve of its own its
+  values were rounded apart from the clip's, the two surfaces lay a
+  millionth of a millimetre from one another, and the kernel's boolean
+  of them left an edge with a tolerance of some tenths of a millimetre,
+  on which the document's volume of the body and its `interference` were
+  wrong. A group cut from a sector is kept to the sector's wedge
+  (`… sector`, the values `Sector_Start`, `Sector_Angle` of the body's
+  own sector cut) before it is patterned, else the copies reach into
+  each other's sectors. And a body with a group is never taken by
+  volume, area and centre alone: the check of the whole body is the
+  booleans (`interference`, else `cut`, else `intersect`, which tells
+  the common volume where a cut fails on a seam), and where none gives
+  a number, the largest of the relative differences of volume, area and
+  centre.
 - **Equal lumps that are no turn of one another** (mirrored, as the two
   flanges of a half casing) are sorted apart (`refine::kinds`): equal
   volume, area and distance from the axis is not yet a row.
@@ -266,8 +284,9 @@ are named jets. Nothing but the name follows from it.
   chamfers of an extruded row's edges are made on the seed, as
   `<row>_Fillet`, `<row>_Chamfer` (`_Chamfer_D2`), and go into the row's
   pattern with it (`build/sketch.rs`, `seed_fillets`), so a new place
-  has them too; only where the pattern takes them, else they are made at
-  the end on all places. The base's faces close on themselves at an
+  has them too; only where the pattern takes them (tried on two places
+  of the row before the whole row), else they are made at the end on
+  all places. The base's faces close on themselves at an
   angle no rounding lies at.
 - **Chamfers** (`bevels_off`): a narrow flat strip or a piece of a cone
   between two walls, with two long edges and short ends, that is neither
@@ -279,7 +298,10 @@ are named jets. Nothing but the name follows from it.
   feature `…_Chamfer<n>` of one distance, or of two (`…_D2`) with the
   face the first lies on. Chamfers square to the axis of a turned
   outline or of a hole (full rings) are lines of its sketch and never
-  taken off.
+  taken off. A flat strip square or level to a round wall at its edge,
+  or between two walls whose normals there are parallel (the side of a
+  slot, the end of a slit), is no chamfer and costs no `delete_face`
+  (`turned::chamfers`, `normal_on`).
 - A **radius that changes along the edge** (`varied_off`): a free-form
   strip that ends in two arcs of unlike radii is taken off alone and is
   a variable fillet where a fillet from the one radius to the other on
@@ -442,6 +464,11 @@ of the program and of the corpus harness) only two fixed limits hold,
 each for kernel calls that can take minutes: taking roundings off group
 by group ends 40 s after the first try, and no further fillet is begun
 after 150 s (`set_fillet_seconds`, `MITCAD_RECOGNIZE_FILLET_SECONDS`).
+One fillet or `delete_face` gets at most half of what is left of its
+phase's time, and not less than 6 s (`Lab::until`, `Lab::allow`); the
+program started without a time starts its server with
+`MITCAD_KERNEL_TIME_LIMIT` of the fillets' time (150 s) instead of the
+server's 300 s, unless the environment sets it.
 With a time for the conversion (`Options::seconds`) or for one body
 (`body_seconds`) a body gets its share of what is left, by its faces, and
 both limits end sooner when that share is used up.
@@ -527,7 +554,7 @@ Fields are only added.
 | … `base` | `turned`, `extruded`, `path` (a tube), or `none` |
 | … `features[]` | `name`, `kind`, `count`, `diameter`, `tier` (`exact`, `section`, `undimensioned`, `approximate`, `frozen`), `parameters`, `features` (kinds in timeline order), `miss` (the trial's), `verified` (`trial`, `body`) |
 | … `fallbacks[]` | `what`, `to` (`plain solid`, `left out`, `undimensioned`), `why` |
-| … `dressups[]` | `kind`, `size`, `made`, `left`, `not_tried`, `reason` |
+| … `dressups[]` | `kind` (`fillet`, `chamfer`, `bead`), `size`, `made`, `left`, `not_tried`, `reason` |
 | … `loose[]` | plain solids: `kind` (`added`, `removed`), `center`, `volume` |
 | … `notes[]` | what was tried and left |
 | … `volume`, `made_volume`, `area`, `made_area`, `difference` | of the imported and the new body; the material in only one of them over the body's volume |
@@ -562,6 +589,18 @@ tier, a note), never a silent loss: the check measures every body.
   other than evenly from one end to the other; a bead that is not round
   or not centred on its edge; a blend that swallowed a face (the face is
   not in the file).
+- **Fillets of many edges on a patterned group or row**: more than 32
+  edges in several rows are rounded row after row first, all or none
+  (`convert/dressup.rs`, `MANY`): one fillet of all of them ran minutes
+  in the kernel. Each row need only lie in the roundings of all (a
+  rounding's face in the file runs on from row to row), all rows
+  together must be them. Where a row's fillet lies beside the file's
+  roundings (the made body's walls end other than the file's: a vane
+  that ends on the wall of its group, walls cut by the sector), one
+  fillet of all rows would lie there too and is not tried: all stay
+  sharp, with the note, and the body is within the check's bound
+  without them or keeps the imported body beside it. Where a row fails
+  in the kernel, all are tried in one as for few edges.
 - **Dress-ups in the pattern of every row**: a row whose seed is a body
   of its own (clipped at a wall), or whose pattern the kernel does not
   make with the fillet in it (the vanes of `fillet_vane_roots`), has its
@@ -597,12 +636,15 @@ tier, a note), never a silent loss: the check measures every body.
 - **A lump in two turned groups at once**: a group has one axis of its
   own and is read one level deep. What of the lump lies in an area about
   its axis that the lump does not mostly fill, and is bounded there by
-  faces about the body's axis, has no tool and stays a leftover. Where
-  the kernel gives the group an edge of a large tolerance (a cone about
-  the body's axis crossing the group's turned faces), the document's
-  volume of the made body differs from an independent integrator's, and
-  the leftover cannot always be kept as a plain solid: the report says
-  so and the imported body stays beside the made one.
+  faces about the body's axis, has no tool and stays a leftover; a cut
+  turned about the body's axis is taken out of the group's clip instead
+  ("Bases and prisms"). What differs after that cannot always be kept as
+  a plain solid (a leftover that runs along a face's seam fails in the
+  kernel's boolean): the report says so. The made body alone is kept
+  when the material in only one of the two is below 1e-4 of the volume
+  (the bound of grade A in the corpus, a tenth of a millimetre on a
+  metre: below what a mesh of the body resolves); above it the imported
+  body stays beside the made one, the result is `mixed`.
 - **A prism between two walls it does not end squarely on** where no
   meridian area lies between them (a leaned strut between two cones needs
   an extrude up to the walls); a `_Lean` for a direction neither along

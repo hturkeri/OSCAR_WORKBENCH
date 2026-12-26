@@ -434,12 +434,11 @@ impl<'a> Lab<'a> {
             };
             left.max(grace(budget))
         });
-        // A part's own time: a command begun in it may take a tenth of a
-        // minute more, and one begun late that much at least.
+        // A part's own time: one command may take half of what is left
+        // of it, so that one the kernel does not finish leaves time for
+        // the next; a tenth of a minute at least.
         let part = self.part_end.map(|end| {
-            end.saturating_duration_since(Instant::now())
-                .as_secs_f64()
-                .max(6.0)
+            (0.5 * end.saturating_duration_since(Instant::now()).as_secs_f64()).max(6.0)
         });
         match (whole, part) {
             (Some(a), Some(b)) => self.cad.inner.limit(Some(a.min(b))),

@@ -46,7 +46,7 @@ pub struct Fallback {
 /// Roundings of one size and what became of them.
 #[derive(Debug, Clone, Serialize)]
 pub struct Dressup {
-    /// `"fillet"`.
+    /// `"fillet"`, `"chamfer"` or `"bead"`.
     pub kind: &'static str,
     /// The radius, mm; a guess where the faces do not tell it.
     pub size: f64,

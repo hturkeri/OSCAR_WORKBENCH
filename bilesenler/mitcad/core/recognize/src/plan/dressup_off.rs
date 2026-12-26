@@ -517,12 +517,27 @@ pub fn covers(made: (Vec3, Vec3), were: (Vec3, Vec3), whole: (Vec3, Vec3), radiu
 /// between fillets, a fillet's end that runs up a neighbour) come back
 /// with them and count as theirs.
 pub fn restored(shape: &Shape, feature: &str, roundings: &[&Rounding], all: &[Rounding]) -> bool {
-    let own = format!("{feature}:");
+    restored_by(shape, &[feature.to_owned()], roundings, all, true)
+}
+
+/// [`restored`] of several features together: the fillets of the rows of
+/// one rounding, whose faces in the file run on from row to row. Without
+/// `whole`, only that what they made lies where the roundings were, not
+/// that it is all of them: one row of several.
+pub fn restored_by(
+    shape: &Shape,
+    features: &[String],
+    roundings: &[&Rounding],
+    all: &[Rounding],
+    whole_of_them: bool,
+) -> bool {
+    let own: Vec<String> = features.iter().map(|f| format!("{f}:")).collect();
+    let feature = features.join(", ");
     let made = join(
         &mut shape
             .faces
             .iter()
-            .filter(|f| f.name.starts_with(&own))
+            .filter(|f| own.iter().any(|o| f.name.starts_with(o)))
             .map(|f| (f.min, f.max)),
     );
     // What the feature must bring back: the roundings of its edges and
@@ -548,7 +563,13 @@ pub fn restored(shape: &Shape, feature: &str, roundings: &[&Rounding], all: &[Ro
         ),
     );
     let radius = roundings.iter().map(|r| r.radius.abs()).fold(0.0, f64::max);
-    covers(made, were, whole, radius)
+    let there = covers(made, if whole_of_them { were } else { made }, whole, radius);
+    if !there {
+        crate::convert::trace(&format!(
+            "    {feature} made {made:.3?}, the roundings were {were:.3?}, with what hung on them {whole:.3?}"
+        ));
+    }
+    there
 }
 
 /// What the document warns of about a feature it made; none where the

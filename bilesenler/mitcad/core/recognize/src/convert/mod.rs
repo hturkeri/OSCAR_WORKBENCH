@@ -26,6 +26,11 @@ use names::{body_label, row_labels};
 
 pub use ahead::{Planned, plan_ahead};
 pub use dressup::set_fillet_seconds;
+
+/// The seconds the fillets of a body may take ([`set_fillet_seconds`]).
+pub fn fillet_seconds() -> u64 {
+    dressup::budget().as_secs()
+}
 pub use report::{BodyReport, Dressup, Fallback, Feature, Report};
 
 #[derive(Debug, Clone, Default)]

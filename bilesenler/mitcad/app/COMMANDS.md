@@ -38571,5 +38571,18 @@ body's section also has what fell back and why (`12 removed lumps, 16.5 mm3:
 plain solid (no tool makes them)`), a row's tier where it is not exact
 (`Vane1 × 10 (undimensioned)`) and `Took 12.3 s`.
 
+The rows of the report are named after what they are made as: holes
+(`_Hole`, round, blind, counterbored, countersunk, fan-shaped), pins,
+bosses, vanes and slots (also helical, lofted and of a free-form
+section), ribs, grooves and teeth with their count (`_Rib_N`,
+`_Groove_N`, `_Tooth_N`), waves (`_Wave_N`), tubes, fillets, chamfers
+and beads. Two names belong to the flow volume of a combustor: `_Jet<n>`,
+a round bar between two walls (the fluid in a hole of the wall), and
+`_Group<n>`, a `turned group`: a passage turned about its own axis with
+a row missing from it (the fluid of a swirler; `…_Group1_Vane1_N` is its
+vane count). The title's parts are translated and its numbers follow
+the locale; the report's text below it comes from the converter and is
+English.
+
 Code: `app/files/MainWindowParametric.cpp`,
 `ImportDetailsDialog::showReport` (its title is now an argument).

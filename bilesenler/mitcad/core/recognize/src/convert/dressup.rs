@@ -11,7 +11,7 @@ use crate::geom::{LINEAR, Shape};
 use crate::lab::{BodyInfo, Lab};
 use crate::plan::dressup_off::{
     NOT_THERE, Rounding, Sharp, Varied, alike, bead_def, bevel_def, doubt, even, joined, outside,
-    pieces, references, restored, stands, whole,
+    pieces, references, restored, restored_by, stands, whole,
 };
 use crate::plan::{self, Plan};
 
@@ -413,7 +413,13 @@ pub fn fillets(
 
         // The feature, kept where it is sound and where the roundings
         // were; else undone, with the reason.
-        let fillet = |lab: &mut Lab, name: &str, edges: &[Hit]| -> Result<(), String> {
+        // `of`: the edges whose roundings it must lie in, where it is one
+        // row of them and need not be all of them.
+        let fillet_of = |lab: &mut Lab,
+                         name: &str,
+                         edges: &[Hit],
+                         of: Option<&[Hit]>|
+         -> Result<String, String> {
             let at = lab.mark();
             let def = if group.bevel.is_some() {
                 let sized: Vec<(usize, [f64; 2])> = edges
@@ -430,8 +436,17 @@ pub fn fillets(
                 Some(warning) => Some(warning),
                 None => {
                     let after = lab.shape(body)?;
-                    let were = group.were(edges);
-                    if restored(&after, &uid, &were, &plan.roundings) {
+                    let there = match of {
+                        Some(of) => restored_by(
+                            &after,
+                            std::slice::from_ref(&uid),
+                            &group.were(of),
+                            &plan.roundings,
+                            false,
+                        ),
+                        None => restored(&after, &uid, &group.were(edges), &plan.roundings),
+                    };
+                    if there {
                         None
                     } else {
                         Some(NOT_THERE.to_owned())
@@ -446,8 +461,11 @@ pub fn fillets(
                         .extend(group.were(edges).iter().map(|x| x.cluster));
                     Err(why)
                 }
-                None => Ok(()),
+                None => Ok(uid),
             }
+        };
+        let fillet = |lab: &mut Lab, name: &str, edges: &[Hit]| -> Result<(), String> {
+            fillet_of(lab, name, edges, None).map(|_| ())
         };
         let feature = |count: usize| Feature {
             kind,
@@ -455,22 +473,8 @@ pub fn fillets(
             parameters: parameters.clone(),
             ..fillet_feature(&parameter, count)
         };
-        let mut why;
-        // All in one where that works: fillets that meet need each other.
-        match fillet(lab, &format!("{n}"), &edges) {
-            Ok(()) => {
-                r.features.push(feature(edges.len()));
-                r.dressups.push(dressup(edges.len() + done, none, ""));
-                if none > 0 {
-                    r.notes.push(format!(
-                        "{what} of {radius:.3} mm: {none} edges stay sharp: no edge found{plain}"
-                    ));
-                }
-                continue;
-            }
-            Err(e) => why = format!(": {e}"),
-        }
-        // Else the same edge of all in a row together, row after row.
+        let mut why = String::new();
+        // The same edge of all in a row together.
         let mut rows: Vec<(String, Vec<Hit>)> = Vec::new();
         for e in &edges {
             let key = first_of_row(&shape.edges[e.edge].name);
@@ -479,16 +483,84 @@ pub fn fillets(
                 None => rows.push((key, vec![e.clone()])),
             }
         }
+        // Many edges in several rows: row after row first, all of them or
+        // none. One fillet of all of them can take the kernel minutes
+        // where each row takes a second. A rounding's face in the file
+        // runs on from row to row (round a vane's end): each row need
+        // only lie in the roundings of all, and all the rows together
+        // must be them.
         let mut count = 0;
-        if rows.len() > 1 {
+        // A row that lies beside the roundings lies there in one fillet
+        // of all rows too: that is not tried then.
+        let mut beside = false;
+        if edges.len() > MANY && rows.len() > 1 {
+            let at = lab.mark();
+            let was = spoilt.borrow().clone();
+            let mut made = Vec::new();
             for (i, (_, row)) in rows.iter().enumerate() {
                 if started.elapsed() > budget || lab.out_of_time() {
-                    why = ": the others took too long".to_owned();
                     break;
                 }
-                match fillet(lab, &format!("{n}.{}", i + 1), row) {
-                    Ok(()) => count += row.len(),
-                    Err(e) => why = format!(": {e}"),
+                match fillet_of(lab, &format!("{n}.{}", i + 1), row, Some(&edges)) {
+                    Ok(uid) => made.push(uid),
+                    Err(e) => {
+                        beside = e == NOT_THERE;
+                        why = format!(": {e}");
+                        break;
+                    }
+                }
+            }
+            if made.len() == rows.len() {
+                if restored_by(
+                    &lab.shape(body)?,
+                    &made,
+                    &group.were(&edges),
+                    &plan.roundings,
+                    true,
+                ) {
+                    count = edges.len();
+                } else {
+                    beside = true;
+                    why = format!(": {NOT_THERE}");
+                }
+            }
+            if count == 0 {
+                lab.back(at)?;
+                *spoilt.borrow_mut() = was;
+                if beside {
+                    spoilt
+                        .borrow_mut()
+                        .extend(group.were(&edges).iter().map(|x| x.cluster));
+                }
+            }
+        }
+        if count == 0 && !beside {
+            // All in one where that works: fillets that meet need each
+            // other.
+            match fillet(lab, &format!("{n}"), &edges) {
+                Ok(()) => {
+                    r.features.push(feature(edges.len()));
+                    r.dressups.push(dressup(edges.len() + done, none, ""));
+                    if none > 0 {
+                        r.notes.push(format!(
+                            "{what} of {radius:.3} mm: {none} edges stay sharp: no edge found{plain}"
+                        ));
+                    }
+                    continue;
+                }
+                Err(e) => why = format!(": {e}"),
+            }
+            // Else row after row.
+            if rows.len() > 1 {
+                for (i, (_, row)) in rows.iter().enumerate() {
+                    if started.elapsed() > budget || lab.out_of_time() {
+                        why = ": the others took too long".to_owned();
+                        break;
+                    }
+                    match fillet(lab, &format!("{n}.{}", i + 1), row) {
+                        Ok(()) => count += row.len(),
+                        Err(e) => why = format!(": {e}"),
+                    }
                 }
             }
         }
@@ -689,6 +761,10 @@ fn dressup(radius: f64, made: usize, left: usize, why: &str) -> Dressup {
 /// How long the fillets of a body may take before no more are tried,
 /// where nothing else is asked for.
 pub const FILLETS: u64 = 150;
+
+/// More edges than this in several rows are rounded row after row before
+/// they are tried in one fillet.
+const MANY: usize = 32;
 
 static SECONDS: AtomicU64 = AtomicU64::new(FILLETS);
 
