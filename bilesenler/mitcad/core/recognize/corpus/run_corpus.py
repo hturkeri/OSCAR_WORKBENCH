@@ -161,7 +161,7 @@ def truth_check(truth, report, params):
     for p in params:
         if not is_number(p.get("value")):
             continue
-        if re.search(r"_(N|Count)$", p.get("name", "")):
+        if re.search(r"_(N[12]?|Count)$", p.get("name", "")):
             counts.add(round(p["value"]))
         if p.get("unit") == "mm":
             lengths.append(p["value"])
@@ -370,7 +370,7 @@ def edits(o, made, folder, name, info, params):
     still rebuild, and does the volume move?"""
     before = total_volume(info)
     out = []
-    counts = [p for p in params if re.search(r"_N$", p.get("name", "")) and is_number(p.get("value"))]
+    counts = [p for p in params if re.search(r"_N[12]?$", p.get("name", "")) and is_number(p.get("value"))]
     for p in counts[:3]:
         to = round(p["value"]) + 1
         script = [{"cmd": "set_parameter", "name": p["name"], "expression": str(to)}]

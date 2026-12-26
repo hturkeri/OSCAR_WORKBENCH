@@ -25,6 +25,10 @@ pub enum Places {
         pitch: f64,
         stagger: f64,
         skipped: Vec<(usize, usize)>,
+        /// Such rows side by side, across the tool's plane through the
+        /// axis: how many and how far apart (one: `(1, 0.0)`). Only of a
+        /// row with one place round the axis, on a pushed base: a grid.
+        beside: (usize, f64),
     },
     /// Round an axis of its own (a seat's) at the angles `inner` about it,
     /// and all of that at the angles about the base's axis.
@@ -56,8 +60,9 @@ impl Places {
                 angles,
                 rows,
                 skipped,
+                beside,
                 ..
-            } => angles.len() * rows - skipped.len(),
+            } => angles.len() * rows * beside.0 - skipped.len(),
             Places::Around { angles, inner, .. } => angles.len() * inner.len(),
             Places::Grid {
                 nu, nv, missing, ..
@@ -87,10 +92,63 @@ impl Places {
 /// Compares tools that were already accepted, so it costs no trial; the
 /// check of the whole body covers it.
 pub fn merge(plan: &mut Plan) {
+    split_plane(plan);
     fields(plan);
+    side_by_side(plan);
     let frame = plan.base.frame();
     around(plan, &frame);
     grids(plan, &frame);
+}
+
+/// Whether a line stands square on one of a sector's two planes:
+/// `dir` is the line's direction, the planes are through the axis at the
+/// angles `from` and `to` of the frame.
+pub fn square_to_sector(frame: &Frame, dir: Vec3, (from, to): (f64, f64)) -> bool {
+    let d = unit(dir);
+    [from, to].iter().any(|a| {
+        let n = frame.turned(*a).side();
+        norm(crate::geom::cross(d, n)) < ANGULAR
+    })
+}
+
+/// Whether an angle about the axis lies in a sector, its ends included.
+pub fn in_sector(a: f64, (from, to): (f64, f64)) -> bool {
+    (a - from).rem_euclid(TAU) <= (to - from) + 1e-6 || (a - from).rem_euclid(TAU) >= TAU - 1e-6
+}
+
+/// Holes drilled square to a sector's plane (the bolt holes of a split
+/// line) are of the cut, not of the ring: a place of theirs that the
+/// whole turn added outside the sector is none. What is left is a row
+/// along the axis, without a count round it.
+fn split_plane(plan: &mut Plan) {
+    let super::Base::Turned {
+        frame,
+        sector: Some(span),
+        ..
+    } = &plan.base
+    else {
+        return;
+    };
+    let (frame, span) = (*frame, *span);
+    for row in &mut plan.rows {
+        let hole = match &row.tool {
+            Tool::Hole(h) => *h,
+            Tool::Bore(b) => b.line,
+            _ => continue,
+        };
+        let (o, d) = hole.line(&frame);
+        if !square_to_sector(&frame, d, span) {
+            continue;
+        }
+        let middle = add(o, mul(d, 0.5 * (hole.from + hole.to)));
+        let at = frame.angle(middle);
+        let Places::Ring { angles } = &mut row.places else {
+            continue;
+        };
+        if angles.iter().any(|a| in_sector(at + a, span)) {
+            angles.retain(|a| in_sector(at + a, span));
+        }
+    }
 }
 
 /// The angle of a row's first place and how many it has, where they are
@@ -289,11 +347,113 @@ fn fields(plan: &mut Plan) {
             pitch,
             stagger,
             skipped,
+            beside: (1, 0.0),
         };
         let mut gone: Vec<usize> = group.iter().map(|g| g.0).collect();
         gone.sort_unstable();
         for i in gone.into_iter().rev() {
             plan.rows.remove(i);
+        }
+        plan.rows.insert(k, row);
+        k += 1;
+    }
+}
+
+/// Equal steps from the least of the offsets, two or more: the order of
+/// the offsets and the step.
+pub fn equal_steps(offsets: &[f64]) -> Option<(Vec<usize>, f64)> {
+    let n = offsets.len();
+    if n < 2 {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| offsets[a].total_cmp(&offsets[b]));
+    let step = (offsets[order[n - 1]] - offsets[order[0]]) / (n - 1) as f64;
+    if step < 10.0 * LINEAR {
+        return None;
+    }
+    (0..n)
+        .all(|k| (offsets[order[k]] - offsets[order[0]] - step * k as f64).abs() < 5.0 * LINEAR)
+        .then_some((order, step))
+}
+
+/// Rows along the axis with one place round it (on a pushed base, or of
+/// a split line) that are the same row side by side at equal steps
+/// become one: a grid of two counts and two pitches.
+fn side_by_side(plan: &mut Plan) {
+    let single = |r: &Row| match (&r.tool, &r.places) {
+        (
+            Tool::Hole(h),
+            Places::Field {
+                angles,
+                rows,
+                pitch,
+                stagger,
+                skipped,
+                beside: (1, _),
+            },
+        ) if angles.len() == 1 && *stagger == 0.0 && skipped.is_empty() => {
+            Some((*h, angles[0], *rows, *pitch))
+        }
+        // One hole alone: a row of one.
+        (Tool::Hole(h), Places::Ring { angles }) if angles.len() == 1 => {
+            Some((*h, angles[0], 1, 0.0))
+        }
+        _ => None,
+    };
+    let mut k = 0;
+    while k < plan.rows.len() {
+        let Some((lead, turn, rows, pitch)) = single(&plan.rows[k]) else {
+            k += 1;
+            continue;
+        };
+        let slack = 0.05 * lead.diameter;
+        let group: Vec<(usize, f64)> = plan
+            .rows
+            .iter()
+            .enumerate()
+            .skip(k)
+            .filter(|(_, r)| r.adds == plan.rows[k].adds)
+            .filter_map(|(i, r)| {
+                let (h, t, n, p) = single(r)?;
+                let alike = n == rows
+                    && (p - pitch).abs() < 5.0 * LINEAR
+                    && near(lead.angle + turn, h.angle + t)
+                    && (h.diameter - lead.diameter).abs() < 2.0 * LINEAR
+                    && dist(h.foot, lead.foot) < 5.0 * LINEAR
+                    && dist(h.dir, lead.dir) < 5.0 * ANGULAR
+                    && (h.from - lead.from).abs() < slack
+                    && (h.to - lead.to).abs() < slack;
+                alike.then_some((i, h.offset))
+            })
+            .collect();
+        let offsets: Vec<f64> = group.iter().map(|g| g.1).collect();
+        // Two single holes are two holes, three at equal steps a row.
+        let found = equal_steps(&offsets).filter(|_| rows > 1 || group.len() >= 3);
+        let Some((order, step)) = found else {
+            k += 1;
+            continue;
+        };
+        let mut row = plan.rows[group[order[0]].0].clone();
+        if let Places::Ring { angles } = &row.places {
+            row.places = Places::Field {
+                angles: angles.clone(),
+                rows: 1,
+                pitch: 0.0,
+                stagger: 0.0,
+                skipped: Vec::new(),
+                beside: (1, 0.0),
+            };
+        }
+        row.miss = group
+            .iter()
+            .map(|g| plan.rows[g.0].miss)
+            .fold(0.0, f64::max);
+        if let Places::Field { beside, .. } = &mut row.places {
+            *beside = (group.len(), step);
+        }
+        for (i, _) in group.iter().rev() {
+            plan.rows.remove(*i);
         }
         plan.rows.insert(k, row);
         k += 1;
@@ -709,6 +869,35 @@ mod tests {
         let mut off = rows.clone();
         off[4].1 += 0.2 * step;
         assert!(field(&off, 36).is_none());
+    }
+
+    #[test]
+    fn rows_side_by_side_at_equal_steps() {
+        let (order, step) = equal_steps(&[-28.0, -36.0, -20.0]).unwrap();
+        assert_eq!(order, vec![1, 0, 2]);
+        assert!((step - 8.0).abs() < 1e-12);
+        assert!(equal_steps(&[-28.0, -36.0, -21.0]).is_none());
+        assert!(equal_steps(&[5.0]).is_none());
+        assert!(equal_steps(&[5.0, 5.0]).is_none());
+    }
+
+    #[test]
+    fn a_hole_square_to_a_sector_plane_is_of_the_cut() {
+        let frame = Frame::new(Axis {
+            origin: [0.0; 3],
+            dir: [1.0, 0.0, 0.0],
+        });
+        let half = (-TAU / 4.0, TAU / 4.0);
+        // Square to one of the two planes of a half: along its normal.
+        let n = frame.turned(half.0).side();
+        assert!(square_to_sector(&frame, n, half));
+        assert!(square_to_sector(&frame, mul(n, -1.0), half));
+        assert!(!square_to_sector(&frame, frame.side(), half));
+        assert!(!square_to_sector(&frame, [1.0, 0.0, 0.0], half));
+        // In the sector, at its ends, and outside it.
+        assert!(in_sector(0.0, half) && in_sector(TAU / 4.0, half) && in_sector(-TAU / 4.0, half));
+        assert!(!in_sector(TAU / 2.0, half) && !in_sector(TAU / 4.0 + 0.01, half));
+        assert!(in_sector(TAU - 0.1, half));
     }
 
     #[test]
