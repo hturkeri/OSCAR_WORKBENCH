@@ -43,6 +43,9 @@ pub struct Strut {
     pub thickness: f64,
 }
 
+/// How far (mm) a strut that is added reaches into the walls it ends on.
+pub const INTO: f64 = 0.01;
+
 /// How a strut stands to the axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stack {
@@ -291,7 +294,15 @@ pub fn strut(
             directions.push(d);
         }
     }
-    let kept = super::freeform::kept(bench, lab, lump);
+    // What is added reaches a little into the walls it ends on: ends that
+    // only touch a conical wall are not always joined to it.
+    let kept = super::freeform::kept(bench, lab, lump).map(|k| {
+        if bench.adds {
+            k.grown(INTO).unwrap_or(k)
+        } else {
+            k
+        }
+    });
     let mut best: Option<(Tool, f64)> = None;
     for mut d in directions {
         // Outward, or the axis' own way.
@@ -395,7 +406,17 @@ pub fn strut(
         if kept.is_some() {
             variants.push(make((far.0 - m).max(floor), far.1 + m, true));
         }
-        if let Some((tool, miss)) = bench.first(lab, variants, lump.volume) {
+        // Where the section's walls lie on the lump's the booleans of the
+        // bench can fail (the body between two cones): then volume, area
+        // and centre tell, as for every free-form tool.
+        let made = bench.first(lab, variants.clone(), lump.volume).or_else(|| {
+            variants.into_iter().find_map(|v| {
+                let near = super::freeform::beside(lab, &v, bench, lump).ok()?;
+                crate::convert::trace(&format!("  section: beside the lump by {near:.3e}"));
+                (near < 1e-3).then_some((v, near))
+            })
+        });
+        if let Some((tool, miss)) = made {
             crate::convert::trace(&format!("  section pushed along {d:.4?}: misses {miss:.6}"));
             if best.as_ref().is_none_or(|b| miss < b.1) {
                 best = Some((tool, miss));
@@ -561,10 +582,13 @@ impl ToolKind for Strut {
             turn["transform"]["axis"] = json!(line);
             b.feature(&format!("{name} stagger"), turn)?;
         }
-        if drawn.lean.abs() > 1e-6 {
+        // A strut on a radial line that is kept to the passage can be
+        // leaned as well: its lean is a value although it is none.
+        let leans = drawn.stack == Stack::Radial && self.clip.is_some();
+        if drawn.lean.abs() > 1e-6 || leans {
             let v = b.angle(
                 &format!("{name}_Lean"),
-                drawn.lean,
+                whole(drawn.lean),
                 "its line's angle from the radial line, about the axis' direction at its section",
             )?;
             // About the axis' direction through a point of the stacking
