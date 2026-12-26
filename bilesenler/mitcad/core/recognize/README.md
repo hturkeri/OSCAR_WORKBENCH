@@ -694,7 +694,10 @@ tier, a note), never a silent loss: the check measures every body.
   turned about the body's axis is taken out of the group's clip instead
   ("Bases and prisms"). What differs after that cannot always be kept as
   a plain solid (a leftover that runs along a face's seam fails in the
-  kernel's boolean): the report says so. The made body alone is kept
+  kernel's boolean): the report says so. The two sides (what only the
+  imported body has, what only the made one has) are booleans of their
+  own: where one fails the other side's pieces are kept, and the note
+  names the side that is missing. The made body alone is kept
   when the material in only one of the two is below 1e-4 of the volume
   (the bound of grade A in the corpus, a tenth of a millimetre on a
   metre: below what a mesh of the body resolves); above it the imported
