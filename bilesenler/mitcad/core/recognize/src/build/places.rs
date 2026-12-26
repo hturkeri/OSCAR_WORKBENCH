@@ -205,7 +205,7 @@ impl Builder<'_, '_> {
         // round it, the copies along the axis are the row.
         let n = if count > 1 {
             // Some left out: the seed stays where it is.
-            let first = Some(angle.as_str()).filter(|_| skipped.is_empty());
+            let first = skipped.is_empty().then_some(angle.as_str());
             self.round_count(
                 name,
                 frame,
