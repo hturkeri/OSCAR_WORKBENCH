@@ -734,6 +734,343 @@ fn walls(shape: &crate::geom::Shape, line: &(Vec3, Vec3)) -> Option<(Vec<Wall>, 
 /// line and planes square to it.
 pub struct Bores;
 
+/// The bores the faces `own` of a lump may be, the likeliest first: the
+/// faces about one line (cylinders, cones, flat faces across it), walls
+/// and ends read from them. None where they are no such bore.
+fn candidates(bench: &Bench, lump: &Lump, own: &[usize]) -> Result<Option<Vec<Tool>>, String> {
+    let shape = &lump.shape;
+    // The line most of the own cylinders' and cones' area is about.
+    let mut axes: Vec<(Axis, f64, f64)> = Vec::new();
+    for &i in own {
+        let f = &shape.faces[i];
+        let (axis, radius) = match f.surface {
+            Surface::Cylinder { axis, radius } => (axis, radius),
+            Surface::Cone { axis, .. } => (axis, f64::INFINITY),
+            Surface::Plane { .. } => continue,
+            _ => return Ok(None),
+        };
+        match axes
+            .iter_mut()
+            .find(|(a, ..)| a.same_line(axis.origin, axis.dir))
+        {
+            Some(x) => {
+                x.1 += f.area;
+                x.2 = x.2.min(radius);
+            }
+            None => axes.push((axis, f.area, radius)),
+        }
+    }
+    if axes.len() != 1 || !axes[0].2.is_finite() {
+        return Ok(None);
+    }
+    let (axis, _, radius) = axes[0];
+    if bench.frame.axis.same_line(axis.origin, axis.dir) {
+        return Ok(None);
+    }
+    if !own.iter().all(|&i| match shape.faces[i].surface {
+        Surface::Plane { normal, .. } => axis.parallel(normal),
+        _ => true,
+    }) {
+        return Ok(None);
+    }
+    let points: Vec<Vec3> = own
+        .iter()
+        .flat_map(|&i| face_samples(shape, &shape.faces[i]))
+        .collect();
+    let hole = Hole::new(&axis, radius, &points, &bench.frame);
+    let line = hole.line(&bench.frame);
+    let Some((walls, floors)) = walls(shape, &line) else {
+        return Ok(None);
+    };
+    crate::convert::trace(&format!("    bore walls {walls:?}, floors {floors:?}"));
+    if walls.is_empty() || walls.len() > 3 {
+        return Ok(None);
+    }
+    // Where one wall ends and the next begins.
+    let mut joints = Vec::new();
+    for w in walls.windows(2) {
+        let t = match w[0].meets(&w[1]) {
+            Some(t) => t,
+            None => {
+                // Two cylinders: the floor between them.
+                let between = |t: f64| {
+                    let (a, b) = (hole.from, hole.to);
+                    t > a + LINEAR && t < b - LINEAR
+                };
+                let mut list: Vec<f64> = floors.iter().copied().filter(|t| between(*t)).collect();
+                list.dedup_by(|a, b| (*a - *b).abs() < LINEAR);
+                match list[..] {
+                    [t] => t,
+                    _ => return Ok(None),
+                }
+            }
+        };
+        joints.push(t);
+    }
+    if joints.windows(2).any(|j| j[1] < j[0] + LINEAR) {
+        return Ok(None);
+    }
+    // Where the line leaves the lump: through the faces that are no
+    // walls of the bore, floors and bottoms among them.
+    let others: Vec<&Face> = shape
+        .faces
+        .iter()
+        .filter(|f| !matches!(f.surface, Surface::Cylinder { axis: a, .. } | Surface::Cone { axis: a, .. } if axis.same_line(a.origin, a.dir)))
+        .collect();
+    let widest = walls
+        .iter()
+        .map(|w| w.radius(hole.from).max(w.radius(hole.to)))
+        .fold(0.0, f64::max);
+    let crossed = crossings(&others, &line, widest, (hole.from, hole.to));
+    let (Some(first), Some(last)) = (crossed.first().copied(), crossed.last().copied()) else {
+        return Ok(None);
+    };
+    let hole = Hole {
+        slanted: first.1.max(last.1) > 0.05 && super::hole::along_axis(&others, &bench.frame.axis),
+        ..hole
+    };
+    // A cone that comes to its point on the line ends the bore there.
+    let apex = |w: &Wall| -> Option<f64> {
+        let k = w.slope();
+        (w.cone && k.abs() > 1e-6).then(|| w.a[0] - w.a[1] / k)
+    };
+    let tip = |w: &Wall, low: bool| -> Option<f64> {
+        let t = apex(w)?;
+        let on = points.iter().any(|p| {
+            let v = sub(*p, line.0);
+            let s = dot(v, line.1);
+            (s - t).abs() < 5.0 * LINEAR && crate::geom::norm(sub(v, mul(line.1, s))) < 5.0 * LINEAR
+        });
+        (on && if low {
+            t < first.0 + LINEAR
+        } else {
+            t > last.0 - LINEAR
+        })
+        .then_some(t)
+    };
+    let n = walls.len();
+    let tips = [tip(&walls[0], true), tip(&walls[n - 1], false)];
+    if tips[0].is_some() && tips[1].is_some() {
+        return Ok(None);
+    }
+    if tips[0].is_none() && tips[1].is_none() && last.0 - first.0 < LINEAR {
+        return Ok(None);
+    }
+    // An end: open (past the wall by so much), stopped at its face, or
+    // a point.
+    #[derive(Clone, Copy, PartialEq)]
+    enum End {
+        Open(f64),
+        Stop,
+        Tip(f64),
+    }
+    let length = last.0 - first.0;
+    let reach = |w: &Wall, at: (f64, f64), out: f64| -> f64 {
+        // The rim of a cone that opens outward reaches further.
+        let r = w.radius(at.0);
+        let widen = (w.slope() * out) * at.1;
+        if widen < 0.8 {
+            r * at.1 / (1.0 - widen.max(0.0))
+        } else {
+            f64::INFINITY
+        }
+    };
+    let (low, high) = (
+        reach(&walls[0], first, -1.0),
+        reach(&walls[n - 1], last, 1.0),
+    );
+    if !low.is_finite() || !high.is_finite() {
+        return Ok(None);
+    }
+    let more = |r: f64| (2.0 * r).max(0.2 * length) * 0.5;
+    let (rl, rh) = (walls[0].radius(first.0), walls[n - 1].radius(last.0));
+    let ends = |k: usize| -> Vec<End> {
+        if let Some(t) = tips[k] {
+            return vec![End::Tip(t)];
+        }
+        let (reach, r) = if k == 0 { (low, rl) } else { (high, rh) };
+        let mut list = vec![
+            End::Open(1.5 * reach + more(r)),
+            End::Open(1.05 * reach + 0.1 * r),
+        ];
+        if reach < 0.1 * r {
+            list.push(End::Stop);
+        }
+        list
+    };
+    let mut variants = Vec::new();
+    let (lows, highs) = (ends(0), ends(1));
+    // The walls of the lump proper, floors and bottoms aside: half way
+    // between them is where a hole through a wall is.
+    let sides: Vec<f64> = crossed
+        .iter()
+        .filter(|c| !floors.iter().any(|f| (f - c.0).abs() < LINEAR))
+        .map(|c| c.0)
+        .collect();
+    let mut pairs = Vec::new();
+    for step in 0..lows.len().max(highs.len()) {
+        for (a, b) in [(step, step), (step, 0), (0, step), (step, 2), (2, step)] {
+            if let (Some(a), Some(b)) = (lows.get(a), highs.get(b)) {
+                // It goes in at the wider end first.
+                for high_in in [rh >= rl - LINEAR, rh < rl - LINEAR] {
+                    pairs.push((*a, *b, high_in));
+                }
+            }
+        }
+    }
+    {
+        for (a, b, high_in) in pairs {
+            let (entry, inward) = if high_in {
+                (last.0, -1.0)
+            } else {
+                (first.0, 1.0)
+            };
+            let depth = |t: f64| (t - entry) * inward;
+            let (near, far, far_at) = if high_in {
+                (b, a, first.0)
+            } else {
+                (a, b, last.0)
+            };
+            // In at an open end, or at a flat face with the other open.
+            let before = match (near, far) {
+                (End::Open(x), _) => x,
+                (End::Stop, End::Open(_)) => 0.0,
+                _ => continue,
+            };
+            let ordered: Vec<Wall> = if high_in {
+                walls.iter().rev().copied().collect()
+            } else {
+                walls.clone()
+            };
+            let joints: Vec<f64> = if high_in {
+                joints.iter().rev().map(|t| depth(*t)).collect()
+            } else {
+                joints.iter().map(|t| depth(*t)).collect()
+            };
+            let bore = ordered[n - 1];
+            if bore.cone && !matches!(far, End::Tip(_)) {
+                continue;
+            }
+            let full = |w: &Wall| 2.0 * w.slope().abs().atan();
+            let (form, bore) = match (&ordered[..], far) {
+                ([w], _) if !w.cone => (Form::Plain, *w),
+                ([w, tip], End::Tip(_)) if !w.cone && tip.cone => (Form::Plain, *w),
+                ([wide, w] | [wide, w, _], _) if !wide.cone && !w.cone => {
+                    if n == 3 && !matches!(far, End::Tip(_)) {
+                        continue;
+                    }
+                    (
+                        Form::Counterbore {
+                            diameter: 2.0 * wide.a[1],
+                            depth: joints[0],
+                        },
+                        *w,
+                    )
+                }
+                ([cone, w] | [cone, w, _], _) if cone.cone && !w.cone => {
+                    if n == 3 && !matches!(far, End::Tip(_)) {
+                        continue;
+                    }
+                    let slanted = (if high_in { last.1 } else { first.1 }) > 0.2;
+                    if slanted || full(cone) < 0.7 {
+                        (
+                            Form::Fan {
+                                angle: 0.5 * full(cone),
+                                length: joints[0],
+                            },
+                            *w,
+                        )
+                    } else {
+                        (
+                            Form::Countersink {
+                                diameter: 2.0 * cone.radius(entry),
+                                angle: full(cone),
+                            },
+                            *w,
+                        )
+                    }
+                }
+                ([wide, cone, w], _) if !wide.cone && cone.cone && !w.cone => (
+                    Form::Counterdrill {
+                        diameter: 2.0 * wide.a[1],
+                        depth: joints[0],
+                        angle: full(cone),
+                    },
+                    *w,
+                ),
+                _ => continue,
+            };
+            let bottom = match far {
+                End::Open(past) => Bottom::Through {
+                    at: depth(far_at),
+                    past,
+                },
+                End::Stop => Bottom::Flat {
+                    depth: depth(far_at),
+                },
+                End::Tip(_) => Bottom::Point {
+                    depth: *joints.last().unwrap_or(&0.0),
+                    angle: full(&ordered[n - 1]),
+                },
+            };
+            let reach = match bottom {
+                Bottom::Through { at, past } => at + past,
+                Bottom::Flat { depth } => depth,
+                Bottom::Point { depth, angle } => depth + bore.a[1] / (0.5 * angle).tan(),
+            };
+            let (from, to) = if high_in {
+                (entry - reach, entry + before)
+            } else {
+                (entry - before, entry + reach)
+            };
+            let tool = Bore {
+                line: Hole {
+                    diameter: 2.0 * bore.a[1],
+                    from,
+                    to,
+                    ..hole
+                },
+                entry,
+                inward,
+                before,
+                datum: match (bottom, &sides[..]) {
+                    (Bottom::Through { .. }, [a, .., b]) => depth(0.5 * (a + b)),
+                    _ => 0.0,
+                },
+                form,
+                bottom,
+                pin: bench.adds,
+                drilled: None,
+            };
+            // Of what adds material only pins with a flat top.
+            let pin = form == Form::Plain && matches!(bottom, Bottom::Flat { .. });
+            if (!bench.adds || pin)
+                && tool.sound()
+                && !variants
+                    .iter()
+                    .any(|v: &Bore| v.points() == tool.points() && v.entry == tool.entry)
+            {
+                variants.push(tool);
+            }
+        }
+    }
+    crate::convert::trace(&format!(
+        "    bore about a line: {} walls, {} variants{}",
+        n,
+        variants.len(),
+        variants
+            .first()
+            .map(|v| format!(", first {:?} {:?}", v.form, v.bottom))
+            .unwrap_or_default()
+    ));
+    Ok(Some(
+        variants
+            .into_iter()
+            .map(|v| Tool::Bore(Box::new(v)))
+            .collect(),
+    ))
+}
+
 impl Recogniser for Bores {
     fn propose(
         &self,
@@ -746,338 +1083,9 @@ impl Recogniser for Bores {
         if partial {
             return Ok(None);
         }
-        let shape = &lump.shape;
-        // The line most of the own cylinders' and cones' area is about.
-        let mut axes: Vec<(Axis, f64, f64)> = Vec::new();
-        for &i in own {
-            let f = &shape.faces[i];
-            let (axis, radius) = match f.surface {
-                Surface::Cylinder { axis, radius } => (axis, radius),
-                Surface::Cone { axis, .. } => (axis, f64::INFINITY),
-                Surface::Plane { .. } => continue,
-                _ => return Ok(None),
-            };
-            match axes
-                .iter_mut()
-                .find(|(a, ..)| a.same_line(axis.origin, axis.dir))
-            {
-                Some(x) => {
-                    x.1 += f.area;
-                    x.2 = x.2.min(radius);
-                }
-                None => axes.push((axis, f.area, radius)),
-            }
-        }
-        if axes.len() != 1 || !axes[0].2.is_finite() {
-            return Ok(None);
-        }
-        let (axis, _, radius) = axes[0];
-        if bench.frame.axis.same_line(axis.origin, axis.dir) {
-            return Ok(None);
-        }
-        if !own.iter().all(|&i| match shape.faces[i].surface {
-            Surface::Plane { normal, .. } => axis.parallel(normal),
-            _ => true,
-        }) {
-            return Ok(None);
-        }
-        let points: Vec<Vec3> = own
-            .iter()
-            .flat_map(|&i| face_samples(shape, &shape.faces[i]))
-            .collect();
-        let hole = Hole::new(&axis, radius, &points, &bench.frame);
-        let line = hole.line(&bench.frame);
-        let Some((walls, floors)) = walls(shape, &line) else {
+        let Some(variants) = candidates(bench, lump, own)? else {
             return Ok(None);
         };
-        crate::convert::trace(&format!("    bore walls {walls:?}, floors {floors:?}"));
-        if walls.is_empty() || walls.len() > 3 {
-            return Ok(None);
-        }
-        // Where one wall ends and the next begins.
-        let mut joints = Vec::new();
-        for w in walls.windows(2) {
-            let t = match w[0].meets(&w[1]) {
-                Some(t) => t,
-                None => {
-                    // Two cylinders: the floor between them.
-                    let between = |t: f64| {
-                        let (a, b) = (hole.from, hole.to);
-                        t > a + LINEAR && t < b - LINEAR
-                    };
-                    let mut list: Vec<f64> =
-                        floors.iter().copied().filter(|t| between(*t)).collect();
-                    list.dedup_by(|a, b| (*a - *b).abs() < LINEAR);
-                    match list[..] {
-                        [t] => t,
-                        _ => return Ok(None),
-                    }
-                }
-            };
-            joints.push(t);
-        }
-        if joints.windows(2).any(|j| j[1] < j[0] + LINEAR) {
-            return Ok(None);
-        }
-        // Where the line leaves the lump: through the faces that are no
-        // walls of the bore, floors and bottoms among them.
-        let others: Vec<&Face> = shape
-            .faces
-            .iter()
-            .filter(|f| !matches!(f.surface, Surface::Cylinder { axis: a, .. } | Surface::Cone { axis: a, .. } if axis.same_line(a.origin, a.dir)))
-            .collect();
-        let widest = walls
-            .iter()
-            .map(|w| w.radius(hole.from).max(w.radius(hole.to)))
-            .fold(0.0, f64::max);
-        let crossed = crossings(&others, &line, widest, (hole.from, hole.to));
-        let (Some(first), Some(last)) = (crossed.first().copied(), crossed.last().copied()) else {
-            return Ok(None);
-        };
-        let hole = Hole {
-            slanted: first.1.max(last.1) > 0.05
-                && super::hole::along_axis(&others, &bench.frame.axis),
-            ..hole
-        };
-        // A cone that comes to its point on the line ends the bore there.
-        let apex = |w: &Wall| -> Option<f64> {
-            let k = w.slope();
-            (w.cone && k.abs() > 1e-6).then(|| w.a[0] - w.a[1] / k)
-        };
-        let tip = |w: &Wall, low: bool| -> Option<f64> {
-            let t = apex(w)?;
-            let on = points.iter().any(|p| {
-                let v = sub(*p, line.0);
-                let s = dot(v, line.1);
-                (s - t).abs() < 5.0 * LINEAR
-                    && crate::geom::norm(sub(v, mul(line.1, s))) < 5.0 * LINEAR
-            });
-            (on && if low {
-                t < first.0 + LINEAR
-            } else {
-                t > last.0 - LINEAR
-            })
-            .then_some(t)
-        };
-        let n = walls.len();
-        let tips = [tip(&walls[0], true), tip(&walls[n - 1], false)];
-        if tips[0].is_some() && tips[1].is_some() {
-            return Ok(None);
-        }
-        if tips[0].is_none() && tips[1].is_none() && last.0 - first.0 < LINEAR {
-            return Ok(None);
-        }
-        // An end: open (past the wall by so much), stopped at its face, or
-        // a point.
-        #[derive(Clone, Copy, PartialEq)]
-        enum End {
-            Open(f64),
-            Stop,
-            Tip(f64),
-        }
-        let length = last.0 - first.0;
-        let reach = |w: &Wall, at: (f64, f64), out: f64| -> f64 {
-            // The rim of a cone that opens outward reaches further.
-            let r = w.radius(at.0);
-            let widen = (w.slope() * out) * at.1;
-            if widen < 0.8 {
-                r * at.1 / (1.0 - widen.max(0.0))
-            } else {
-                f64::INFINITY
-            }
-        };
-        let (low, high) = (
-            reach(&walls[0], first, -1.0),
-            reach(&walls[n - 1], last, 1.0),
-        );
-        if !low.is_finite() || !high.is_finite() {
-            return Ok(None);
-        }
-        let more = |r: f64| (2.0 * r).max(0.2 * length) * 0.5;
-        let (rl, rh) = (walls[0].radius(first.0), walls[n - 1].radius(last.0));
-        let ends = |k: usize| -> Vec<End> {
-            if let Some(t) = tips[k] {
-                return vec![End::Tip(t)];
-            }
-            let (reach, r) = if k == 0 { (low, rl) } else { (high, rh) };
-            let mut list = vec![
-                End::Open(1.5 * reach + more(r)),
-                End::Open(1.05 * reach + 0.1 * r),
-            ];
-            if reach < 0.1 * r {
-                list.push(End::Stop);
-            }
-            list
-        };
-        let mut variants = Vec::new();
-        let (lows, highs) = (ends(0), ends(1));
-        // The walls of the lump proper, floors and bottoms aside: half way
-        // between them is where a hole through a wall is.
-        let sides: Vec<f64> = crossed
-            .iter()
-            .filter(|c| !floors.iter().any(|f| (f - c.0).abs() < LINEAR))
-            .map(|c| c.0)
-            .collect();
-        let mut pairs = Vec::new();
-        for step in 0..lows.len().max(highs.len()) {
-            for (a, b) in [(step, step), (step, 0), (0, step), (step, 2), (2, step)] {
-                if let (Some(a), Some(b)) = (lows.get(a), highs.get(b)) {
-                    // It goes in at the wider end first.
-                    for high_in in [rh >= rl - LINEAR, rh < rl - LINEAR] {
-                        pairs.push((*a, *b, high_in));
-                    }
-                }
-            }
-        }
-        {
-            for (a, b, high_in) in pairs {
-                let (entry, inward) = if high_in {
-                    (last.0, -1.0)
-                } else {
-                    (first.0, 1.0)
-                };
-                let depth = |t: f64| (t - entry) * inward;
-                let (near, far, far_at) = if high_in {
-                    (b, a, first.0)
-                } else {
-                    (a, b, last.0)
-                };
-                // In at an open end, or at a flat face with the other open.
-                let before = match (near, far) {
-                    (End::Open(x), _) => x,
-                    (End::Stop, End::Open(_)) => 0.0,
-                    _ => continue,
-                };
-                let ordered: Vec<Wall> = if high_in {
-                    walls.iter().rev().copied().collect()
-                } else {
-                    walls.clone()
-                };
-                let joints: Vec<f64> = if high_in {
-                    joints.iter().rev().map(|t| depth(*t)).collect()
-                } else {
-                    joints.iter().map(|t| depth(*t)).collect()
-                };
-                let bore = ordered[n - 1];
-                if bore.cone && !matches!(far, End::Tip(_)) {
-                    continue;
-                }
-                let full = |w: &Wall| 2.0 * w.slope().abs().atan();
-                let (form, bore) = match (&ordered[..], far) {
-                    ([w], _) if !w.cone => (Form::Plain, *w),
-                    ([w, tip], End::Tip(_)) if !w.cone && tip.cone => (Form::Plain, *w),
-                    ([wide, w] | [wide, w, _], _) if !wide.cone && !w.cone => {
-                        if n == 3 && !matches!(far, End::Tip(_)) {
-                            continue;
-                        }
-                        (
-                            Form::Counterbore {
-                                diameter: 2.0 * wide.a[1],
-                                depth: joints[0],
-                            },
-                            *w,
-                        )
-                    }
-                    ([cone, w] | [cone, w, _], _) if cone.cone && !w.cone => {
-                        if n == 3 && !matches!(far, End::Tip(_)) {
-                            continue;
-                        }
-                        let slanted = (if high_in { last.1 } else { first.1 }) > 0.2;
-                        if slanted || full(cone) < 0.7 {
-                            (
-                                Form::Fan {
-                                    angle: 0.5 * full(cone),
-                                    length: joints[0],
-                                },
-                                *w,
-                            )
-                        } else {
-                            (
-                                Form::Countersink {
-                                    diameter: 2.0 * cone.radius(entry),
-                                    angle: full(cone),
-                                },
-                                *w,
-                            )
-                        }
-                    }
-                    ([wide, cone, w], _) if !wide.cone && cone.cone && !w.cone => (
-                        Form::Counterdrill {
-                            diameter: 2.0 * wide.a[1],
-                            depth: joints[0],
-                            angle: full(cone),
-                        },
-                        *w,
-                    ),
-                    _ => continue,
-                };
-                let bottom = match far {
-                    End::Open(past) => Bottom::Through {
-                        at: depth(far_at),
-                        past,
-                    },
-                    End::Stop => Bottom::Flat {
-                        depth: depth(far_at),
-                    },
-                    End::Tip(_) => Bottom::Point {
-                        depth: *joints.last().unwrap_or(&0.0),
-                        angle: full(&ordered[n - 1]),
-                    },
-                };
-                let reach = match bottom {
-                    Bottom::Through { at, past } => at + past,
-                    Bottom::Flat { depth } => depth,
-                    Bottom::Point { depth, angle } => depth + bore.a[1] / (0.5 * angle).tan(),
-                };
-                let (from, to) = if high_in {
-                    (entry - reach, entry + before)
-                } else {
-                    (entry - before, entry + reach)
-                };
-                let tool = Bore {
-                    line: Hole {
-                        diameter: 2.0 * bore.a[1],
-                        from,
-                        to,
-                        ..hole
-                    },
-                    entry,
-                    inward,
-                    before,
-                    datum: match (bottom, &sides[..]) {
-                        (Bottom::Through { .. }, [a, .., b]) => depth(0.5 * (a + b)),
-                        _ => 0.0,
-                    },
-                    form,
-                    bottom,
-                    pin: bench.adds,
-                    drilled: None,
-                };
-                // Of what adds material only pins with a flat top.
-                let pin = form == Form::Plain && matches!(bottom, Bottom::Flat { .. });
-                if (!bench.adds || pin)
-                    && tool.sound()
-                    && !variants
-                        .iter()
-                        .any(|v: &Bore| v.points() == tool.points() && v.entry == tool.entry)
-                {
-                    variants.push(tool);
-                }
-            }
-        }
-        crate::convert::trace(&format!(
-            "    bore about a line: {} walls, {} variants{}",
-            n,
-            variants.len(),
-            variants
-                .first()
-                .map(|v| format!(", first {:?} {:?}", v.form, v.bottom))
-                .unwrap_or_default()
-        ));
-        let variants = variants
-            .into_iter()
-            .map(|v| Tool::Bore(Box::new(v)))
-            .collect();
         let Some((tool, measured)) = bench.first(lab, variants, lump.volume) else {
             return Ok(None);
         };
@@ -1116,6 +1124,139 @@ impl Recogniser for Bores {
             miss: 0.0,
             measured,
         }))
+    }
+}
+
+/// Drillings that meet: a lump whose own faces are about several lines
+/// (a gallery with its cross drillings) is a bore about each line. Each
+/// is read from the faces about its line as if alone; together they are
+/// taken where their union, measured as one body, makes the lump.
+pub struct Meetings;
+
+/// The faces of `own` by the line they are about: cylinders and cones by
+/// their axis, a flat face with the one line it lies across. None where
+/// a face is neither, or a flat face lies across none or several.
+pub fn by_line(shape: &crate::geom::Shape, own: &[usize]) -> Option<Vec<(Axis, Vec<usize>)>> {
+    let mut lines: Vec<(Axis, Vec<usize>)> = Vec::new();
+    let mut flats = Vec::new();
+    for &i in own {
+        let axis = match shape.faces[i].surface {
+            Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. } => axis,
+            Surface::Plane { normal, .. } => {
+                flats.push((i, normal));
+                continue;
+            }
+            _ => return None,
+        };
+        match lines
+            .iter_mut()
+            .find(|(a, _)| a.same_line(axis.origin, axis.dir))
+        {
+            Some(l) => l.1.push(i),
+            None => lines.push((axis, vec![i])),
+        }
+    }
+    for (i, normal) in flats {
+        let mut across = lines.iter_mut().filter(|(a, _)| a.parallel(normal));
+        let (Some(l), None) = (across.next(), across.next()) else {
+            return None;
+        };
+        l.1.push(i);
+    }
+    Some(lines)
+}
+
+impl Recogniser for Meetings {
+    fn propose(
+        &self,
+        bench: &Bench,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        partial: bool,
+    ) -> Result<Option<Proposal>, String> {
+        if partial || bench.adds {
+            return Ok(None);
+        }
+        let Some(lines) = by_line(&lump.shape, own) else {
+            return Ok(None);
+        };
+        if lines.len() < 2 || lines.len() > 6 {
+            return Ok(None);
+        }
+        // Of each line the first bore that takes nothing of the body.
+        let mut found: Vec<Tool> = Vec::new();
+        for (line, faces) in &lines {
+            // One cylinder alone is a pipe: it may end in the others'
+            // void, where no wall tells its end.
+            let pipe = match faces[..] {
+                [i] => match lump.shape.faces[i].surface {
+                    Surface::Cylinder { radius, .. } => Some(radius),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let variants = match pipe {
+                Some(radius) => super::hole::pipes(bench, &lump.shape, faces, line, &radius),
+                None => match candidates(bench, lump, faces)? {
+                    Some(v) => v,
+                    None => return Ok(None),
+                },
+            };
+            let mut taken = None;
+            for v in variants {
+                if lab.out_of_time() {
+                    return Ok(None);
+                }
+                let mark = lab.mark();
+                let wrong = v
+                    .kind()
+                    .trial_on(lab, &bench.form)
+                    .and_then(|t| lab.overlaps(&t, &bench.body));
+                lab.back(mark)?;
+                if wrong.is_ok_and(|w| w < 1e-3 * lump.volume) {
+                    taken = Some(v);
+                    break;
+                }
+            }
+            let Some(tool) = taken else {
+                return Ok(None);
+            };
+            found.push(tool);
+        }
+        // All of them as one body: what it takes of the base is the lump.
+        let mark = lab.mark();
+        let measured = (|| -> Result<f64, String> {
+            let mut bodies = Vec::new();
+            for t in &found {
+                bodies.extend(t.kind().trial_on(lab, &bench.form)?);
+            }
+            let (first, rest) = bodies.split_first().ok_or("no body")?;
+            lab.feature(
+                "",
+                json!({"type": "combine", "target": first, "tools": rest, "operation": "join"}),
+            )?;
+            let one = [first.clone()];
+            let (_, in_body, in_base) = match bench.measure(lab, &one) {
+                Ok(m) => m,
+                // A face on a seam: by what the bodies share instead.
+                Err(_) => bench.apart(lab, &one)?,
+            };
+            Ok((in_body.abs() + (in_base - in_body.max(0.0) - lump.volume).abs()) / lump.volume)
+        })();
+        lab.back(mark)?;
+        crate::convert::trace(&format!(
+            "    {} bores that meet: miss {measured:?}",
+            found.len()
+        ));
+        match measured {
+            Ok(miss) if miss < 0.01 => Ok(Some(Proposal {
+                tools: found,
+                miss: 0.0,
+                measured: miss,
+            })),
+            _ => Ok(None),
+        }
     }
 }
 

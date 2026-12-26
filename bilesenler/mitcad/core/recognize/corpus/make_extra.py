@@ -97,6 +97,29 @@ def cross_drilled_block():
 
 
 @case("K")
+def cross_drilled_gallery():
+    """A blind drilling with a drill point beside the axis, met by a
+    radial and by an inclined drilling: one lump of three bores."""
+    from math import cos, sin, radians, tan
+    s = mc.rev([(0, 0), (60, 0), (60, 25), (0, 25)])
+    tip = 3.0 / tan(radians(59))
+    drill = mc.rev([(0, 0), (35, 0), (35 + tip, 0), (35, 3), (0, 3)][0:1]
+                   + [(35 + tip, 0), (35, 3), (-1, 3), (-1, 0)]).translate(V(0, 12, 0))
+    a = radians(50)
+    tools = [drill,
+             mc.cyl((20, 12, 0), (0, 1, 0), 3.0, 14),
+             mc.cyl((30, 12, 0), (cos(a), sin(a), 0), 4.0, 22, back=1.0)]
+    s = mc.cut(s, tools)
+    return dict(bodies=[("Block", s)],
+                params=dict(r=25, length=60, drill_d=6.0, drill_depth=35,
+                            drill_r=12, tip_angle=118, radial_d=3.0,
+                            radial_x=20, inclined_d=4.0, inclined_deg=50),
+                expect="revolve + blind hole D=6 with a 118 deg point at R=12 "
+                       "+ radial hole D=3 + hole D=4 at 50 deg to the axis, "
+                       "all three meeting: three hole features for one lump")
+
+
+@case("K")
 def cross_drilled_tee():
     """Three drillings that meet in the middle of a block pushed along Z."""
     s = cq.Solid.makeBox(40, 30, 30, V(0, 0, 0))
