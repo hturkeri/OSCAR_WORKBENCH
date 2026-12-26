@@ -39,7 +39,7 @@ Koşullar:
 
 * Enjeksiyon damla çapı **memenin delik çapı** olmalı (uniform). Model jeti bu çapta kabul eder.
 * Parsel izleme zamana bağlı (Unsteady Particle Tracking) olmalı. Sabit rejim çözücüsünde hibrit mod yeterlidir.
-* Jet çevresinde hücre boyu sonucu çok etkiler, aşağıdaki tabloya bakın.
+* Jet çevresinde hücre boyu delik çapından küçük olmalı, aşağıdaki tabloya bakın.
 * Model yuvarlak sıvı jeti içindir. İçi boş koni (simpleks) enjektörde denenmedi.
 
 ## Denklemler
@@ -61,4 +61,39 @@ toplanır.
 
 ## Doğrulama
 
-@@SONUC@@
+Bulutta, Windows ikilileriyle (MinGW 9.3, wine, seri) yapıldı. Gerçek Windows'ta ve paralelde denenmedi.
+
+**Bağıntılar:** `tests/madabhushi/relations.cpp` yayımlanan değerlerle karşılaştırır
+(`g++ -O2 relations.cpp && ./a.out`; GUI testleri de koşar).
+
+**Küçük koşu:** enjekte edilen kütle = sistemdeki + buharlaşan (7 haneye kadar), durdur/devam, hatalı ayarda durma,
+MiHAD arayüzünün yazdığı `simpleSprayFGMFOAM` vakası (ilk sürümle `sprayFGMFoam` da).
+
+**Deney:** Sekar vd. ölçümü (değerler bildirideki grafiklerden okundu). Jet-A, delik 0.457 mm, 5.066 bar, 300 K, We 1500,
+momentum oranı J 10 ve 20, orta düzlemde 30 ve 60 delik çapı geride. Hesapta n-dodekan (aynı We ve J), `sprayFGMFoam`,
+k-epsilon, `stochasticDispersionRAS`, 1.1 ms koşu, 0.65 ms'den sonra 19 kaydın ortalaması. MiHAD arayüzü sprey
+dağılım modelini `none` yazar; bu ayarla doğrulama koşusu yapılmadı.
+
+| 0.3 mm hücre, varsayılan katsayılar | J10 x/d 30 | J10 x/d 60 | J20 x/d 30 | J20 x/d 60 |
+|---|---|---|---|---|
+| Hesap, tüm düzlemin SMD'si [µm] | 19.2 | 19.2 | 17.9 | 17.9 |
+| Ölçüm, orta hat noktalarının ortalaması [µm] | 22.7 | 22.8 | 21.7 | 23.0 |
+| Orta hatta nokta nokta SMD farkı (ort. mutlak) | % 41 | % 39 | % 41 | % 46 |
+| Orta hatta damla hızı farkı (ort. mutlak) | % 15 | % 9 | % 16 | % 7 |
+
+* Sıvının yoğun olduğu yükseklikte boy tutuyor (J10 x/d 30, 7-8 mm: 27 µm, ölçüm 22-23 µm). Duvara yakın yarıda damlalar yaklaşık
+  yarı boyda (7-12 µm, ölçüm 17-25 µm).
+* Yanal yayılma dar: J10 x/d 30'da sıvının % 95'i ±2 mm içinde; ölçülen sprey yaklaşık ±7 mm. Bildirideki Fluent sonucu da
+  dardır.
+* Reitz-Diwakar (`Cbag 6 Cb 0.785 Cstrip 0.5 Cs 10`) aynı akışta sıvıyı 14.7 mm yüksekliğe taşır; ölçülen sprey yaklaşık
+  10.5 mm'de biter. Madabhushi'de sıvının ortası 7.3 mm, % 95'i 10.2 mm altındadır.
+* `ligamentFactor 1` (0.9 mm ağ) spreyin üst kenarında 34-37 µm verir (ölçüm 23-25 µm); 0.4 daha iyidir, bildirideki gibi.
+
+| Ağ (J10, x/d 30) | Tüm düzlem SMD [µm] | Sıvının orta yüksekliği [mm] |
+|---|---|---|
+| 0.9 mm | 17.0 | 5.9 |
+| 0.6 mm | 19.9 | 6.9 |
+| 0.3 mm | 19.2 | 7.3 |
+
+Durma koşulu, J10 koşularına bakılarak seçildi: We yalnız başta alınıp hiç durdurulmazsa düzlem SMD'si yaklaşık 10 µm, her
+bağıntıda yerel We kullanılırsa 32-38 µm çıkar. J20 bu seçimden sonra, hiçbir ayar değiştirilmeden koşuldu.

@@ -643,7 +643,8 @@ class CaseWriter:
             else:
                 msgs.append(("info", f"Injection {j.name}: Madabhushi breakup takes the drop "
                                      f"diameter ({j.diameter * 1e3:.4g} mm) as the diameter of "
-                                     "the injector hole."))
+                                     "the injector hole. Keep the cells around the jet smaller "
+                                     "than that; on a coarse mesh the jet bends too early."))
             if j.inner_angle > 0:
                 msgs.append(("warning", f"Injection {j.name}: the Madabhushi model describes a "
                                         "round liquid jet in crossflow, not the sheet of a "
