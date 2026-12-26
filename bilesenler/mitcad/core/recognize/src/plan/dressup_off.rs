@@ -177,6 +177,7 @@ pub fn classes(
         ];
         (g.len(), area, axis.sr(mid))
     };
+    #[allow(clippy::type_complexity)]
     let mut out: Vec<((usize, f64, [f64; 2]), Vec<Vec<(usize, f64)>>)> = Vec::new();
     for g in groups {
         let k = key(&g);

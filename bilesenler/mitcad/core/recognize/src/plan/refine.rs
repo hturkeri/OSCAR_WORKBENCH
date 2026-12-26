@@ -347,7 +347,12 @@ impl Bench {
                         .grown(-CLEAR)
                         .ok_or_else(|| "too narrow".to_owned())
                         .and_then(|p| extruded_body(lab, &plane, &p, from + CLEAR, to - CLEAR))
-                        .and_then(|t| Ok((lab.volumes(&t)?, lab.overlaps(&t, &[alive.clone()])?)))
+                        .and_then(|t| {
+                            Ok((
+                                lab.volumes(&t)?,
+                                lab.overlaps(&t, std::slice::from_ref(&alive))?,
+                            ))
+                        })
                         .map(|(whole, shared)| shared / whole);
                     if lab.back(inner).is_err() {
                         break;

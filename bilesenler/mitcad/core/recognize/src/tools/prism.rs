@@ -1233,6 +1233,7 @@ pub fn ellipse_through(points: &[P2]) -> Option<Free<P2>> {
         for r in 0..5 {
             if r != i {
                 let k = m[r][i] / m[i][i];
+                #[allow(clippy::needless_range_loop)]
                 for c in i..6 {
                     m[r][c] -= k * m[i][c];
                 }

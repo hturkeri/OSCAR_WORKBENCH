@@ -423,7 +423,7 @@ pub fn ring_about(
     turns: &[f64],
 ) -> Option<(usize, Vec<f64>)> {
     let n = turns.len();
-    if n == 0 || all.len() % n != 0 || all.len() / n < 3 {
+    if n == 0 || !all.len().is_multiple_of(n) || all.len() / n < 3 {
         return None;
     }
     let m = all.len() / n;
