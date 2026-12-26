@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Sums a MITCAD_RECOGNIZE_TRACE log by kind of call.
 
-    trace_times.py <case>.log [more logs] [--top 15]
+    trace_times.py <case>.log [more logs] [--top 15] [--phases] [--slow <ms>] [--slowest <n>]
 
 The log is what `mitcad-recognize` prints with MITCAD_RECOGNIZE_TRACE=1
 (`run_corpus.py --trace` keeps it as `<out>/<case>/<case>.log`): a line
@@ -13,9 +13,12 @@ Calls are grouped as `add_feature <type>`, the command's name or
 together. The phases the converter prints at the end of each body are
 repeated below it. With `--phases` the same table is printed for each
 phase (the innermost a call is in), with `--slow <ms>` every call that
-took longer, with its phase.
+took longer, with its phase, and with `--slowest <n>` the n calls that
+took longest, each with the phases it is in (the outer first), its line
+in the log and whether it failed.
 """
 
+import os
 import re
 import sys
 
@@ -54,27 +57,38 @@ def table(sums, top, indent="  "):
         print(f"{indent}{t / 1000:9.2f} s {100 * t / max(total, 1):5.1f} % {n:7} x {t / max(n, 1):8.1f} ms  {k}")
 
 
+def number(args, name):
+    """Takes `name <whole number>` out of the arguments."""
+    if name not in args:
+        return None
+    i = args.index(name)
+    try:
+        value = int(args[i + 1])
+    except (IndexError, ValueError):
+        sys.exit(f"{name} takes a whole number")
+    del args[i:i + 2]
+    return value
+
+
 def main():
     args = sys.argv[1:]
-    top, slow = 15, None
     by_phase = "--phases" in args
     if by_phase:
         args.remove("--phases")
-    if "--top" in args:
-        i = args.index("--top")
-        top = int(args[i + 1])
-        del args[i:i + 2]
-    if "--slow" in args:
-        i = args.index("--slow")
-        slow = int(args[i + 1])
-        del args[i:i + 2]
+    top = number(args, "--top") or 15
+    slow = number(args, "--slow")
+    slowest = number(args, "--slowest")
+    if "-h" in args or "--help" in args:
+        print(__doc__.strip())
+        return
     if not args:
-        sys.exit(__doc__)
+        sys.exit(__doc__.strip())
     for path in args:
         sums, phases, inner, stack = {}, [], {}, []
         total = 0
+        longest = []
         with open(path, errors="replace") as f:
-            for line in f:
+            for at, line in enumerate(f, 1):
                 m = CALL.match(line)
                 p = None if m else PHASE.match(line)
                 if m:
@@ -86,6 +100,10 @@ def main():
                     n, t = own.get(k, (0, 0))
                     own[k] = (n + 1, t + ms)
                     total += ms
+                    if slowest:
+                        answer = rest.split(" -> ", 1)[-1]
+                        failed = '"error":"' in answer[:800] or answer.startswith("error")
+                        longest.append((ms, at, "/".join(stack) or "(none)", k, failed))
                     if slow is not None and ms >= slow:
                         print(f"  {ms:7} ms in {stack[-1] if stack else '(none)'}: {k}")
                 elif p:
@@ -102,6 +120,10 @@ def main():
                 n, t = sum(n for n, _ in own.values()), sum(t for _, t in own.values())
                 print(f"  {name}: {n} calls, {t / 1000:.1f} s")
                 table(own, top, "    ")
+        if slowest:
+            print(f"  the {slowest} slowest calls:")
+            for ms, at, where, k, failed in sorted(longest, reverse=True)[:slowest]:
+                print(f"    {ms:7} ms line {at:6} in {where}: {k}{' (failed)' if failed else ''}")
         if phases:
             print("  phases (a phase holds those named after it):")
             for p in phases:
@@ -109,4 +131,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Piped into `head`: the reader has what it wanted.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)
+    except OSError as e:
+        sys.exit(f"trace_times.py: {e}")
