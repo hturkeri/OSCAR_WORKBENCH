@@ -26,6 +26,9 @@ pub struct Bench {
     /// The meridian areas where the lumps are.
     pub ring: Profile,
     pub size: f64,
+    /// Tools on the base that made more than their lumps: a lump of what
+    /// they have too much has faces on theirs.
+    pub over: Vec<super::refine::Patch>,
 }
 
 impl Bench {
@@ -61,7 +64,7 @@ impl Bench {
     pub fn miss(&self, lab: &mut Lab, tool: &Tool, volume: f64) -> Result<f64, String> {
         let mark = lab.mark();
         let result = (|| {
-            let t = tool.kind().trial(lab, &self.frame)?;
+            let t = tool.kind().trial_on(lab, &self.form)?;
             let (whole, in_body, in_base) = self.measure(lab, &t)?;
             let (wrong, made) = if self.adds {
                 (whole - in_body, whole - in_base)
@@ -108,6 +111,7 @@ impl Bench {
                     if sector.iter().any(|(o, n)| norm(cross(normal, *n)) < ANGULAR
                         && dot(sub(origin, *o), *n).abs() < LINEAR));
                 !cut && !self.form.explains(shape, f)
+                    && !super::refine::lies_on(shape, f, &self.over)
             })
             .map(|f| f.index)
             .collect();

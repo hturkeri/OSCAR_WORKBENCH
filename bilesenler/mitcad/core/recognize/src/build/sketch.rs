@@ -293,6 +293,7 @@ impl Builder<'_, '_> {
                 ds.push(json!({"id": id(), "type": "radius", "curve": ids[i].0, "value": v}));
                 // Tangent to its neighbours: they place it.
                 let mut free = 2;
+                let mut touched: Vec<usize> = Vec::new();
                 for (j, o) in curves.iter().enumerate() {
                     if i == j || free == 0 {
                         continue;
@@ -305,9 +306,33 @@ impl Builder<'_, '_> {
                         let at = &points.iter().find(|q| dist(q.1, p) < MERGE).unwrap().0;
                         ks.push(json!({"id": id(), "type": "tangent", "a": ids[j].0, "b": ids[i].0, "at": at}));
                         free -= 1;
+                        touched.push(j);
                     }
                 }
                 if free == 0 {
+                    // Between two parallel walls it can still slide along
+                    // them: how far it is along is a value of its own.
+                    if let [j, k] = touched[..]
+                        && curves[j].curve == Curve::Line
+                        && curves[k].curve == Curve::Line
+                    {
+                        let (d, e) = (direction(j), direction(k));
+                        if (d[0] * e[1] - d[1] * e[0]).abs() < 2.0 * ANGULAR {
+                            let (axis, kind, what) = if d[0].abs() >= d[1].abs() {
+                                (0, "horizontal_distance", "CX")
+                            } else {
+                                (1, "vertical_distance", "CY")
+                            };
+                            let v = value(
+                                self,
+                                format!("{name}_{what}"),
+                                center[axis] - origin[axis],
+                                false,
+                                "of the round end's centre",
+                            )?;
+                            ds.push(json!({"id": id(), "type": kind, "a": zero, "b": cp, "value": v, "signed": true}));
+                        }
+                    }
                     continue;
                 }
                 if dist(center, origin) < LINEAR {

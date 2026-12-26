@@ -156,6 +156,8 @@ impl Recogniser for Holes {
         if round && lines.len() <= 4 {
             let mut found = Vec::new();
             let mut measured = 0.0;
+            // What the holes of a lump of several make, all together.
+            let mut made = 0.0;
             for (line, radius) in &lines {
                 let points: Vec<Vec3> = own
                     .iter()
@@ -192,23 +194,34 @@ impl Recogniser for Holes {
                         let wrong = v.kind().trial(lab, &bench.frame).and_then(|t| {
                             let whole = lab.volumes(&t)?;
                             let o = lab.overlaps(&t, &bench.body)?;
-                            Ok(if bench.adds && !partial {
+                            let wrong = if bench.adds && !partial {
                                 whole - o
                             } else if bench.adds {
                                 0.0
                             } else {
                                 o
-                            })
+                            };
+                            if partial || wrong >= 1e-3 * lump.volume {
+                                return Ok((wrong, 0.0));
+                            }
+                            let in_base = lab.overlaps(&t, &bench.base)?;
+                            Ok((wrong, if bench.adds { whole - in_base } else { in_base }))
                         });
                         lab.back(mark)?;
-                        if wrong.is_ok_and(|w| w < 1e-3 * lump.volume) {
+                        if let Ok((w, m)) = wrong
+                            && w < 1e-3 * lump.volume
+                        {
+                            made += m;
                             found.push(v);
                             break;
                         }
                     }
                 }
             }
-            if found.len() == lines.len() {
+            // Holes that together make less than the lump are its ends
+            // (a slot's), not the lump.
+            let short = lines.len() > 1 && !partial && made < 0.99 * lump.volume;
+            if found.len() == lines.len() && !short {
                 return Ok(Some(Proposal {
                     tools: found,
                     miss: 0.0,

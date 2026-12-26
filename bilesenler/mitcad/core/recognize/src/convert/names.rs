@@ -88,7 +88,24 @@ pub fn guess(plan: &Plan, engine: Option<&Axis>) -> &'static str {
         .iter()
         .any(|r| kind(r) == "Vane" && r.places.count() > 2);
     let holes = plan.rows.iter().filter(|r| kind(r) == "Hole").count();
-    let Base::Turned { frame, profile, .. } = &plan.base;
+    let (frame, profile) = match &plan.base {
+        Base::Turned { frame, profile, .. } => (frame, profile),
+        // No turned body: a plate where it is thin, else a bracket.
+        Base::Extruded {
+            profile, from, to, ..
+        } => {
+            let reach = profile
+                .curves
+                .iter()
+                .flat_map(|c| [c.a, c.b])
+                .fold(0.0, |m: f64, p| m.max(p[0].abs()).max(p[1].abs()));
+            return if to - from < 0.2 * reach {
+                "Plate"
+            } else {
+                "Bracket"
+            };
+        }
+    };
     let on_engine = engine.is_some_and(|e| frame.axis.same_line(e.origin, e.dir));
     let range = |k: usize| {
         profile

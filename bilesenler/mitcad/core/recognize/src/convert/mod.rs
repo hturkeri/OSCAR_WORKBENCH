@@ -86,6 +86,7 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
     })?;
     report.phases = lab.take_phases();
     let engine = engine_axis(&shapes);
+    let engine = engine.map(|e| arranged_axis(&all, &shapes, &e).unwrap_or(e));
     let mut names = Names::new(&mut lab);
     let groups = match &engine {
         Some(axis) => equal_bodies(&all, &shapes, axis),
@@ -93,7 +94,8 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
     };
     let mut labels: Vec<String> = Vec::new();
     let mut converted = Vec::new();
-    for group in groups {
+    let mut groups: std::collections::VecDeque<Vec<(usize, f64)>> = groups.into();
+    while let Some(group) = groups.pop_front() {
         let info = &all[group[0].0];
         let mark = lab.mark();
         let body_started = Instant::now();
@@ -106,7 +108,7 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
             base: "none",
             ..BodyReport::default()
         };
-        match one(
+        match body(
             &mut lab,
             &mut names,
             &mut labels,
@@ -119,11 +121,15 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
                 r.body = body;
                 if group.len() > 1
                     && let Some(axis) = &engine
-                    && let Err(e) = copies(&mut lab, &r, &group, axis)
+                    && let Err(e) = copies(&mut lab, &r, &group, &all, axis)
                 {
                     r.notes.push(format!("the copies were not made: {e}"));
-                    // The others stay as imported.
+                    // The others are converted one by one.
+                    r.copies = 1;
                     converted.push(info.uid.clone());
+                    for g in group[1..].iter().rev() {
+                        groups.push_front(vec![(g.0, 0.0)]);
+                    }
                 } else if r.difference > 1e-4 {
                     // Nothing of the file is lost.
                     r.notes
@@ -265,10 +271,15 @@ pub fn equal_bodies(all: &[BodyInfo], shapes: &[Shape], axis: &Axis) -> Vec<Vec<
     groups
 }
 
+/// The copies of a converted body at the places of the bodies equal to
+/// it: one pattern round the axis for each run of equal pitch, the seed of
+/// a run that does not start at the body a copy of it turned there. Each
+/// copy is measured against the imported body at its place.
 pub fn copies(
     lab: &mut Lab,
     r: &BodyReport,
     group: &[(usize, f64)],
+    all: &[BodyInfo],
     axis: &Axis,
 ) -> Result<(), String> {
     let mark = lab.mark();
@@ -276,36 +287,112 @@ pub fn copies(
     let line = json!({"origin": axis.origin, "direction": axis.dir});
     let result = (|| {
         let runs = runs(&angles);
-        if runs.len() > 1 {
-            return Err("not at one pitch round the axis".to_owned());
+        let mut made: Vec<String> = Vec::new();
+        for (k, (first, n)) in runs.iter().enumerate() {
+            let tag = if runs.len() == 1 {
+                String::new()
+            } else {
+                format!("{}", k + 1)
+            };
+            let seed = if crate::plan::rows::near(*first, 0.0) {
+                r.body.clone()
+            } else {
+                let a = format!("{}_Angle{tag}", r.name);
+                lab.run(json!({"cmd": "add_parameter", "name": a,
+                    "expression": format!("{} deg", plan::tidy(first.rem_euclid(std::f64::consts::TAU).to_degrees())),
+                    "group": r.name, "comment": "where a run of the bodies starts"}))?;
+                let uid = lab.feature(
+                    &format!("{} place{tag}", r.name),
+                    json!({"type": "circular_pattern", "objects": {"type": "bodies", "bodies": [r.body]},
+                           "axis": line, "quantity": 2, "angle": a}),
+                )?;
+                let copy = lab.made(&uid)?;
+                let one = copy.first().cloned().ok_or("no copy was made")?;
+                made.push(one.clone());
+                one
+            };
+            if *n > 1 {
+                let count = format!("{}_Count{tag}", r.name);
+                lab.run(
+                    json!({"cmd": "add_parameter", "name": count, "expression": format!("{n}"),
+                           "group": r.name, "comment": "bodies round the axis"}),
+                )?;
+                let uid = lab.feature(
+                    &format!("{} row{tag}", r.name),
+                    json!({"type": "circular_pattern", "objects": {"type": "bodies", "bodies": [seed]},
+                           "axis": line, "quantity": count, "angle": "360 deg"}),
+                )?;
+                made.extend(lab.made(&uid)?);
+            }
         }
-        let n = format!("{}_Count", r.name);
-        lab.run(
-            json!({"cmd": "add_parameter", "name": n, "expression": format!("{}", runs[0].1),
-                       "group": r.name, "comment": "bodies round the axis"}),
-        )?;
-        lab.feature(
-            &format!("{} row", r.name),
-            json!({"type": "circular_pattern", "objects": {"type": "bodies", "bodies": [r.body]},
-                   "axis": line, "quantity": n, "angle": "360 deg"}),
-        )
+        // Equal in volume, area and place is not yet the body turned:
+        // each copy lies in the imported one.
+        let list = lab.bodies()?;
+        let mut left: Vec<&BodyInfo> = group[1..].iter().map(|g| &all[g.0]).collect();
+        for m in &made {
+            let Some(copy) = list.iter().find(|b| &b.uid == m) else {
+                return Err("a copy has no body".to_owned());
+            };
+            let size = copy.volume.cbrt();
+            let at = left
+                .iter()
+                .position(|b| norm(sub(b.center, copy.center)) < 1e-4 * size)
+                .ok_or("a copy is at no imported body's place")?;
+            let shared = lab.overlap(m, &left[at].uid)?;
+            if (shared - copy.volume).abs() > 1e-4 * copy.volume {
+                return Err("a copy is not the imported body at its place".to_owned());
+            }
+            left.remove(at);
+        }
+        if !left.is_empty() {
+            return Err("not every equal body has a copy".to_owned());
+        }
+        Ok(())
     })();
     if result.is_err() {
         lab.back(mark)?;
     }
-    result.map(|_| ())
+    result
 }
 
-/// One body: the best plan over the axes, its features, the check.
-pub fn one(
+/// The line the bodies are arranged about, where that is no body's own
+/// axis (bolts round an engine that is not in the file): along what their
+/// own axes share, through the middle of their places. Taken when more
+/// bodies are one another turned about it than about `axis`.
+pub fn arranged_axis(all: &[BodyInfo], shapes: &[Shape], axis: &Axis) -> Option<Axis> {
+    if all.len() < 3 {
+        return None;
+    }
+    let dir = axis.dir;
+    let parallel = shapes
+        .iter()
+        .all(|s| turned::axes(s).first().is_none_or(|(a, _)| a.parallel(dir)));
+    if !parallel {
+        return None;
+    }
+    let n = all.len() as f64;
+    let middle = all.iter().fold([0.0; 3], |m, b| {
+        crate::geom::add(m, crate::geom::mul(b.center, 1.0 / n))
+    });
+    let other = Axis::new(middle, dir);
+    if other.same_line(axis.origin, axis.dir) {
+        return None;
+    }
+    let groups = |a: &Axis| equal_bodies(all, shapes, a).len();
+    (groups(&other) < groups(axis)).then_some(other)
+}
+
+/// What a body is made of: the best plan over its bases. The axes its
+/// faces turn about first, the engine's before the body's own; then, where
+/// none of them explains it, the directions most of its area runs along,
+/// as a profile pushed along one. `keep`: with its roundings on.
+pub fn best_plan(
     lab: &mut Lab,
-    names: &mut Names,
-    labels: &mut Vec<String>,
     info: &BodyInfo,
     shape: &Shape,
     engine: Option<&Axis>,
-    r: &mut BodyReport,
-) -> Result<String, String> {
+    keep: bool,
+) -> Result<Plan, String> {
     let mut axes: Vec<Axis> = Vec::new();
     let mut own = turned::axes(shape);
     own.truncate(3);
@@ -315,48 +402,212 @@ pub fn one(
     {
         axes.push(*e);
     }
-    for (a, _) in own {
+    for (a, _) in &own {
         if !axes.iter().any(|b| b.same_line(a.origin, a.dir)) {
             axes.push(Axis::new(a.origin, turned::positive(a.dir)));
         }
     }
-    if axes.is_empty() {
-        return Err("no face is turned about an axis".to_owned());
-    }
     let mut best: Option<Plan> = None;
-    let mut reason = String::new();
-    for axis in axes {
-        match lab.phase("plan", |lab| plan::plan(lab, &info.uid, axis)) {
-            Ok(p) => {
-                trace(&format!(
-                    "{}: axis {:?} {:?}: {} areas, {} rows, {} left of {} mm3",
-                    info.name,
-                    axis.origin,
-                    axis.dir,
-                    p.base.areas(),
-                    p.rows.len(),
-                    p.unrecognised(),
-                    p.volume
-                ));
-                let good = p.unrecognised() < 0.05 * p.volume;
-                if best.as_ref().is_none_or(|b| p.better(b)) {
-                    best = Some(p);
+    let mut reason = "no face is turned about an axis".to_owned();
+    let all: f64 = shape.faces.iter().map(|f| f.area).sum();
+    // By measured area: a body little of which turns about an axis and
+    // most of which runs along a direction is tried as a pushed profile
+    // first, and that is all where it explains the body.
+    let directions = plan::base::directions(shape);
+    let most = directions.first().map_or(0.0, |d| d.1);
+    let pushed_first = own.first().is_none_or(|(_, area)| *area < 0.5 * all) && most >= 0.5;
+    let mut good = pushed_first
+        && pushed(
+            lab,
+            info,
+            shape,
+            &directions,
+            &own,
+            keep,
+            &mut best,
+            &mut reason,
+        );
+    if !good {
+        for axis in axes {
+            match lab.phase("plan", |lab| plan::plan(lab, &info.uid, axis, keep)) {
+                Ok(p) => {
+                    trace(&format!(
+                        "{}: axis {:?} {:?}: {} areas, {} rows, {} left of {} mm3",
+                        info.name,
+                        axis.origin,
+                        axis.dir,
+                        p.base.areas(),
+                        p.rows.len(),
+                        p.unrecognised(),
+                        p.volume
+                    ));
+                    good = p.unrecognised() < 0.05 * p.volume;
+                    if best.as_ref().is_none_or(|b| p.better(b)) {
+                        best = Some(p);
+                    }
+                    if good {
+                        break;
+                    }
                 }
-                if good {
-                    break;
+                Err(e) => {
+                    if best.is_none() {
+                        reason = e;
+                    }
                 }
             }
-            Err(e) => reason = e,
         }
+    }
+    if !good && !pushed_first {
+        pushed(
+            lab,
+            info,
+            shape,
+            &directions,
+            &own,
+            keep,
+            &mut best,
+            &mut reason,
+        );
     }
     let plan = best.ok_or(reason)?;
     if plan.unrecognised() > 0.5 * plan.volume {
-        return Err("most of its material is no turned body, hole or vane".to_owned());
+        return Err("most of its material is no turned or pushed body, hole or vane".to_owned());
     }
-    let label = body_label(info, &plan, engine, labels);
+    Ok(plan)
+}
+
+/// The plans of a body as a profile pushed along a direction: every
+/// direction as much of its area runs along as along the first, but none
+/// along an axis half of the body turns about (that is the turned base
+/// again). The best goes into `best`; whether one explains all of the body.
+#[allow(clippy::too_many_arguments)]
+fn pushed(
+    lab: &mut Lab,
+    info: &BodyInfo,
+    shape: &Shape,
+    directions: &[(crate::geom::Vec3, f64)],
+    turned: &[(Axis, f64)],
+    keep: bool,
+    best: &mut Option<Plan>,
+    reason: &mut String,
+) -> bool {
+    let all: f64 = shape.faces.iter().map(|f| f.area).sum();
+    let most = directions.first().map_or(0.0, |d| d.1);
+    let mut any = false;
+    for &(d, share) in directions.iter().take(3) {
+        if share < 0.5
+            || share < most - 0.1
+            || turned
+                .iter()
+                .any(|(a, area)| *area > 0.5 * all && a.parallel(d))
+        {
+            continue;
+        }
+        // First with its roundings on, as arcs of the outline; then, where
+        // that leaves some of the body, with them off.
+        for on in [true, false] {
+            if !on && keep {
+                break;
+            }
+            match lab.phase("plan", |lab| plan::plan_along(lab, &info.uid, d, on)) {
+                Ok(p) => {
+                    trace(&format!(
+                        "{}: along {d:?} ({share:.2} of its area): {} areas, {} rows, {} left of {} mm3",
+                        info.name,
+                        p.base.areas(),
+                        p.rows.len(),
+                        p.unrecognised(),
+                        p.volume
+                    ));
+                    let good = p.unrecognised() < 1e-4 * p.volume;
+                    any |= good;
+                    if best.as_ref().is_none_or(|b| p.better(b)) {
+                        *best = Some(p);
+                    }
+                    if good {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    trace(&format!("{}: along {d:?}: {e}", info.name));
+                    if best.is_none() {
+                        *reason = e;
+                    }
+                }
+            }
+        }
+    }
+    any
+}
+
+/// One body: its plan, its features, the check. Where roundings that were
+/// taken off first did not come back as fillets, once more with the
+/// roundings left on, for the tools to hold them in their profiles; that
+/// result is taken when it is parametric.
+/// How long (s) a body may have taken and still be read once more with
+/// its roundings on.
+const AGAIN: f64 = 100.0;
+
+pub fn body(
+    lab: &mut Lab,
+    names: &mut Names,
+    labels: &mut Vec<String>,
+    info: &BodyInfo,
+    shape: &Shape,
+    engine: Option<&Axis>,
+    r: &mut BodyReport,
+) -> Result<String, String> {
+    let fresh = r.clone();
+    let mark = lab.mark();
+    let (used, taken) = (names.used.clone(), labels.clone());
+    let started = Instant::now();
+    let first = best_plan(lab, info, shape, engine, false)?;
+    let made = one(lab, names, labels, info, &first, engine, r);
+    let clean = made.is_ok() && r.result == "parametric";
+    // A second reading costs as much as the first: not for a body that
+    // took long.
+    if clean || first.roundings.is_empty() || started.elapsed().as_secs_f64() > AGAIN {
+        return made;
+    }
+    // Cheap to ask: only a plan that explains all of the body is built.
+    let Ok(second) = best_plan(lab, info, shape, engine, true) else {
+        return made;
+    };
+    if second.unrecognised() > 1e-6 * second.volume {
+        return made;
+    }
+    trace(&format!("{}: once more with its roundings on", info.name));
+    let reset = |lab: &mut Lab, names: &mut Names, labels: &mut Vec<String>, r: &mut BodyReport| {
+        lab.back(mark)?;
+        names.used = used.clone();
+        *labels = taken.clone();
+        *r = fresh.clone();
+        Ok::<(), String>(())
+    };
+    reset(lab, names, labels, r)?;
+    let again = one(lab, names, labels, info, &second, engine, r);
+    if again.is_ok() && r.result == "parametric" {
+        return again;
+    }
+    // The first was no worse: made again as it was.
+    reset(lab, names, labels, r)?;
+    one(lab, names, labels, info, &first, engine, r)
+}
+
+/// One body: the features of its plan, the check.
+pub fn one(
+    lab: &mut Lab,
+    names: &mut Names,
+    labels: &mut Vec<String>,
+    info: &BodyInfo,
+    plan: &Plan,
+    engine: Option<&Axis>,
+    r: &mut BodyReport,
+) -> Result<String, String> {
+    let label = body_label(info, plan, engine, labels);
     labels.push(label.clone());
     r.name = label.clone();
-    let rows = row_labels(&plan);
+    let rows = row_labels(plan);
     r.base = plan.base.kind();
     for adds in [true, false] {
         let rest: Vec<&plan::Rest> = plan.rest.iter().filter(|x| x.adds == adds).collect();
@@ -374,7 +625,7 @@ pub fn one(
         }
     }
     let built = lab.phase("build", |lab| {
-        Builder::new(lab, names, label.clone()).body(&plan, &rows)
+        Builder::new(lab, names, label.clone()).body(plan, &rows)
     })?;
     let mut pieces = built.pieces;
     for f in &built.failed {
@@ -432,7 +683,7 @@ pub fn one(
         .first()
         .cloned()
         .ok_or("the features leave no body")?;
-    lab.phase("fillets", |lab| fillets(lab, &body, info, &plan, &label, r))?;
+    lab.phase("fillets", |lab| fillets(lab, &body, info, plan, &label, r))?;
     // Every face explained: what is left are the tolerances of free forms.
     let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty();
     let mut off = lab.phase("check", |lab| unlike(lab, &body, &info.uid, known))?;

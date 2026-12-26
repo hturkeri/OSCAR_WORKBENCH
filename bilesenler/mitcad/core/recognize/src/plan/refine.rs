@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: MIT
+//! Lumps no tool makes alone: a tool that makes the lump and more (a lug
+//! with a pin hole, a flange with bolt holes, a boss with a cross hole).
+//! What it has too much is then a lump of its own, taken away by tools
+//! found against the base with the tool on it.
+
+use crate::arrangement::Arrangement;
+use crate::geom::{ANGULAR, Axis, Face, LINEAR, Shape, Surface, Vec3, dot, norm, sub, turn};
+use crate::lab::Lab;
+use crate::tools::{Prism, Tool};
+use crate::turned::face_samples;
+
+use super::base::{directions, extruded_body, shadow};
+use super::bench::{Bench, CLEAR};
+use super::lumps::Lump;
+use super::profile::{Plane, Profile};
+
+/// How much of a filling tool may be material the body has not.
+pub const TOO_MUCH: f64 = 0.5;
+
+/// The prism turned about the axis its plane goes through.
+pub fn turned(prism: &Prism, d: Vec3, angle: f64) -> Prism {
+    Prism {
+        plane: Plane {
+            origin: prism.plane.origin,
+            x: turn(prism.plane.x, d, angle),
+            y: turn(prism.plane.y, d, angle),
+        },
+        ..prism.clone()
+    }
+}
+
+/// Whether what a tool makes too much is little enough, and all of the
+/// lump is in it: by the tool's volume, what of it is in the body, and
+/// what of the lump.
+pub fn fills(whole: f64, in_body: f64, in_lump: f64, lump: f64) -> bool {
+    let wrong = whole - in_body;
+    in_lump > (1.0 - 1e-4) * lump && wrong > -1e-6 * whole && wrong < TOO_MUCH * whole
+}
+
+/// Whether a face lies on one of the surfaces: a plane, a cylinder or a
+/// sphere by its points, a cone or a torus by being the same one.
+pub fn lies_on(shape: &Shape, face: &Face, surfaces: &[Patch]) -> bool {
+    if surfaces.is_empty() {
+        return false;
+    }
+    let points = face_samples(shape, face);
+    surfaces.iter().any(|(s, lo, hi)| {
+        // Within the face's own reach: a hole's wall is on the cylinder
+        // of a bore it goes on from, and not on the bore.
+        let within = points
+            .iter()
+            .all(|p| (0..3).all(|i| p[i] > lo[i] - SAME && p[i] < hi[i] + SAME));
+        within && on_same(s, face, &points)
+    })
+}
+
+/// A face of a tool's body: its surface and the box of its points.
+pub type Patch = (Surface, Vec3, Vec3);
+
+/// The faces of a body as patches.
+pub fn patches(shape: &Shape) -> Vec<Patch> {
+    shape
+        .faces
+        .iter()
+        .map(|f| {
+            let (lo, hi) = face_samples(shape, f).iter().fold(
+                ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+                |(lo, hi), p| {
+                    (
+                        std::array::from_fn(|i| lo[i].min(p[i])),
+                        std::array::from_fn(|i| hi[i].max(p[i])),
+                    )
+                },
+            );
+            (f.surface, lo, hi)
+        })
+        .collect()
+}
+
+fn on_same(s: &Surface, face: &Face, points: &[Vec3]) -> bool {
+    match (s, &face.surface) {
+        (Surface::Plane { .. }, Surface::Plane { .. })
+        | (Surface::Cylinder { .. }, Surface::Cylinder { .. }) => {
+            points.iter().all(|p| on_surface(*p, s))
+        }
+        (Surface::Sphere { center, radius }, Surface::Sphere { .. }) => points
+            .iter()
+            .all(|p| (norm(sub(*p, *center)) - radius).abs() < SAME),
+        (
+            Surface::Cone {
+                axis, half_angle, ..
+            },
+            Surface::Cone {
+                axis: o,
+                half_angle: h,
+                at,
+                radius,
+            },
+        ) => {
+            axis.same_line(o.origin, o.dir)
+                && (half_angle.abs() - h.abs()).abs() < ANGULAR
+                && on_cone(*at, *radius, s)
+        }
+        (
+            Surface::Torus {
+                center,
+                axis,
+                major,
+                minor,
+            },
+            Surface::Torus {
+                center: c,
+                axis: o,
+                major: a,
+                minor: b,
+            },
+        ) => {
+            norm(sub(*center, *c)) < SAME
+                && axis.parallel(o.dir)
+                && (major - a).abs() < SAME
+                && (minor - b).abs() < SAME
+        }
+        _ => false,
+    }
+}
+
+/// Whether a circle of a radius about a cone's axis at a point is on the
+/// cone.
+fn on_cone(p: Vec3, r: f64, cone: &Surface) -> bool {
+    let Surface::Cone {
+        axis,
+        at,
+        radius,
+        half_angle,
+    } = cone
+    else {
+        return false;
+    };
+    let along = dot(sub(p, *at), axis.dir);
+    let (up, down) = (
+        radius + along * half_angle.tan(),
+        radius - along * half_angle.tan(),
+    );
+    (r - up).abs() < SAME || (r - down).abs() < SAME
+}
+
+/// Whether a point lies on a plane or a cylinder; any other surface is
+/// taken to hold it.
+fn on_surface(p: Vec3, s: &Surface) -> bool {
+    match s {
+        Surface::Plane { origin, normal } => dot(sub(p, *origin), *normal).abs() < SAME,
+        Surface::Cylinder { axis, radius } => (axis.distance(p) - radius).abs() < SAME,
+        _ => true,
+    }
+}
+
+/// How far (mm) a turned lump's faces may be off another's and be equal.
+const SAME: f64 = 1e-3;
+
+/// Whether a lump turned about the axis by the angle between their
+/// places is the other: all it is bounded by lies on the other's faces.
+/// Mirrored lumps are equal in volume, area and place, and no turn.
+pub fn true_turn(a: &Lump, b: &Lump, axis: &Axis) -> bool {
+    let zero = crate::geom::any_normal(axis.dir);
+    let angle = axis.angle(b.center, zero) - axis.angle(a.center, zero);
+    a.shape.faces.iter().all(|f| {
+        face_samples(&a.shape, f).iter().all(|p| {
+            let q = crate::geom::add(axis.origin, turn(sub(*p, axis.origin), axis.dir, angle));
+            b.shape.faces.iter().any(|g| on_surface(q, &g.surface))
+        })
+    })
+}
+
+/// Lumps in kinds: two that are equal in volume and distance from the
+/// axis and no turn of one another are in different ones.
+pub fn kinds(lumps: Vec<Lump>, axis: &Axis) -> Vec<Vec<Lump>> {
+    let alike = |a: &Lump, b: &Lump| {
+        (a.volume - b.volume).abs() < 2e-4 * a.volume
+            && a.shape.faces.len() == b.shape.faces.len()
+            && crate::arrangement::dist(axis.sr(a.center), axis.sr(b.center)) < 5.0 * LINEAR
+    };
+    let mut kinds: Vec<Vec<Lump>> = Vec::new();
+    // The first of each run of lumps alike in each kind.
+    let mut firsts: Vec<Vec<usize>> = Vec::new();
+    for l in lumps {
+        let fits = (0..kinds.len()).find(|&k| {
+            firsts[k]
+                .iter()
+                .map(|&i| &kinds[k][i])
+                .all(|o| !alike(o, &l) || true_turn(o, &l, axis))
+        });
+        match fits {
+            Some(k) => {
+                if !firsts[k].iter().any(|&i| alike(&kinds[k][i], &l)) {
+                    firsts[k].push(kinds[k].len());
+                }
+                kinds[k].push(l);
+            }
+            None => {
+                firsts.push(vec![0]);
+                kinds.push(vec![l]);
+            }
+        }
+    }
+    kinds
+}
+
+impl Bench {
+    /// What of a lump (alive as a body: the body is not whole meanwhile)
+    /// lies in a tool.
+    fn in_lump(&self, lab: &mut Lab, tool: &Tool, alive: &str) -> Result<f64, String> {
+        let mark = lab.mark();
+        let shared = tool
+            .kind()
+            .trial_on(lab, &self.form)
+            .and_then(|t| lab.overlaps(&t, &[alive.to_owned()]));
+        lab.back(mark)?;
+        shared
+    }
+
+    /// Whether a tool that has so much of a lump holds all of it and not
+    /// too much beside the body.
+    fn holds(&self, lab: &mut Lab, tool: &Tool, in_lump: f64, lump: &Lump) -> bool {
+        let mark = lab.mark();
+        let result = (|| {
+            let t = tool.kind().trial_on(lab, &self.form)?;
+            let (whole, in_body, _) = self.measure(lab, &t)?;
+            crate::convert::trace(&format!(
+                "    filling tool: {whole:.4} mm3, {in_body:.4} in the body, {in_lump:.4} of the lump's {:.4}",
+                lump.volume
+            ));
+            Ok::<bool, String>(fills(whole, in_body, in_lump, lump.volume))
+        })();
+        lab.back(mark).is_ok() && result.unwrap_or(false)
+    }
+
+    /// A tool's trial bodies at an angle about the axis from its own
+    /// place. The caller undoes them.
+    pub fn trial_at(&self, lab: &mut Lab, tool: &Tool, angle: f64) -> Result<Vec<String>, String> {
+        let t = tool.kind().trial_on(lab, &self.form)?;
+        if super::rows::near(angle, 0.0) {
+            return Ok(t);
+        }
+        let axis = &self.frame.axis;
+        let uid = lab.feature(
+            "",
+            serde_json::json!({"type": "circular_pattern", "objects": {"type": "bodies", "bodies": t},
+                "axis": {"origin": axis.origin, "direction": axis.dir},
+                "quantity": 2, "angle": angle.rem_euclid(std::f64::consts::TAU)}),
+        )?;
+        lab.made(&uid)
+    }
+
+    /// Whether a tool kept although it missed some of a lump holds all of
+    /// the lump: then what it missed is what it made too much. What of it
+    /// is in the body and not in the base is taken as the lump's; where
+    /// the base has more than the body under the tool that is too little,
+    /// and the tool is left as it was.
+    pub fn makes_more(&self, lab: &mut Lab, tool: &Tool, lump: &Lump) -> bool {
+        let mark = lab.mark();
+        let result = (|| {
+            let t = tool.kind().trial_on(lab, &self.form)?;
+            let (whole, in_body, in_base) = self.measure(lab, &t)?;
+            crate::convert::trace(&format!(
+                "    tool that missed: {whole:.4} mm3, {in_body:.4} in the body, {in_base:.4} in the base, the lump {:.4}",
+                lump.volume
+            ));
+            Ok::<bool, String>(fills(whole, in_body, in_body - in_base, lump.volume))
+        })();
+        lab.back(mark).is_ok() && result.unwrap_or(false)
+    }
+
+    /// The prism that holds a lump that adds: the outline of what the
+    /// lump's walls along a direction enclose, as far as the lump goes.
+    /// Holes and notches in it are not in the outline.
+    pub fn filled(&self, lab: &mut Lab, lump: &Lump) -> Option<Tool> {
+        if !self.adds {
+            return None;
+        }
+        let shape = &lump.shape;
+        let (lo, hi) = shape.bounds();
+        let size = norm(sub(hi, lo));
+        let points: Vec<Vec3> = shape
+            .faces
+            .iter()
+            .flat_map(|f| face_samples(shape, f))
+            .collect();
+        let mark = lab.mark();
+        let mut found = Vec::new();
+        if let Ok((alive, _)) = self.alive(lab, lump) {
+            let best = directions(shape).first().map_or(0.0, |d| d.1);
+            for (d, share) in directions(shape).into_iter().take(3) {
+                if share < 0.5 || share < best - 0.2 {
+                    break;
+                }
+                let (plane, d, along_axis) = self.prism_plane(lump, d);
+                let Some((curves, known)) = shadow(shape, &plane, d) else {
+                    continue;
+                };
+                let (from, to) = points
+                    .iter()
+                    .map(|p| dot(sub(*p, plane.origin), d))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), t| {
+                        (l.min(t), h.max(t))
+                    });
+                if curves.is_empty() || to - from < 10.0 * LINEAR {
+                    continue;
+                }
+                let arrangement = Arrangement::closed(curves, 0.25 * size);
+                // The areas that are mostly the lump's.
+                let mut areas = Vec::new();
+                for (i, a) in arrangement.areas.iter().enumerate() {
+                    if a.area <= 0.0 {
+                        continue;
+                    }
+                    let inner = lab.mark();
+                    let share = Profile::of(&arrangement, &[i], &[])
+                        .grown(-CLEAR)
+                        .ok_or_else(|| "too narrow".to_owned())
+                        .and_then(|p| extruded_body(lab, &plane, &p, from + CLEAR, to - CLEAR))
+                        .and_then(|t| Ok((lab.volumes(&t)?, lab.overlaps(&t, &[alive.clone()])?)))
+                        .map(|(whole, shared)| shared / whole);
+                    if lab.back(inner).is_err() {
+                        break;
+                    }
+                    crate::convert::trace(&format!(
+                        "    along {d:.3?}: area {:.4} at {:.3?}: {share:.6?}",
+                        a.area, a.inside
+                    ));
+                    if share.is_ok_and(|s| s > 1.0 - TOO_MUCH) {
+                        areas.push(i);
+                    }
+                }
+                if areas.is_empty() {
+                    continue;
+                }
+                let tool = Tool::Prism(Box::new(Prism {
+                    plane,
+                    profile: Profile::of(&arrangement, &areas, &known),
+                    from,
+                    to,
+                    clip: None,
+                    along_axis,
+                }));
+                if let Ok(shared) = self.in_lump(lab, &tool, &alive) {
+                    found.push((tool, shared));
+                }
+            }
+        }
+        lab.back(mark).ok()?;
+        found
+            .into_iter()
+            .find(|(tool, shared)| self.holds(lab, tool, *shared, lump))
+            .map(|f| f.0)
+    }
+
+    /// The angle about the axis at which a filling prism also holds
+    /// another lump: the one between their places, if the tool turned by
+    /// it does.
+    pub fn filled_again(&self, lab: &mut Lab, tool: &Tool, turn: f64, lump: &Lump) -> bool {
+        let Tool::Prism(p) = tool else { return false };
+        if turn.abs() < ANGULAR {
+            return false;
+        }
+        let other = Tool::Prism(Box::new(turned(p, self.frame.axis.dir, turn)));
+        let mark = lab.mark();
+        let shared = self
+            .alive(lab, lump)
+            .and_then(|(alive, _)| self.in_lump(lab, &other, &alive));
+        lab.back(mark).is_ok() && shared.is_ok_and(|s| self.holds(lab, &other, s, lump))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_fills_when_it_holds_the_lump_and_not_too_much_more() {
+        // A flange of 100 with holes of 16 in it.
+        assert!(fills(100.0, 84.0, 84.0, 84.0));
+        // It leaves some of the lump out.
+        assert!(!fills(100.0, 84.0, 80.0, 84.0));
+        // More of it is air than material.
+        assert!(!fills(100.0, 40.0, 40.0, 40.0));
+        // It lies in the base too: that is no fault.
+        assert!(fills(120.0, 104.0, 84.0, 84.0));
+    }
+
+    #[test]
+    fn a_point_on_a_cylinder_is_as_far_from_its_axis_as_the_radius() {
+        let c = Surface::Cylinder {
+            axis: Axis::new([0.0; 3], [1.0, 0.0, 0.0]),
+            radius: 2.0,
+        };
+        assert!(on_surface([5.0, 2.0, 0.0], &c));
+        assert!(!on_surface([5.0, 2.1, 0.0], &c));
+        let p = Surface::Plane {
+            origin: [0.0, 1.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+        };
+        assert!(on_surface([3.0, 1.0, 7.0], &p));
+        assert!(!on_surface([3.0, 1.2, 7.0], &p));
+    }
+
+    fn lump(lo: Vec3, hi: Vec3) -> Lump {
+        Lump {
+            uid: String::new(),
+            volume: (0..3).map(|i| hi[i] - lo[i]).product(),
+            area: 0.0,
+            center: std::array::from_fn(|i| 0.5 * (lo[i] + hi[i])),
+            shape: super::super::base::block(lo, hi),
+        }
+    }
+
+    #[test]
+    fn mirrored_lumps_are_two_kinds_and_turned_ones_one() {
+        let axis = Axis::new([0.0; 3], [1.0, 0.0, 0.0]);
+        // The two flanges of a half casing, and one a quarter turn on.
+        let a = lump([0.0, 0.0, -118.0], [80.0, 5.0, -103.0]);
+        let mirrored = lump([0.0, 0.0, 103.0], [80.0, 5.0, 118.0]);
+        let turned = lump([0.0, 103.0, 0.0], [80.0, 118.0, 5.0]);
+        assert!(!true_turn(&a, &mirrored, &axis));
+        assert!(true_turn(&a, &turned, &axis));
+        let k = kinds(vec![a, mirrored, turned], &axis);
+        assert_eq!(k.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 1]);
+    }
+
+    #[test]
+    fn a_face_lies_on_a_patch_only_within_its_reach() {
+        let tool = super::super::base::block([0.0; 3], [10.0, 10.0, 10.0]);
+        let on = super::super::base::block([2.0, 2.0, 10.0], [4.0, 4.0, 12.0]);
+        let past = super::super::base::block([12.0, 2.0, 0.0], [14.0, 4.0, 10.0]);
+        let p = patches(&tool);
+        // The lower end of a block that stands on the tool.
+        assert!(lies_on(&on, &on.faces[4], &p));
+        assert!(!lies_on(&on, &on.faces[5], &p));
+        // In the plane of the tool's top and beside it.
+        assert!(!lies_on(&past, &past.faces[5], &p));
+    }
+
+    #[test]
+    fn a_turned_prism_keeps_its_origin() {
+        let p = Prism {
+            plane: Plane {
+                origin: [0.0; 3],
+                x: [1.0, 0.0, 0.0],
+                y: [0.0, 1.0, 0.0],
+            },
+            profile: Profile::default(),
+            from: 0.0,
+            to: 1.0,
+            clip: None,
+            along_axis: false,
+        };
+        let q = turned(&p, [1.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2);
+        assert!(norm(sub(q.plane.x, [1.0, 0.0, 0.0])) < 1e-12);
+        assert!(norm(sub(q.plane.y, [0.0, 0.0, 1.0])) < 1e-12);
+        assert_eq!(q.plane.origin, p.plane.origin);
+    }
+}

@@ -244,6 +244,33 @@ impl Builder<'_, '_> {
         self.gather()
     }
 
+    /// The body pushed along the frame's axis: its outline in a plane
+    /// across it, walls held as whole lines, and how far it goes.
+    pub fn extruded(
+        &mut self,
+        frame: &Frame,
+        profile: &Profile,
+        from: f64,
+        to: f64,
+    ) -> Result<(), String> {
+        let cross = frame.cross_plane();
+        let start = Plane {
+            origin: crate::geom::add(cross.origin, crate::geom::mul(frame.axis.dir, from)),
+            ..cross
+        };
+        let plane = self.feature("base plane", start.fixed())?;
+        let mut shared = Vec::new();
+        let sketch = self.outline("Base", &plane, profile, [0.0, 0.0], &mut shared)?;
+        let regions = self.lab.regions(&sketch, &profile.inside)?;
+        let h = self.length("H", to - from, "how far the outline is pushed")?;
+        self.feature(
+            "body",
+            json!({"type": "extrude", "profiles": regions, "operation": "new_body",
+                   "extent": {"type": "distance", "distance": h}}),
+        )?;
+        self.gather()
+    }
+
     pub fn gather(&mut self) -> Result<(), String> {
         let list = self.lab.uids()?;
         self.pieces = list
@@ -323,7 +350,22 @@ impl Builder<'_, '_> {
             Segment::line(c, d),
             Segment::line(d, a),
         ];
-        let sketch = self.feature("sector sketch", json!({"type": "sketch", "plane": uid, "entities": entities(&Profile { curves: curves.to_vec(), ..Profile::default() }).0}))?;
+        // A box past all there is, not a size of the design: its corners
+        // are fixed, so that the sketch is fully defined.
+        let mut drawn = entities(&Profile {
+            curves: curves.to_vec(),
+            ..Profile::default()
+        })
+        .0;
+        for e in &mut drawn {
+            if e["type"] == "point" {
+                e["fixed"] = json!(true);
+            }
+        }
+        let sketch = self.feature(
+            "sector sketch",
+            json!({"type": "sketch", "plane": uid, "entities": drawn}),
+        )?;
         let regions = self
             .lab
             .regions(&sketch, &[[0.5 * (s0 + s1), 0.5 * up * r1]])?;

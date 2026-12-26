@@ -154,6 +154,23 @@ pub fn entities(profile: &Profile) -> Entities {
     }
     for f in &profile.free {
         let last = f.points.len() - 1;
+        if let FreeShape::Ellipse {
+            center,
+            major,
+            minor,
+        } = &f.shape
+            && dist(f.points[0], f.points[last]) < crate::arrangement::MERGE
+        {
+            // All the way round: an ellipse, not an arc of one.
+            let c = point(*center, true, &mut out, &mut n);
+            let m = point(*major, true, &mut out, &mut n);
+            n += 1;
+            out.push(
+                json!({"id": format!("c{n}"), "type": "ellipse", "center": c, "major": m,
+                            "minor_radius": minor}),
+            );
+            continue;
+        }
         let (mut a, mut b) = (
             point(f.points[0], false, &mut out, &mut n),
             point(f.points[last], false, &mut out, &mut n),
