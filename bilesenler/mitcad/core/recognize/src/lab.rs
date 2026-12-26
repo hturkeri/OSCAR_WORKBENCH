@@ -833,6 +833,68 @@ impl<'a> Lab<'a> {
     pub fn overlap(&mut self, a: &str, b: &str) -> Result<f64, String> {
         self.shared(a, b, true, ["cut", "intersect"])
     }
+    /// The volume the bodies of one list share with those of another
+    /// that they are meant to keep out of (a tool that takes material
+    /// away and the body; one that adds and the base): [`Lab::clear_of`]
+    /// of each pair.
+    pub fn clear_of_all(&mut self, a: &[String], b: &[String]) -> Result<f64, String> {
+        let mut sum = 0.0;
+        for x in a {
+            for y in b {
+                sum += self.clear_of(x, y)?;
+            }
+        }
+        Ok(sum)
+    }
+    /// The volume two bodies share where they are meant to share none
+    /// and lie face on face (a hole's tool in its hole). The plain common
+    /// volume finds nothing of such two, rightly or not, so that
+    /// [`Lab::overlap`] always goes on to what the first has left without
+    /// the second: here that is asked at once, and the plain common
+    /// volume only where that boolean fails. The same answer with one
+    /// boolean of the two less.
+    pub fn clear_of(&mut self, a: &str, b: &str) -> Result<f64, String> {
+        let list = self.boxes()?;
+        let (Some(p), Some(q)) = (
+            list.iter().find(|x| x.0 == a),
+            list.iter().find(|x| x.0 == b),
+        ) else {
+            return Err("no such body".to_owned());
+        };
+        if (0..3).any(|i| p.1[i] > q.2[i] || q.1[i] > p.2[i]) {
+            return Ok(0.0);
+        }
+        let v = self.volume(a)?;
+        match self.left_of(a, b, "cut") {
+            Ok(left) => Ok((v - left).max(0.0)),
+            Err(e) if self.cad.cancelled || self.out_of_time() => Err(e),
+            // As ever: the plain common volume, then the booleans.
+            Err(_) => self.overlap(a, b),
+        }
+    }
+    /// The volume of the first body after a boolean with the second, in
+    /// a trial that is undone.
+    fn left_of(&mut self, a: &str, b: &str, operation: &str) -> Result<f64, String> {
+        let mark = self.mark();
+        let made = self.feature(
+            "",
+            json!({"type": "combine", "target": a, "tools": [b], "operation": operation, "keep_tools": true}),
+        );
+        let left = match made {
+            Ok(uid) => {
+                let own = format!("{uid}.");
+                let left: Vec<String> = self
+                    .uids()?
+                    .into_iter()
+                    .filter(|x| x == a || x.starts_with(&own))
+                    .collect();
+                self.volumes(&left)
+            }
+            Err(e) => Err(e),
+        };
+        self.back(mark)?;
+        left
+    }
     /// The volume two bodies share that are meant to be one and the same
     /// (the made body and the imported one): what they have in common
     /// before what one leaves of the other, which is the boolean that
@@ -883,25 +945,7 @@ impl<'a> Lab<'a> {
         // fails (bodies alike all over), what the two have in common.
         let mut failed = String::new();
         for operation in operations {
-            let mark = self.mark();
-            let made = self.feature(
-                "",
-                json!({"type": "combine", "target": a, "tools": [b], "operation": operation, "keep_tools": true}),
-            );
-            let left = match made {
-                Ok(uid) => {
-                    let own = format!("{uid}.");
-                    let left: Vec<String> = self
-                        .uids()?
-                        .into_iter()
-                        .filter(|x| x == a || x.starts_with(&own))
-                        .collect();
-                    self.volumes(&left)
-                }
-                Err(e) => Err(e),
-            };
-            self.back(mark)?;
-            match left {
+            match self.left_of(a, b, operation) {
                 Ok(left) if operation == "cut" => return Ok((v - left).max(0.0)),
                 Ok(left) => return Ok(left.min(v)),
                 Err(e) => {
