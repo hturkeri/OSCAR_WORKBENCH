@@ -614,8 +614,26 @@ MiHAD Corrected'dadır ve FGM tablosu ister; çözücü `simpleSprayFGMFOAM`,
 Işınım koşunun ortasında açılabilir: Calculate son sonuca `G` alanını ekler. Sonuç işlemcilere bölünmüşse önce **Results >
 Reconstruct Case** gerekir. Kurulumda `libfgmRadiation.dll` yoksa Check Case ve Calculate bunu bildirir.
 
-Sınırlar: katı bölgeli (CHT) ağ, `reactingFGMFoam` ve FGM'siz vakalarda kullanılamaz. İs, CO, yakıt buharı ve damlacıklar ışınıma
-katılmaz. Doğrulama ve hata payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmRadiation/README.md`.
+Sınırlar: katı bölgeli (CHT) ağ, `reactingFGMFoam` ve FGM'siz vakalarda kullanılamaz. İs, is modeli (5j) açıksa ışınıma katılır; CO, yakıt buharı ve
+damlacıklar katılmaz. Doğrulama ve hata payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmRadiation/README.md`.
+
+## 5j. İs (Moss-Brookes)
+
+MiHAD penceresinde **Setup > Models > Soot > Moss-Brookes** isin kütlesini ve parçacık sayısını hesaplar: asetilenden
+çekirdeklenme ve büyüme, parçacıkların birleşmesi, OH ile yanma. Yalnız MiHAD Corrected'dadır; içinde C2H2, OH ve O2 bulunan
+bir FGM tablosu ister. Yanma tablosunu yeniden üretmek gerekmez.
+
+1. **Options**: *Soot radiates* isi WSGG ışınımına katar (5i açık olmalı). İkinci seçenek toplam isi, en büyük hacim oranını ve
+   çıkıştan giden isi her iterasyonda çözücü günlüğüne yazar.
+2. **Model Constants**: varsayılanlar 1 atm metan alevine aittir. 3-4 atm için *Surface Growth Constant* 30,7 ve *Surface Growth
+   C2H2 Exponent* 0,4 yazın; varsayılanlar 3 atm alevinde isi yaklaşık 5 kat fazla verdi.
+3. **Results**: *Soot Volume Fraction*, *Soot Mass Fraction* ve *Mean Soot Diameter*.
+
+İs koşunun ortasında açılabilir; alanlar sıfırdan başlar. Kurulumda `libfgmSoot.dll` yoksa Check Case ve Calculate bunu bildirir.
+
+Sınırlar: sabitler metan alevlerine uydurulmuştur. Gazyağında sonucu tasarımları karşılaştırmak için kullanın, mutlak miktar
+olarak değil. Gaz is için karbon kaybetmez. Katı bölgeli (CHT) ağda kullanılamaz. Denklemler, doğrulama ve hata payları:
+`bilesenler/mihad_corrected/fgm/openfoam/src/fgmSoot/README.md`.
 
 ## 6. DOE ve Doğrudan Optimizasyon
 

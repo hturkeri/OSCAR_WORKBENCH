@@ -248,11 +248,28 @@ class WSGGModel:
 
 
 @dataclass
+class SootModel:
+    """Fluent: Soot > Moss-Brookes (core/soot.py)"""
+    enabled: bool = False
+    radiation: bool = True                  # the soot radiates when WSGG is on
+    report: bool = True                     # soot mass, maximum and outflow in the solver log
+    sct: float = 1.0                        # turbulent Schmidt number
+    relaxation: float = 0.9                 # steady state only
+    inception_rate: float = 54.0            # 1/s
+    growth_rate: float = 11700.0            # kg m/kmol-s for growth_exponent 1
+    growth_exponent: float = 1.0            # of the C2H2 concentration (kmol/m3)
+    collision_efficiency: float = 0.04      # OH
+    oxidation_rate_o2: float = 0.0          # kg m/kmol-K^0.5-s, Lee et al.: 8903.51
+    oxidation_scale: float = 0.015          # soot and OH do not meet: see fgmSoot/README.md
+
+
+@dataclass
 class Models:
     energy: bool = False
     viscous: Viscous = field(default_factory=Viscous)
     radiation: str = "off"                  # off | wsgg-p1
     wsgg: WSGGModel = field(default_factory=WSGGModel)
+    soot: SootModel = field(default_factory=SootModel)
     multiphase: str = "off"                 # off | vof
     vof: VOFModel = field(default_factory=VOFModel)
     species: str = "off"                    # off | fgm (partially premixed, FGM)
@@ -657,10 +674,11 @@ class CaseModel:
         m.general = build(General, d.get("general", {}))
         md = d.get("models", {})
         visc = build(Viscous, md.get("viscous", {}))
-        sub = ("viscous", "wsgg", "vof", "fgm", "dpm", "ignition")
+        sub = ("viscous", "wsgg", "soot", "vof", "fgm", "dpm", "ignition")
         m.models = build(Models, {k: v for k, v in md.items() if k not in sub})
         m.models.viscous = visc
         m.models.wsgg = build(WSGGModel, md.get("wsgg", {}))
+        m.models.soot = build(SootModel, md.get("soot", {}))
         m.models.vof = build(VOFModel, md.get("vof", {}))
         m.models.fgm = build(FGMModel, md.get("fgm", {}))
         dpm = dict(md.get("dpm", {}))
