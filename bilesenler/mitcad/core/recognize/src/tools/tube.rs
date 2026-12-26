@@ -207,7 +207,6 @@ pub fn body(
     shape: &Shape,
     r: &mut BodyReport,
 ) -> Option<String> {
-    let tube = Tube::read(shape)?;
     let mut label = label.to_owned();
     let mut k = 2;
     while labels.contains(&label) {
@@ -217,6 +216,23 @@ pub fn body(
         );
         k += 1;
     }
+    let Some(tube) = Tube::read(shape) else {
+        // No tube: one free-form solid, a loft through its own sections.
+        let (body, feature, off) = super::loft::solid(lab, names, &label, info, shape)?;
+        labels.push(label.clone());
+        r.name = label;
+        r.base = "sections";
+        r.features.push(feature);
+        r.difference = off;
+        r.made_volume = lab.volume(&body).unwrap_or(0.0);
+        r.made_area = lab
+            .bodies()
+            .ok()
+            .and_then(|l| l.into_iter().find(|x| x.uid == body))
+            .map_or(0.0, |x| x.area);
+        r.result = "parametric".to_owned();
+        return Some(body);
+    };
     let mark = lab.mark();
     let used = names.used.clone();
     let made = (|| -> Result<(String, Feature, f64), String> {

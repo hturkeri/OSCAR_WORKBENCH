@@ -369,14 +369,12 @@ impl Loft {
     /// the even run from the one to the other and as far off it as the
     /// file's are, the first section's thickness, the heights of the
     /// first and the last.
-    fn build_twisted(
+    fn values(
         &self,
         b: &mut Builder,
-        seat: &Seat,
+        name: &str,
         twisted: &Twisted,
-    ) -> Result<Seeds, String> {
-        let (name, frame) = (seat.label, seat.frame);
-        let axis = &frame.axis;
+    ) -> Result<Vec<Placing>, String> {
         let turns = &twisted.turns;
         let last = turns.len() - 1;
         let hub = (turns[0].0, turns[0].1, self.stations[0].at);
@@ -483,6 +481,28 @@ impl Loft {
                 shift,
             });
         }
+        crate::convert::trace(&format!(
+            "  {name}: twist {} deg and chord {} to {} mm over {} mm, {} sections",
+            degrees(tip.0 - hub.0),
+            tidy(hub.1),
+            tidy(tip.1),
+            tidy(tip.2 - hub.2),
+            turns.len()
+        ));
+        Ok(values)
+    }
+
+    /// A twisted vane of a row: [`Loft::values`], the loft, its place
+    /// about the axis and its ends.
+    fn build_twisted(
+        &self,
+        b: &mut Builder,
+        seat: &Seat,
+        twisted: &Twisted,
+    ) -> Result<Seeds, String> {
+        let (name, frame) = (seat.label, seat.frame);
+        let axis = &frame.axis;
+        let values = self.values(b, name, twisted)?;
         let tool = twisted.raw(b, name, &values)?;
         // Into place: fixed, at the angle nothing about the axis, then
         // turned about it by a value.
@@ -503,14 +523,6 @@ impl Loft {
             &format!("{name} angle"),
             placed::turn(&tool, axis.origin, axis.dir, &angle),
         )?;
-        crate::convert::trace(&format!(
-            "  {name}: twist {} deg and chord {} to {} mm over {} mm, {} sections",
-            degrees(tip.0 - hub.0),
-            tidy(hub.1),
-            tidy(tip.1),
-            tidy(tip.2 - hub.2),
-            turns.len()
-        ));
         self.ends(b, name, frame, &tool)?;
         Ok(Seeds {
             uids: vec![tool],
@@ -662,6 +674,169 @@ fn skinned(
     }
     made.near = near;
     Some((made, near))
+}
+
+/// A body that is one free-form solid and nothing else (a single blade):
+/// the loft through its surfaces' own sections along their stacking
+/// direction, one section turned and scaled, where that is the body by
+/// its faces (`OFF`) and by volume, area and centre. None where its
+/// faces are no stack of sections that are alike, or the loft is not
+/// the body.
+pub fn solid(
+    lab: &mut Lab,
+    names: &mut crate::build::Names,
+    label: &str,
+    info: &crate::lab::BodyInfo,
+    shape: &crate::geom::Shape,
+) -> Option<(String, crate::convert::Feature, f64)> {
+    let brep = lab.cad.brep(&info.uid).ok()?;
+    let skins = crate::surfaces::read(&brep)?;
+    let (lo, hi) =
+        corners(shape).fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(l, h), p| {
+            (
+                std::array::from_fn(|i| l[i].min(p[i])),
+                std::array::from_fn(|i| h[i].max(p[i])),
+            )
+        });
+    let origin = mul(add(lo, hi), 0.5);
+    let Some(stack) = Stacked::read(&skins, origin, None) else {
+        crate::convert::trace(&format!(
+            "  {label}: its {} free-form surfaces ({} of other kinds) are no stack of sections",
+            skins.patches.len(),
+            skins.other
+        ));
+        return None;
+    };
+    let n = stack.n;
+    let x = crate::geom::any_normal(n);
+    let (from, to) = stack.range;
+    crate::convert::trace(&format!(
+        "  {label}: a stack of sections along {n:.5?}, {from:.4} to {to:.4} mm"
+    ));
+    // No axis is the body's: one through the origin stands for the
+    // frame that a row's loft is told in.
+    let frame = Frame::new(Axis::new(origin, x));
+    let mut best: Option<Loft> = None;
+    for count in [3usize, 5, 9, 17] {
+        if lab.out_of_time() {
+            break;
+        }
+        let sections: Option<Vec<(f64, Section)>> = (0..count)
+            .map(|k| {
+                let h = from + (to - from) * k as f64 / (count - 1) as f64;
+                let plane = Plane {
+                    origin: add(origin, mul(n, h)),
+                    x,
+                    y: cross(n, x),
+                };
+                Some((h, stack.section(&plane, h)?))
+            })
+            .collect();
+        let Some(sections) = sections else {
+            crate::convert::trace("    a section of the stack is no closed outline");
+            return None;
+        };
+        let stations: Vec<Station> = sections
+            .iter()
+            .map(|(h, s)| station(*h, s.profile.clone(), &s.ring, true))
+            .collect();
+        let only: Vec<Section> = sections.into_iter().map(|s| s.1).collect();
+        let Some(twisted) = skin::alike(&only).and_then(|likes| Twisted::of(&only[0], &likes))
+        else {
+            crate::convert::trace("    its sections are not one outline turned and scaled");
+            return None;
+        };
+        let mut made = Loft {
+            origin,
+            out: n,
+            stations,
+            clip: Profile {
+                curves: Vec::new(),
+                free: Vec::new(),
+                inside: Vec::new(),
+            },
+            near: 0.0,
+            x,
+            exact: true,
+            off: f64::INFINITY,
+            twisted: Some(twisted),
+        };
+        match made.off_by(lab, &frame, &skins.patches, (from, to)) {
+            Ok(off) => {
+                crate::convert::trace(&format!(
+                    "  loft through {count} of one section turned and scaled: its faces off the file's by {off:.3e} mm"
+                ));
+                made.off = off;
+                let done = off <= OFF;
+                if best.as_ref().is_none_or(|b| off < b.off) {
+                    best = Some(made);
+                }
+                if done {
+                    break;
+                }
+            }
+            Err(e) => crate::convert::trace(&format!("  loft through {count}: {e}")),
+        }
+    }
+    let made = best.filter(|m| m.off <= OFF)?;
+    let twisted = made.twisted.as_ref()?;
+    let mark = lab.mark();
+    let used = names.used.clone();
+    let built = (|| -> Result<(String, crate::build::Made, f64), String> {
+        let mut b = Builder::new(lab, names, label.to_owned());
+        let values = made.values(&mut b, "Loft", twisted)?;
+        let tool = twisted.raw(&mut b, "Loft", &values)?;
+        let (o, x, y, z) = made.frame_of(&frame, 0.0, twisted);
+        b.feature("Loft place", placed::put(&tool, [0.0; 3], x, y, z))?;
+        let to: Vec<String> = ["X", "Y", "Z"]
+            .iter()
+            .zip(o)
+            .map(|(k, v)| {
+                b.length(
+                    &format!("Loft_At_{k}"),
+                    v,
+                    &format!(
+                        "where its stacking line is at the height nothing, along the model's {k}"
+                    ),
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        b.feature(
+            "Loft position",
+            placed::shift(&tool, false, &to[0], &to[1], &to[2]),
+        )?;
+        let parts = std::mem::take(&mut b.made);
+        let off = crate::convert::unlike(lab, &tool, &info.uid, true)? / info.volume;
+        Ok((tool, parts, off))
+    })();
+    match built {
+        Ok((body, parts, off)) if off < NEAR => Some((
+            body,
+            crate::convert::Feature {
+                name: format!("{label}_Loft"),
+                kind: "lofted solid, one section turned and scaled",
+                count: 1,
+                diameter: None,
+                tier: "section",
+                parameters: parts.parameters,
+                features: parts.features,
+                miss: off,
+                verified: "body",
+            },
+            off,
+        )),
+        other => {
+            match &other {
+                Ok((_, _, off)) => {
+                    crate::convert::trace(&format!("  {label}: the loft differs by {off:.3e}"));
+                }
+                Err(e) => crate::convert::trace(&format!("  {label}: no loft: {e}")),
+            }
+            lab.back(mark).ok()?;
+            names.used = used;
+            None
+        }
+    }
 }
 
 /// One outline as the next step of what led from `before` to `last`: the
