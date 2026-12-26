@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! Twisted vanes: a loft through sections of the lump cut at several
-//! places along the radial line through it, run on past both ends (the
-//! last step of twist, shift and size repeated) and kept between the
-//! turned faces. It is near the lump, not the lump: it counts only when
-//! the measured difference is small against the whole body, else the
-//! lump stays a stored solid.
+//! places along the radial line through it, run on past both ends and
+//! kept between the turned faces. The sections are drawn alike first
+//! (`alike`): each cut's outline parted at its corners, every free piece
+//! one cubic spline through points at equal steps of its length, so that
+//! the loft, which matches sections by their curves' parameters, relates
+//! the points that belong together; past the ends each point goes on
+//! along the parabola through its three nearest sections. Where the cuts
+//! have no such pieces in common, the cuts as the kernel gave them, the
+//! last step of twist, shift and size repeated (`as_cut`). It is near
+//! the lump, not the lump: it counts only when the measured difference
+//! is small against the whole body, else the lump stays a stored solid.
 
 use serde_json::json;
 
@@ -150,50 +156,191 @@ pub fn loft(bench: &Bench, lab: &mut Lab, lump: &Lump, alive: &Alive) -> Option<
     if cuts.len() < 3 {
         return None;
     }
-    let mut stations = Vec::new();
-    // Past both ends, as far as the lump's faces reach and a little more.
+    let clip = kept(bench, lab, lump)?;
     let m = 0.1 * long;
+    let ends = ((lo - m).max(0.05 * cuts[0].0), hi + m);
+    // First through sections drawn alike (`matched`), which is what
+    // makes a loft's points follow the vane; else through the cuts as
+    // the kernel gave them.
+    let mut best: Option<(Loft, f64)> = None;
+    for stations in [alike(&cuts, ends), Some(as_cut(&cuts, ends))]
+        .into_iter()
+        .flatten()
+    {
+        let mut made = Loft {
+            origin,
+            out,
+            stations,
+            clip: clip.clone(),
+            near: 0.0,
+        };
+        let tool = Tool::Loft(Box::new(made.clone()));
+        let near = beside(lab, &tool, bench, lump);
+        crate::convert::trace(&format!(
+            "  loft through {} sections: beside the lump by {near:.6?}",
+            made.stations.len()
+        ));
+        let Ok(near) = near else { continue };
+        // All of the row's lumps together must stay within what a body
+        // may differ and be called made: else the stored solid is the
+        // better seed.
+        let share = near * lump.volume * alive.equal as f64 / alive.whole;
+        crate::convert::trace(&format!(
+            "    {near:.3e} of {} lumps: {share:.3e} of the body",
+            alive.equal
+        ));
+        if share <= 5e-5 && best.as_ref().is_none_or(|b| near < b.1) {
+            made.near = near;
+            best = Some((made, near));
+            break;
+        }
+    }
+    best.map(|(made, near)| (Tool::Loft(Box::new(made)), near))
+}
+
+/// The stations of the cuts as the kernel gave them, and one past each
+/// end: the last step of twist, shift and size repeated.
+fn as_cut(cuts: &[(f64, Cut)], (below, above): (f64, f64)) -> Vec<Station> {
+    let mut stations = Vec::new();
     let (first, second) = (&cuts[0], &cuts[1]);
-    let below = (lo - m).max(0.05 * first.0);
     if below < first.0 - 10.0 * LINEAR {
         let far = (first.0 - below) / (second.0 - first.0);
         let (profile, ring) = onward(&first.1, &second.1, far);
         stations.push(station(below, profile, &ring, false));
     }
-    for (at, c) in &cuts {
+    for (at, c) in cuts {
         stations.push(station(*at, c.profile.clone(), &c.ring, true));
     }
     let (last, before) = (&cuts[cuts.len() - 1], &cuts[cuts.len() - 2]);
-    let above = hi + m;
     let far = (above - last.0) / (last.0 - before.0);
     let (profile, ring) = onward(&last.1, &before.1, far);
     stations.push(station(above, profile, &ring, false));
-    let mut made = Loft {
-        origin,
-        out,
-        stations,
-        clip: kept(bench, lab, lump)?,
-        near: 0.0,
-    };
-    let tool = Tool::Loft(Box::new(made.clone()));
-    let near = beside(lab, &tool, bench, lump);
-    crate::convert::trace(&format!(
-        "  loft through {} sections: beside the lump by {near:.3?}",
-        made.stations.len()
-    ));
-    let near = near.ok()?;
-    // All of the row's lumps together must stay within what a body may
-    // differ and be called made: else the stored solid is the better seed.
-    let share = near * lump.volume * alive.equal as f64 / alive.whole;
-    crate::convert::trace(&format!(
-        "    {near:.3e} of {} lumps: {share:.3e} of the body",
-        alive.equal
-    ));
-    if share > 5e-5 {
+    stations
+}
+
+/// How many steps a free piece of a section is drawn through, and how
+/// many points along a curve of a cut the steps are measured on.
+const STEPS: usize = 256;
+const DENSE: usize = 4096;
+
+/// A cut's outline as pieces every section of the vane has alike: a
+/// straight piece its two ends, a free piece points at the same shares
+/// of its way (`curves::resample`). The kernel gives each cut splines of
+/// its own degree and knots, and a loft matches sections by their
+/// curves' parameters: through such cuts it does not come nearer the
+/// vane with more of them.
+fn matched(cut: &Cut) -> Option<Vec<Vec<P2>>> {
+    // The outline's points as read are too few for a leading edge.
+    let free: Vec<_> = cut.profile.free.iter().map(|f| f.dense(DENSE)).collect();
+    let mut rings = curves::loops(&cut.profile.curves, &free, 10.0 * crate::arrangement::MERGE);
+    if rings.len() != 1 {
         return None;
     }
-    made.near = near;
-    Some((Tool::Loft(Box::new(made)), near))
+    let parts = curves::pieces(&rings.pop()?);
+    if parts.is_empty() {
+        return None;
+    }
+    Some(
+        parts
+            .into_iter()
+            .map(|p| {
+                if p.len() < STEPS / 2 || curves::straight(&p) {
+                    vec![p[0], p[p.len() - 1]]
+                } else {
+                    curves::resample(&p, STEPS)
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The outline through matched pieces, and its points in order.
+fn drawn(pieces: &[Vec<P2>]) -> Option<(Profile, Vec<P2>)> {
+    let (mut lines, mut free, mut ring) = (Vec::new(), Vec::new(), Vec::new());
+    for piece in pieces {
+        if piece.len() == 2 {
+            lines.push(crate::arrangement::Segment::line(piece[0], piece[1]));
+        } else {
+            free.push(curves::through_points(piece)?);
+        }
+        ring.extend_from_slice(&piece[..piece.len() - 1]);
+    }
+    let profile = Profile {
+        curves: lines,
+        free,
+        inside: vec![curves::inside_point(&ring)],
+    };
+    Some((profile, ring))
+}
+
+/// Matched pieces at `at`, each point on the parabola through the points
+/// that match it in three sections.
+fn beyond(at: f64, known: [(f64, &Vec<Vec<P2>>); 3]) -> Vec<Vec<P2>> {
+    let weight = |j: usize| -> f64 {
+        (0..3)
+            .filter(|&k| k != j)
+            .map(|k| (at - known[k].0) / (known[j].0 - known[k].0))
+            .product()
+    };
+    let w = [weight(0), weight(1), weight(2)];
+    (0..known[0].1.len())
+        .map(|piece| {
+            (0..known[0].1[piece].len())
+                .map(|i| {
+                    let mut p = [0.0, 0.0];
+                    for (j, w) in w.iter().enumerate() {
+                        let q = known[j].1[piece][i];
+                        p = [p[0] + w * q[0], p[1] + w * q[1]];
+                    }
+                    p
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The stations of cuts drawn alike, where every cut has the same pieces,
+/// and one past each end where the vane's points go on to.
+fn alike(cuts: &[(f64, Cut)], (below, above): (f64, f64)) -> Option<Vec<Station>> {
+    let form = |p: &Vec<Vec<P2>>| p.iter().map(Vec::len).collect::<Vec<_>>();
+    let all: Vec<Option<Vec<Vec<P2>>>> = cuts.iter().map(|c| matched(&c.1)).collect();
+    // The pieces most cuts have: one that has others is cut where the
+    // vane ends (a corner of it is on the wall) and is left out.
+    let forms: Vec<Vec<usize>> = all.iter().flatten().map(form).collect();
+    let most = forms
+        .iter()
+        .max_by_key(|f| forms.iter().filter(|g| g == f).count())?
+        .clone();
+    let (cuts, pieces): (Vec<&(f64, Cut)>, Vec<Vec<Vec<P2>>>) = cuts
+        .iter()
+        .zip(all)
+        .filter_map(|(c, p)| p.filter(|p| form(p) == most).map(|p| (c, p)))
+        .unzip();
+    if cuts.len() < 3 {
+        crate::convert::trace(&format!("    the cuts' outlines are not alike: {forms:?}"));
+        return None;
+    }
+    let n = cuts.len();
+    let k = ((n - 1) / 4).max(1);
+    let three = |i: [usize; 3]| i.map(|i| (cuts[i].0, &pieces[i]));
+    let mut stations = Vec::new();
+    let mut push = |at: f64, pieces: &[Vec<P2>], cut: bool| -> Option<()> {
+        let (profile, ring) = drawn(pieces)?;
+        stations.push(station(at, profile, &ring, cut));
+        Some(())
+    };
+    if below < cuts[0].0 - 10.0 * LINEAR {
+        push(below, &beyond(below, three([0, k, 2 * k])), false)?;
+    }
+    for (c, p) in cuts.iter().zip(&pieces) {
+        push(c.0, p, true)?;
+    }
+    push(
+        above,
+        &beyond(above, three([n - 1 - 2 * k, n - 1 - k, n - 1])),
+        false,
+    )?;
+    Some(stations)
 }
 
 impl ToolKind for Loft {

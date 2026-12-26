@@ -2069,6 +2069,106 @@ def holes_fan_shaped():
                        "same axis (shaped / diffuser hole), pattern N=24")
 
 
+# ---------------------------------------------------------- flow volumes
+
+def _flow_sector(rs, passage, vanes, x_dome=-12.0, gap=None):
+    """The air in a 45 degree sector of a liner with one swirler: plenum,
+    chamber and (gap: its radii) a slot round the dome that joins them,
+    all turned about X; and the swirler's passage, turned about the
+    swirler's own axis (parallel to X at R = rs), without its vanes.
+    passage: (x, r) outline about the swirler's axis; vanes: solids about
+    X, moved onto the swirler's axis here."""
+    r0, r1 = 50.0, 105.0
+    if gap:
+        pts = [(-30, r0), (x_dome, r0), (x_dome, gap[0]), (0, gap[0]),
+               (0, r0), (60, r0), (60, r1), (-30, r1)]
+        air = rev(pts, angle=45.0, start=-22.5)
+    else:
+        air = tube(-30, 60, r0, r1, angle=45.0, start=-22.5)
+    at = V(0, rs, 0)
+    if passage:
+        air = fuse(air, rev(passage).translate(at))
+    return cut(air, [v.translate(at) for v in vanes])
+
+
+@case("M")
+def flowvol_swirler_radial():
+    n, ang, th, rs = 12, 45.0, 1.5, 76.0
+    passage = [(-12, 20), (-12, 24), (-2, 24), (-2, 9), (0, 9), (0, 0),
+               (-8, 0), (-8, 20)]
+    s = _flow_sector(rs, passage,
+                     radial_vanes(n, 11, 19, -8.5, -1.5, th, ang),
+                     gap=(102.0, 105.0))
+    return dict(bodies=[("Air", s)],
+                params=dict(sector_deg=45, n_full_ring=8, swirler_r=rs,
+                            vanes=n, vane_angle_to_radial_deg=ang,
+                            thickness=th, vane_r=[11, 19], gap_x=[-8, -2],
+                            shroud_r=[20, 24], exit_d=18.0,
+                            liner_r=[50, 105], dome_x=[-12, 0],
+                            dome_slot_r=[102, 105]),
+                expect="the flow volume (negative) of a liner sector with "
+                       "one radial swirler: revolve about X (plenum, slot "
+                       "round the dome, chamber) + the swirler's passage, "
+                       "a revolve about the swirler's own axis (shroud "
+                       "annulus, vane gap, exit D=18) from which 12 flat "
+                       "vanes are missing: a pattern N=12 about the "
+                       "swirler's axis, cut from the passage; then the "
+                       "45 deg sector")
+
+
+@case("M")
+def flowvol_swirler_double():
+    n, th, rs = 10, 1.4, 76.0
+    passage = [(-14, 20), (-14, 24), (-1, 24), (-1, 11), (0, 11), (0, 8.5),
+               (-5, 8.5), (-5, 20), (-7, 20), (-7, 7), (0, 7), (0, 0),
+               (-11, 0), (-11, 20)]
+    vanes = radial_vanes(n, 12, 19, -11.5, -6.5, th, 45.0) + \
+        radial_vanes(n, 12, 19, -5.5, -0.5, th, -45.0)
+    s = _flow_sector(rs, passage, vanes, x_dome=-14.0, gap=(102.0, 105.0))
+    return dict(bodies=[("Air", s)],
+                params=dict(sector_deg=45, n_full_ring=8, swirler_r=rs,
+                            n_primary=n, n_secondary=n,
+                            primary_angle_deg=45, secondary_angle_deg=-45,
+                            thickness=th, vane_r=[12, 19],
+                            primary_x=[-11, -7], secondary_x=[-5, -1],
+                            shroud_r=[20, 24], primary_exit_d=14.0,
+                            secondary_exit_r=[8.5, 11],
+                            splitter=dict(plate_x=[-7, -5], lip_r=[7, 8.5]),
+                            liner_r=[50, 105], dome_x=[-14, 0],
+                            dome_slot_r=[102, 105]),
+                expect="the flow volume of a liner sector with one double "
+                       "(radial-radial, counter-rotating) swirler: revolve "
+                       "about X + the swirler's passage about its own "
+                       "axis (shroud, two vane gaps either side of a "
+                       "splitter, round primary exit and annular secondary "
+                       "exit) from which two rows of 10 flat vanes are "
+                       "missing, +45 and -45 deg: two patterns N=10 about "
+                       "the swirler's axis; then the 45 deg sector")
+
+
+@case("M")
+def flowvol_swirler_axial_slots():
+    n, ang, w, rs = 8, 40.0, 2.4, 76.0
+    ring = rev([(-10, 6), (-2, 6), (-2, 16), (-10, 16)])
+    slot = cq.Solid.makeBox(40, 10, w, V(-20, -5, -w / 2))
+    slot = slot.rotate(O, V(0, 1, 0), ang).translate(V(-6, 8, 0))
+    metal = cut(ring, polar(slot, n))
+    s = _flow_sector(rs, None, [metal])
+    return dict(bodies=[("Air", s)],
+                params=dict(sector_deg=45, n_full_ring=8, swirler_r=rs,
+                            n_slots=n, slot_angle_to_axis_deg=ang,
+                            slot_width=w, slot_r=[3, 13], ring_r=[6, 16],
+                            ring_x=[-10, -2],
+                            liner_r=[50, 105]),
+                expect="the flow volume of a liner sector round a swirler "
+                       "ring with slanted slots: revolve about X, from "
+                       "which the ring is missing (a revolve about the "
+                       "swirler's own axis) and to which its 8 slots are "
+                       "added again (flat-walled, 40 deg to the axis, "
+                       "open to the bore, pattern N=8 about the swirler's axis); then the "
+                       "45 deg sector")
+
+
 # --------------------------------------------------------- Z. assemblies
 
 def _reverse_flow(sector):

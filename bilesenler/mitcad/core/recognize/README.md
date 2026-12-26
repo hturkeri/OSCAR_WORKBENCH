@@ -50,7 +50,8 @@ with trial features that are undone again.
    is taken (`RECOGNISERS`): round and slanted holes, stepped bores and
    pins, turned openings and bosses, prisms (vanes, slots, pads; their
    profile from the lump's faces or from a cut of it), free forms last
-   (section, helix, loft, stored solid). A tool counts when it makes the
+   (section, helix, loft, stored solid), and after them the lump as a
+   body of its own (a turned group, "Bases and prisms"). A tool counts when it makes the
    lump within 1 % of its volume and touches nothing else (a turned one
    within half: what it misses is a lump of its own). A lump no tool
    makes alone is tried as a prism that holds it and more
@@ -86,7 +87,7 @@ solid; only its count and angle are values).
 | `geom.rs`, `arrangement.rs`, `curves.rs`, `turned.rs` | geometry without a document: surfaces, curves in a plane and the areas they part it into, free curves (chord, thickness, loops), meridians and roundings |
 | `lab.rs` | the document: commands, queries, trial features that are undone, volumes, sections of bodies (`Lab::section`), the times of the phases (`Lab::phase`), the time a body may take, progress and cancel |
 | `plan/` | what a body is made of: `motif.rs` (what repeats in an outline: bumps at one pitch, the cells of a band; no document), `base.rs` (`Base::Turned`, `Base::Extruded`, directions), `bench.rs` (how far a trial tool is from making a lump), `lumps.rs` (lumps, which are read, their rows), `refine.rs` (tools that make more than their lump, mirrored lumps), `rows.rs` (`Places`: where a row's tools are), `dressup_off.rs` (roundings taken off first), `profile.rs` (sketch planes and profiles), `mod.rs` (the plan about one axis or along one direction) |
-| `tools/` | one file per kind of tool: `hole.rs`, `bore.rs`, `turned.rs`, `prism.rs`, `freeform.rs` with `sweep.rs`, `helix.rs`, `loft.rs`, `frozen.rs`, and `tube.rs` (a whole body); each has its struct, its recogniser, its trial body and its builder; `mod.rs` has the `ToolKind` and `Recogniser` traits and the list `RECOGNISERS` |
+| `tools/` | one file per kind of tool: `hole.rs`, `bore.rs`, `turned.rs`, `prism.rs`, `freeform.rs` with `sweep.rs`, `helix.rs`, `loft.rs`, `frozen.rs`, `group.rs` (a lump that is a body of its own), and `tube.rs` (a whole body); each has its struct, its recogniser, its trial body and its builder; `mod.rs` has the `ToolKind` and `Recogniser` traits and the list `RECOGNISERS` |
 | `build/` | the features: `mod.rs` (parameters, planes, the base, the sector), `sketch.rs` (dimensioned sketches, outlines), `places.rs` (seeds, patterns and the boolean of a row), `motif.rs` (a counted motif as its own feature and pattern) |
 | `convert/` | the whole design: `mod.rs` (the bodies in turn, their time, `best_plan`, equal bodies, the check), `ahead.rs` (plans made side by side), `dressup.rs` (fillets and chamfers), `loose.rs` (plain leftovers), `names.rs`, `report.rs` |
 | `corpus/` | synthetic test parts with ground truth and the harness that grades the converter on them (its `README.md`, `BASELINE.md`, `RESULTS.md`) |
@@ -142,6 +143,31 @@ are named jets. Nothing but the name follows from it.
   lumps the base has too much are read, so a flange's bolt holes or a
   boss's bore get rows of their own. Faces of such lumps that lie on the
   tool are explained like faces on the base.
+- **A lump that is a body of its own** (`tools/group.rs`,
+  `Bench::composed` in `plan/refine.rs`): the swirler passage of a flow
+  volume is one lump of the sector, turned about the swirler's axis with
+  the vanes missing from it; in the metal it is a ring with a row of
+  slots. Such a lump is read as a body: its own axis is the line most
+  of its own turned area is about (not the body's); the meridian curves
+  of its faces about that axis part the plane into areas; each area's
+  share is the lump's part of the room the lump can be in (beside the
+  base where it adds; where it takes away, the areas of the base's
+  meridian plane its lumps lie in, turned in the sector); the areas at
+  least half the lump's are its base, kept to that room, and what the
+  lump has beside that base and lacks in it are lumps again, read by the
+  same recognisers and made rows about the lump's own axis
+  (`lumps_to_rows`; one level deep). It counts only with a row of two or
+  more, and when the group's body is the lump: by the bench's booleans,
+  or, where they fail because the group lies on the body's own faces,
+  by volume, area and centre (within 1e-3; within 1e-2 where the booleans
+  give no number). It is built as a body beside the base (a revolve
+  about its own axis, kept to the base's areas by a revolve named
+  `… ends` where it reaches past them, then its rows), joined to the base
+  or cut from it as one feature of the report, `turned group`. Its
+  parameters are `<Body>_Group<n>_X<i>`, `_R<i>` (its outline),
+  `_Clip_X<i>`, `_Clip_R<i>` and those of its rows,
+  `<Body>_Group<n>_Vane1_N`, `…_Wall_Angle`, `…_T`, `…_H`; the report
+  counts the group, the rows' counts are in the parameters.
 - **Equal lumps that are no turn of one another** (mirrored, as the two
   flanges of a half casing) are sorted apart (`refine::kinds`): equal
   volume, area and distance from the axis is not yet a row.
@@ -317,7 +343,7 @@ and centre within 1e-3, or what the bench leaves) is taken.
 |---|---|---|---|
 | section | the lump's cross-section, held as drawn, extruded along the axis, a radius or its own direction and cut to the passage | count, angle, position, height, stagger about the stacking line, lean | `sweep.rs` |
 | section | the meridian section swept as a helix | count, angle, pitch, turn | `helix.rs` |
-| approximate | a loft through sections along the radius, only where it is within 5e-5 of the body | count, angle, the stations' radii (chord and stagger of each in the comments) | `loft.rs` |
+| approximate | a loft through sections along the radius, drawn alike, only where it is within 5e-5 of the body | count, angle, the stations' radii (chord and stagger of each in the comments) | `loft.rs` |
 | frozen | the lump's own solid stored once and patterned: the count is a parameter, the shape is not | count, angle | `frozen.rs` |
 
 The report's `tier` of a feature says which. The section's splines are
@@ -325,6 +351,32 @@ fixed points, not dimensions: chord and thickness are measured
 (`curves::chord`, `curves::thickness`) and told, not driven. A single
 free-form lump stays a plain leftover (a bead along an edge is a pipe:
 "Fillets, chamfers and turned outlines").
+
+A strut that ends on walls it is not square to (a diffuser strut between
+two cones) has its ends on the walls' own faces, where the bench's
+booleans fail: the section pushed through and kept to the passage is
+then taken by volume, area and centre as the other free forms are, and
+where it adds its ends reach 0.01 mm into the walls (`sweep::INTO`), so
+that the join makes one body. A strut on a radial line that is kept to
+the passage has `<row>_Lean` (0 deg as read) and `<row>_Lean_R`, as a
+leaned one has: it is pushed through the walls and cut to them, so it
+can be leaned afterwards.
+
+The sections of a loft are drawn alike (`loft::alike`). The kernel gives
+each cut of a twisted vane splines of its own degree and knots, and a
+loft relates the points of its sections by their curves' parameters:
+through the cuts as they come the loft does not get nearer the vane with
+more of them (measured on `swirler_aerofoil_vanes_twisted`, per vane, 5,
+9, 17 cuts: 6.2e-3, 6.5e-3, 2.9e-3; 33: the loft fails). So each cut's
+outline is parted at its corners (`curves::pieces`) and every free piece
+drawn again as one cubic spline through 257 points at equal steps of its
+length (`curves::resample`, `curves::through_points`), and the stations
+past the lump's ends take each point along the parabola through its
+three nearest cuts. Then 3 to 17 cuts all give the same 4e-5 to 9e-5 per
+vane (what is left is how fine the sections are drawn: 129 points give
+8.7e-5, 257 give 3.9e-5), which is within the limit for both twisted
+vanes of the corpus. It stays tier `approximate`: the sections are held
+as drawn.
 
 A body without a turned base whose faces are cylinders and tori of one
 radius (`tools/tube.rs`) is a pipe along a 3D sketch of legs with
@@ -531,13 +583,26 @@ tier, a note), never a silent loss: the check measures every body.
   meet on the axis of a turned body are the same solid either way; they
   stay a ring of N radial holes (`injector_body`).
 - **Free-form walls as driven values**: a section's splines are fixed
-  points; chord and thickness are measured and told, not driven. A
-  twisted aerofoil vane is a loft only within 5e-5 of the body (tier
+  points; chord and thickness are measured and told, not driven. MitCad
+  has no sketch dimension that scales a held spline: `sketch.scale` is an
+  edit made once, not a value, and the feature `scale` of a body takes
+  parameters but scales along the model's axes only (a vane would have
+  to be made lying along them, scaled and moved to its place; not done).
+  A twisted aerofoil vane is a loft only within 5e-5 of the body (tier
   `approximate`), else a stored solid (tier `frozen`). Free forms are
   read only on a turned base. A single free-form lump stays plain.
 - A slot that ends in a stop hole, and drillings that meet where one of
   them is no hole or bore about a line (a milled pocket they open into)
   or their union makes less than 0.99 of the lump.
+- **A lump in two turned groups at once**: a group has one axis of its
+  own and is read one level deep. What of the lump lies in an area about
+  its axis that the lump does not mostly fill, and is bounded there by
+  faces about the body's axis, has no tool and stays a leftover. Where
+  the kernel gives the group an edge of a large tolerance (a cone about
+  the body's axis crossing the group's turned faces), the document's
+  volume of the made body differs from an independent integrator's, and
+  the leftover cannot always be kept as a plain solid: the report says
+  so and the imported body stays beside the made one.
 - **A prism between two walls it does not end squarely on** where no
   meridian area lies between them (a leaned strut between two cones needs
   an extrude up to the walls); a `_Lean` for a direction neither along
