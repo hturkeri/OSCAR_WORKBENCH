@@ -281,8 +281,12 @@ are named jets. Nothing but the name follows from it.
   run from the outside into an open bore on the axis is the same solid as
   half as many drillings through. It is read as the drillings: `…_N` is
   how many go through (a pattern over half a turn), the hole runs from
-  wall to wall. Holes that stop in the wall, an odd ring, or a bore that
-  is not open between them stay radial holes.
+  wall to wall. That is taken only where a drill would do it so
+  (`rows::drilled`): the two walls a pass cuts are together at least as
+  long as the open bore between them (the cross holes of an injector's
+  stem). The holes of a thin liner across its chamber, holes that stop
+  in the wall, an odd ring, or a bore that is not open between them stay
+  radial holes, N of them.
 
 ## Fillets, chamfers and turned outlines
 

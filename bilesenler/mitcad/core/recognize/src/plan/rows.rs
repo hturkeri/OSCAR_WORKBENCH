@@ -183,7 +183,8 @@ pub fn open_between(profile: &super::Profile, s: f64, d: f64, from: f64) -> bool
 /// the base between each two opposite ones (they open into a bore), is
 /// half as many drillings through, each from one side out of the
 /// other. Of two readings that are the same solid the one with fewer
-/// features is taken. The check of the whole body covers it.
+/// features is taken, where a drill would do it so (`drilled`). The
+/// check of the whole body covers it.
 fn drillings(plan: &mut Plan) {
     let super::Base::Turned { profile, .. } = &plan.base else {
         return;
@@ -213,6 +214,7 @@ fn drillings(plan: &mut Plan) {
         if n < 2
             || !n.is_multiple_of(2)
             || !radial(h)
+            || !drilled(h.from, h.to)
             || !free
             || !open_between(&profile, h.foot[0], h.diameter, h.from)
         {
@@ -223,6 +225,15 @@ fn drillings(plan: &mut Plan) {
             .map(|k| first + TAU * k as f64 / n as f64)
             .collect();
     }
+}
+
+/// Whether a hole from `from` to `to` off the axis is one pass of a
+/// drill with the hole opposite: the two walls it cuts are together at
+/// least as long as the open bore it crosses between them. The holes in
+/// a thin liner, far apart across the chamber, are each a hole of their
+/// own; the cross holes of a stem with a narrow bore are drillings.
+pub fn drilled(from: f64, to: f64) -> bool {
+    from >= 0.0 && to - from >= from
 }
 
 /// The angles of lines through the axis that lie evenly round it: the
@@ -1017,6 +1028,10 @@ mod tests {
         // A hole of 2 at 10 whose inner end is 1.73 off the axis: its
         // rim is on the bore's wall. Nothing is between the two.
         assert!(open_between(&ring(2.0, 6.0), 10.0, 2.0, 1.73));
+        // Walls of 4.27 each side of a bore of 3.46: a drill's pass. A
+        // liner's wall of 1.5 across a chamber of 120 is not.
+        assert!(drilled(1.73, 6.0));
+        assert!(!drilled(60.0, 61.5));
         // A solid stem, or a bore narrower than the holes' inner ends.
         assert!(!open_between(&ring(0.0, 6.0), 10.0, 2.0, 1.73));
         assert!(!open_between(&ring(1.0, 6.0), 10.0, 2.0, 1.73));
