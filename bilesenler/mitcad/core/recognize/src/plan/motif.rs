@@ -199,7 +199,7 @@ fn interior(ring: &[P2]) -> Option<P2> {
             })
             .collect();
         xs.sort_by(f64::total_cmp);
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             let w = pair[1] - pair[0];
             if best.is_none_or(|b| w > b.0) {
                 best = Some((w, [0.5 * (pair[0] + pair[1]), y]));

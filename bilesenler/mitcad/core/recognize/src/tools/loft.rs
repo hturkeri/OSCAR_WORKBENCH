@@ -311,6 +311,7 @@ fn alike(cuts: &[(f64, Cut)], (below, above): (f64, f64)) -> Option<Vec<Station>
         .iter()
         .max_by_key(|f| forms.iter().filter(|g| g == f).count())?
         .clone();
+    #[allow(clippy::type_complexity)]
     let (cuts, pieces): (Vec<&(f64, Cut)>, Vec<Vec<Vec<P2>>>) = cuts
         .iter()
         .zip(all)

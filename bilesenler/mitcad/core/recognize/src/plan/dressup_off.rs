@@ -1277,6 +1277,7 @@ fn rounds_off(
     // turned outline that another rounding ran over: they stay on the
     // body where it heals without them, and the fillet that ran over them
     // finds them again when it comes back.
+    #[allow(clippy::type_complexity)]
     let (rings, others): (Vec<(usize, f64)>, Vec<(usize, f64)>) =
         found.iter().partition(|x| ring(shape, &axis, x.0));
     let mark = lab.mark();
