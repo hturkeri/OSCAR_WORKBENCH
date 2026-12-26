@@ -143,6 +143,13 @@ int main()
 {
     pcx::Options o;
     double vol = 0;
+    { // (0) the blocks of a large mesh on many cores: items x blocks is above 2^31 (long is 32-bit on Windows)
+        const long n = 8561994, parts = 16 * 22;
+        long at = 0;
+        bool ok = true;
+        for (long i = 0; i < parts; ++i) ok = ok && pcx::blockStart(n, i, parts) == at && pcx::blockStart(n, i + 1, parts) > at, at = pcx::blockStart(n, i + 1, parts);
+        check("blocks of 8.6 million faces on 22 threads cover the list once", std::to_string(at), ok && at == n);
+    }
     { // (1) pairs of faces
         pcx::Mesh m = splitPair(0.01);
         check("pair with a small bend: a cell is concave", std::to_string(concave(m, o)), closed(m, vol) && concave(m, o) == 1);

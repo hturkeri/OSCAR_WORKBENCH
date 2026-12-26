@@ -35,7 +35,7 @@ static Status run(PolyMesh& pm, Quality& q, const Config& cfg, const std::vector
         const int nt = ompThreadsFor(n, 32);
         const long parts = nt > 1 ? 16L * nt : 1;
 #pragma omp parallel for num_threads(nt) schedule(dynamic, 1)
-        for (long i = 0; i < parts; ++i) fn(n * i / parts, n * (i + 1) / parts);
+        for (long i = 0; i < parts; ++i) fn(pcx::blockStart(n, i, parts), pcx::blockStart(n, i + 1, parts));
     };
     pcx::Mesh m;
     m.nCells = pm.nCells, m.faces = pm.faces, m.owner = pm.owner, m.neigh = pm.neigh;
