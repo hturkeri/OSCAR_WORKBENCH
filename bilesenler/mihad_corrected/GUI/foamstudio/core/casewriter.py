@@ -40,6 +40,7 @@ from . import emissions
 from . import radiation
 from . import soot
 from . import vof
+from . import wallfilm
 from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
@@ -671,6 +672,7 @@ class CaseWriter:
             if len(mats) > 1:
                 msgs.append(("error", "All injections must use the same liquid material "
                                       f"(single-component FGM spray): {', '.join(sorted(mats))}."))
+            msgs += wallfilm.check(self)
             vap = [] if (self.table is not None and self.table_stale) else \
                 self.compatible_vapors()
             clean = {clean_liquid_name(v) for v in vap}
@@ -974,7 +976,7 @@ class CaseWriter:
                      "heatTransferModel": "RanzMarshall",
                      "compositionModel": "singlePhaseMixture",
                      "phaseChangeModel": d.evaporation,
-                     "surfaceFilmModel": "none",
+                     **wallfilm.sub_models(self, Raw, fnum),
                      "atomizationModel": "none",
                      "breakupModel": d.breakup,
                      "stochasticCollisionModel": "none",
@@ -999,6 +1001,8 @@ class CaseWriter:
                 # rotates its velocity.
                 patches.append(f'"{re.escape(boundary.name)}" {{ type none; }}')
                 continue
+            if kind == wallfilm.KEY:
+                kind = "stick"              # the film takes the droplet first
             if kind not in ("escape", "rebound", "stick"):
                 raise ValueError(f"Invalid particle interaction for {boundary.name}: {kind}")
             normal = float(settings.get("normal", 1.0))

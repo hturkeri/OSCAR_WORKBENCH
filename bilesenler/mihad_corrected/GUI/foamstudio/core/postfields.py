@@ -183,6 +183,9 @@ QUANTITIES = [
      _field("C"), ("C",)),
     ("Premixed Combustion", "reaction-rate", "Progress Source (omega_C)", "kg/m3-s",
      _field("fgm_omega_C_kg_m3_s"), ("fgm_omega_C_kg_m3_s",)),
+    ("Wall Film", "film-thickness", "Film Thickness", "m", _field("wallFilmThickness"), ("wallFilmThickness",)),
+    ("Wall Film", "film-temperature", "Film Temperature", "K", _field("wallFilmTemperature"), ("wallFilmTemperature",)),
+    ("Wall Film", "film-evaporation", "Film Evaporation Rate", "kg/m2-s", _field("wallFilmEvaporation"), ("wallFilmEvaporation",)),
     ("Discrete Phase", "dpm-mass-source", "DPM Mass Source", "kg/m3-s", _field("massSource"),
      ("massSource",)),
 ]

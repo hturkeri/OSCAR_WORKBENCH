@@ -66,6 +66,7 @@ Python 3.12 x64, kilitli paketler ve Inno Setup 6 gereklidir. Proje kökünde ö
 | Density-Based | `rhoCentralFoam` (hePsiThermo, ideal gaz) |
 | Radiation > WSGG (P1) | çözücü değişmez; `radiationProperties` (`wsggP1`), `G` ve `libfgmRadiation` yazılır (`core/radiation.py`, ayrıntı `docs/KULLANIM.md` 5i) |
 | Soot > Moss-Brookes | çözücü değişmez; `controlDict` içine `fgmSoot` fonksiyon nesnesi ve `libfgmSoot` yazılır (`core/soot.py`, ayrıntı `docs/KULLANIM.md` 5j) |
+| Sprey duvar filmi (DPM: wall-film) | `sprayCloudProperties` içine `surfaceFilmModel fgmWallFilm` yazılır (`core/wallfilm.py`, ayrıntı `docs/KULLANIM.md` 5l) |
 | Emissions (NOx, CO) | çözücü değişmez; `controlDict` içine `fgmEmissions` ve `libfgmEmissions` yazılır (`core/emissions.py`, ayrıntı `docs/KULLANIM.md` 5k) |
 | Multiphase > Volume of Fluid | `interFoam` (zamana bağlı, sıvı + gaz, p_rgh; `core/vof.py`, ayrıntı `docs/KULLANIM.md` 5h) |
 

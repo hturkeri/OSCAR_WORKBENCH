@@ -904,6 +904,7 @@ Injections...   opens the Injections list (Create / Copy / Delete / Set...).
 Particle boundary conditions are set per zone, as in MSH:
 Boundary Conditions > zone > DPM tab (reflect / trap / escape, reflection
 coefficients). Walls reflect and openings escape by default.
+wall-film (walls only) keeps the liquid as a film that flows and evaporates.
 
 The injected liquid must be compatible with the FGM table: its vapour must lie on
 the fuel/oxidizer line (e.g. a CH3OH-air table for methanol). Liquid properties
@@ -996,6 +997,33 @@ class DiscretePhaseDialog(FluentDialog):
         pv.addWidget(note)
         pv.addStretch(1)
         self.tabs.addTab(pw, "Physical Models")
+        fw = QWidget()
+        fv = QVBoxLayout(fw)
+        gf = group("Wall Film")
+        self.film_splash = QCheckBox("Splashing")
+        self.film_splash.setChecked(self.d.film_splash)
+        gf.layout().addRow(self.film_splash)
+        self.film_damping = QCheckBox("Film Thickness Hinders Splashing")
+        self.film_damping.setChecked(self.d.film_damping)
+        self.film_damping.setToolTip("Off: only the droplet decides (Mundo's K = 57.7). Use it for "
+                                     "high-pressure sprays on nearly dry walls.")
+        gf.layout().addRow(self.film_damping)
+        self.film_max = NumEdit(self.d.film_max_splash)
+        for widget in (self.film_damping, self.film_max):
+            self.film_splash.toggled.connect(widget.setEnabled)
+            widget.setEnabled(self.d.film_splash)
+        gf.layout().addRow("Max. Splashed Fraction", self.film_max)
+        self.film_scale = NumEdit(self.d.film_time_scale)
+        gf.layout().addRow("Film Time Scale (steady)", self.film_scale)
+        fv.addWidget(gf)
+        note = QLabel("Applies to walls with the DPM condition wall-film. A film time scale above 1 "
+                      "brings the film of a steady calculation to its final state in fewer "
+                      "iterations. Transient calculations use 1.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#62748a;")
+        fv.addWidget(note)
+        fv.addStretch(1)
+        self.tabs.addTab(fw, "Wall Film")
         for t in ("UDF", "Numerics", "Parallel"):
             _disabled_tab(self.tabs, t)
 
@@ -1121,6 +1149,10 @@ class DiscretePhaseDialog(FluentDialog):
         d.particle_time_step = max(self.pdt.value(), 1e-12)
         d.max_track_time = max(self.mtt.value(), 1e-12)
         d.max_courant = max(self.mco.value(), 1e-6)
+        d.film_splash = self.film_splash.isChecked()
+        d.film_damping = self.film_damping.isChecked()
+        d.film_max_splash = min(max(self.film_max.value(), 0.0), 1.0)
+        d.film_time_scale = max(self.film_scale.value(), 1.0)
         d.drag = self.drag.currentData()
         d.breakup = self.breakup.currentData() if self.breakup_on.isChecked() else "none"
         self._read_breakup_coeffs()
