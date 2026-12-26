@@ -22,6 +22,7 @@ use crate::plan::profile::{Plane, Profile, entities, tidy};
 use crate::turned::{Frame, common_direction, face_samples};
 
 use super::freeform::Alive;
+use super::placed;
 use super::{Seat, Seeds, Tool, ToolKind};
 
 /// A free-form section pushed along a line.
@@ -437,9 +438,15 @@ pub fn strut(
 impl ToolKind for Strut {
     fn stems(&self, adds: bool) -> (&'static str, &'static str) {
         if adds {
-            ("vane of free-form section", "Vane")
+            (
+                "vane of free-form section, held as drawn and scaled",
+                "Vane",
+            )
         } else {
-            ("slot of free-form section", "Slot")
+            (
+                "slot of free-form section, held as drawn and scaled",
+                "Slot",
+            )
         }
     }
     fn cost(&self) -> usize {
@@ -463,6 +470,235 @@ impl ToolKind for Strut {
         seat: &Seat,
         _shared: &mut Vec<String>,
     ) -> Result<Seeds, String> {
+        // With its chord and its thickness as values; where the document
+        // does not make that, held as it is.
+        let (mark, made) = (b.lab.mark(), b.made.mark());
+        match self.build_scaled(b, seat) {
+            Ok(seeds) => Ok(seeds),
+            Err(e) => {
+                crate::convert::trace(&format!(
+                    "  {}: not made with its chord and thickness as values: {e}",
+                    seat.label
+                ));
+                b.lab.back(mark)?;
+                for name in &b.made.parameters[made[0]..] {
+                    b.names.used.remove(name);
+                }
+                b.made.back(made);
+                let seeds = self.build_held(b, seat)?;
+                // Told as a sketch without its values: that is what it is.
+                b.made.undimensioned.push((
+                    format!("{} section", seat.label),
+                    format!("its chord and thickness are no values: {e}"),
+                ));
+                Ok(seeds)
+            }
+        }
+    }
+}
+
+impl Strut {
+    /// The section drawn along the model's axes, its chord along X: a
+    /// body's `scale` takes values along those axes only. Scaled there
+    /// by `_Chord` and `_Thickness`, turned there by its stagger and
+    /// leaned, then put in its place by one fixed move and turned about
+    /// the axis by `_Angle`. The outline itself is held as drawn.
+    fn build_scaled(&self, b: &mut Builder, seat: &Seat) -> Result<Seeds, String> {
+        let (name, frame) = (seat.label, seat.frame);
+        let axis = &frame.axis;
+        let drawn = self.drawn(frame, seat.first);
+        let at = drawn.plane.origin;
+        let [s, r] = axis.sr(at);
+        let chord = crate::arrangement::dist(self.chord.0, self.chord.1);
+        if chord < LINEAR || self.thickness < LINEAR {
+            return Err("the section has no chord or no thickness".to_owned());
+        }
+        // A section on a fixed plane is drawn as it was cut: its chord
+        // is turned to the first direction here.
+        let own = if drawn.stack == Stack::Fixed {
+            curves::chord_angle(self.chord)
+        } else {
+            0.0
+        };
+        let (sn, cs) = (-own).sin_cos();
+        let seed = drawn
+            .profile
+            .moved(&|p: P2| [p[0] * cs - p[1] * sn, p[0] * sn + p[1] * cs]);
+        let (_, region) = placed::seed_sketch(b, name, &seed)?;
+        let (label, value, what) = match drawn.stack {
+            Stack::Radial => ("From", r + self.from, "where it starts from the axis"),
+            Stack::Axial => ("X", s + self.from, "where it starts along the axis"),
+            Stack::Fixed => (
+                "From",
+                self.from,
+                "where it starts from its section's plane",
+            ),
+        };
+        let from = b.length(&format!("{name}_{label}"), value, what)?;
+        let deep = b.length(
+            &format!("{name}_H"),
+            self.to - self.from,
+            if self.clip.is_some() {
+                "how long it is before the turned faces end it"
+            } else {
+                "how long it is"
+            },
+        )?;
+        let tool = b.feature(
+            name,
+            json!({"type": "extrude", "profiles": [region], "operation": "new_body",
+                   "start": {"type": "offset", "offset": from},
+                   "extent": {"type": "distance", "distance": deep}}),
+        )?;
+        let tool = format!("{tool}.b0");
+        let long = b.length(
+            &format!("{name}_Chord"),
+            chord,
+            "the section's chord; the outline is held as drawn and scaled along the chord to this",
+        )?;
+        let thick = b.length(
+            &format!("{name}_Thickness"),
+            self.thickness,
+            "the section's width across its chord; the outline is scaled across the chord to this",
+        )?;
+        b.feature(
+            &format!("{name} size"),
+            placed::scale(
+                &tool,
+                &format!("{long} / {} mm", tidy(chord)),
+                &format!("{thick} / {} mm", tidy(self.thickness)),
+            ),
+        )?;
+        let (label, what) = match drawn.stack {
+            Stack::Radial => ("Stagger", "the chord's angle from the axis' direction"),
+            Stack::Axial => ("Vane_Angle", "the chord's angle from the radial line"),
+            Stack::Fixed => (
+                "Stagger",
+                "the chord's angle from its plane's first direction",
+            ),
+        };
+        let stagger = b.angle(&format!("{name}_{label}"), whole(drawn.stagger + own), what)?;
+        b.feature(
+            &format!("{name} stagger"),
+            placed::turn(&tool, [0.0; 3], placed::Z, &stagger),
+        )?;
+        // A strut on a radial line that is kept to the passage can be
+        // leaned as well: its lean is a value although it is none.
+        let leans = drawn.stack == Stack::Radial && self.clip.is_some();
+        if drawn.stack == Stack::Radial && (drawn.lean.abs() > 1e-6 || leans) {
+            let lean = b.angle(
+                &format!("{name}_Lean"),
+                whole(drawn.lean),
+                "its line's angle from the radial line, about the axis' direction at its section",
+            )?;
+            let radius = b.length(
+                &format!("{name}_Lean_R"),
+                r,
+                "how far from the axis the point is that the lean turns about",
+            )?;
+            // About the line along the model's X at that height: down to
+            // the origin, turned, and up again.
+            b.feature(
+                &format!("{name} lean down"),
+                placed::shift(&tool, false, "0", "0", &format!("-{radius}")),
+            )?;
+            b.feature(
+                &format!("{name} lean"),
+                placed::turn(&tool, [0.0; 3], [1.0, 0.0, 0.0], &lean),
+            )?;
+            b.feature(
+                &format!("{name} lean up"),
+                placed::shift(&tool, false, "0", "0", &radius),
+            )?;
+        }
+        if drawn.stack == Stack::Fixed {
+            let p = drawn.plane;
+            b.feature(
+                &format!("{name} place"),
+                placed::put(&tool, at, p.x, p.y, p.normal()),
+            )?;
+        } else {
+            // Its stacking line's place: along the axis for a radial
+            // strut, off the axis for one along it.
+            let (label, value, what) = match drawn.stack {
+                Stack::Radial => ("X", s, "where its stacking line is along the axis"),
+                _ => ("R", r, "how far from the axis its stacking line is"),
+            };
+            let to = b.length(&format!("{name}_{label}"), value, what)?;
+            b.feature(
+                &format!("{name} position"),
+                placed::shift(&tool, false, &to, "0", "0"),
+            )?;
+            // Fixed at the angle nothing about the axis, then turned
+            // about it by a value.
+            let angle = whole(positive_angle(frame.angle(at)));
+            let back = |v: Vec3| turn(v, axis.dir, -angle);
+            let p = drawn.plane;
+            b.feature(
+                &format!("{name} place"),
+                placed::put(&tool, axis.origin, back(p.x), back(p.y), back(p.normal())),
+            )?;
+            let angle = b.angle(
+                &format!("{name}_Angle"),
+                angle,
+                "where it stands about the axis",
+            )?;
+            b.feature(
+                &format!("{name} angle"),
+                placed::turn(&tool, axis.origin, axis.dir, &angle),
+            )?;
+        }
+        if let Some(clip) = &self.clip {
+            self.ends(b, name, frame, clip, &tool)?;
+        }
+        Ok(Seeds {
+            uids: vec![tool],
+            bodies: true,
+        })
+    }
+
+    /// Its ends lie on turned faces: kept to the ring between them.
+    fn ends(
+        &self,
+        b: &mut Builder,
+        name: &str,
+        frame: &Frame,
+        clip: &Profile,
+        tool: &str,
+    ) -> Result<(), String> {
+        let axis = &frame.axis;
+        let meridian = b.meridian(frame)?;
+        let names = [
+            format!("{name}_Ring_X"),
+            format!("{name}_Ring_R"),
+            format!("{name}_Ring_Round"),
+        ];
+        let labels = Labels {
+            along: &names[0],
+            away: &names[1],
+            radius: &names[2],
+        };
+        let sketch = b.profile_sketch(
+            &format!("{name} ring"),
+            &meridian,
+            clip,
+            [0.0, 0.0],
+            &labels,
+            false,
+        )?;
+        let regions = b.lab.regions(&sketch, &clip.inside)?;
+        b.feature(
+            &format!("{name} ends"),
+            json!({"type": "revolve", "profiles": regions, "extent": {"type": "full"}, "operation": "intersect",
+                   "participants": [tool],
+                   "axis": {"origin": axis.origin, "direction": axis.dir}}),
+        )?;
+        Ok(())
+    }
+
+    /// The section on a plane where it stands, every point held: no
+    /// value for its chord or its thickness.
+    fn build_held(&self, b: &mut Builder, seat: &Seat) -> Result<Seeds, String> {
         let (name, frame) = (seat.label, seat.frame);
         let axis = &frame.axis;
         let drawn = self.drawn(frame, seat.first);

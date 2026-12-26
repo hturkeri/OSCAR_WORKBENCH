@@ -186,6 +186,33 @@ fn frozen(bench: &Bench, lab: &mut Lab, lump: &Lump, alive: &Alive) -> Option<(T
     (miss < 0.01).then_some((tool, miss))
 }
 
+/// The section pushed along a line that makes a lump whose prism has a
+/// spline in its profile: such a sketch takes no dimensions, a section
+/// held and scaled has its chord and thickness as values. None where
+/// the profile has no spline, the base is not turned, or no section
+/// makes the lump.
+pub fn section_for(
+    bench: &Bench,
+    lab: &mut Lab,
+    lump: &Lump,
+    own: &[usize],
+    profile: &Profile,
+) -> Option<(Tool, f64)> {
+    let splined = profile
+        .free
+        .iter()
+        .any(|f| matches!(f.shape, curves::Shape::Spline { .. }));
+    if !splined || !matches!(bench.form, Base::Turned { .. }) {
+        return None;
+    }
+    let mark = lab.mark();
+    let found = revive(bench, lab, lump)
+        .ok()
+        .and_then(|alive| super::sweep::strut(bench, lab, lump, own, &alive));
+    lab.back(mark).ok()?;
+    found
+}
+
 /// Lumps with free-form walls.
 pub struct FreeForms;
 
