@@ -322,7 +322,35 @@ same design plan while one builds. `mitcad-recognize --jobs n` starts n
 servers on the imported file, `import_parametric` with `jobs` imports the
 file into n documents; `make_parametric` in an open design plans alone.
 It gains only for files of several bodies and with free processors: each
-server keeps about 1.6 busy.
+server keeps about 1.6 busy. Measured on `assy_straight_annular_full` (10
+bodies), `--jobs 1` and `--jobs 3` run at the same time on 4 loaded
+cores: 159 s and 103 s, the same features and differences; the plans
+take longer side by side (138 s of them against 197 s summed over three
+servers) and the build, check and delete stay one after another. A file
+of one body gains nothing.
+
+Measured on the corpus, the converter before these changes and after
+them run at the same time on each case (4 cores shared with other work,
+load 7 to 16, so the seconds are several times those of an idle machine;
+the calls are the same on both sides except in `loose`):
+
+| case | before, s | after, s | `retire` before / after, s | `loose` before / after, s |
+|---|---|---|---|---|
+| `assy_reverse_flow_full` | 484.6 | 447.7 | 13.9 / 0.01 | 104.0 / 43.3 |
+| `assy_reverse_flow_sector_45` | 247.0 | 218.8 | 26.8 / 0.01 | 21.4 / 16.4 |
+| `assy_straight_annular_full` | 151.1 | 142.9 | 8.1 / 0.00 | none |
+| `effusion_staggered` | 135.5 | 126.3 | 9.2 / 0.02 | none |
+| `double_wall_impingement` | 72.0 | 67.1 | 4.1 / 0.01 | none |
+| `slots_rect_rounded` | 214.5 | 209.4 | 1.4 / 0.01 | none |
+| `slots_racetrack_circumferential` | 25.7 | 26.6 | 0.3 / 0.00 | none |
+| `slots_racetrack_axial` | 18.0 | 17.6 | 0.3 / 0.00 | none |
+
+Every case has the same features, tiers, parameters and volume
+differences on both sides. What is left is the plan: one `delete_face`
+of all roundings (`plan.roundings`: 65 of the 67 s of the plan of
+`slots_rect_rounded`, which then spends 142 s in `fillets`), the
+booleans of two whole bodies that find the lumps (`plan.lumps`) and
+confirm a tool that touches nothing (`Lab::overlap` in `plan.tools`).
 
 ## The report
 
