@@ -38556,5 +38556,20 @@ the notes; the dialog's details have the whole text. The log has one line,
 `Make Parametric: 6 parametric, 0 partly, 0 plain, 53 parameters`. Greyed
 without bodies.
 
+It is a job of the model's worker as every model command: the window stays
+responsive and, after 0.4 s, the progress dialog shows where the conversion
+is, `Liner_Outer: looking for its features, 42 of 600 s (3 of 12)` (the
+body, the phase, the seconds of its time, the body's number), with Cancel,
+which leaves the design as it was. The conversion gets 600 s
+(`MITCAD_MAKE_PARAMETRIC_SECONDS` sets another time, 0 none), each body its
+share by its faces. When a body's time is over it is ended with what was
+recognized, the rest as plain solids, or stays as imported; bodies the time
+does not reach stay as imported. The report then says for each such body
+`Its time (N s) was not enough`, and its title how many they are; Make
+Parametric on those bodies alone (selected) gives them the whole time. Each
+body's section also has what fell back and why (`12 removed lumps, 16.5 mm3:
+plain solid (no tool makes them)`), a row's tier where it is not exact
+(`Vane1 × 10 (undimensioned)`) and `Took 12.3 s`.
+
 Code: `app/files/MainWindowParametric.cpp`,
 `ImportDetailsDialog::showReport` (its title is now an argument).

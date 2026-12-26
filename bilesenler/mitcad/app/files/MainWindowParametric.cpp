@@ -2,7 +2,11 @@
 // Make Parametric (app/COMMANDS.md "Make Parametric"): the selected bodies,
 // or all solids of the design, made again as dimensioned sketches, features
 // and parameters by the model's make_parametric, one undo step; then its
-// report, body by body.
+// report, body by body. It runs as every model command does, as a job of
+// the model's worker (MainWindowJobs.cpp): the progress dialog shows the
+// body and the phase the conversion is at and the seconds of its time, and
+// its Cancel leaves the design as it was. When the time is over the bodies
+// are ended with what was recognized, and the report says so.
 #include "../MainWindow.hpp"
 
 #include <QJsonArray>
@@ -14,6 +18,17 @@
 #include "../print/ImportDetailsDialog.hpp"
 
 namespace mitcad {
+namespace {
+
+// The seconds a conversion may take: MITCAD_MAKE_PARAMETRIC_SECONDS (0 for
+// no limit), ten minutes without it.
+double makeParametricSeconds() {
+  bool ok = false;
+  const double seconds = qEnvironmentVariable("MITCAD_MAKE_PARAMETRIC_SECONDS").toDouble(&ok);
+  return ok && seconds >= 0.0 ? seconds : 600.0;
+}
+
+} // namespace
 
 CommandDef MainWindow::makeParametricCommand() {
   CommandDef def;
@@ -42,6 +57,7 @@ void MainWindow::makeParametric() {
   if (!bodies.isEmpty()) {
     command.insert(QStringLiteral("bodies"), bodies);
   }
+  command.insert(QStringLiteral("seconds"), makeParametricSeconds());
   QJsonObject result;
   if (!runModelCommand(command, &result)) {
     return;
@@ -52,6 +68,7 @@ void MainWindow::makeParametric() {
   int made = 0;
   int partly = 0;
   int plain = 0;
+  int late = 0;
   const auto texts = [](const QJsonValue& list) {
     QStringList lines;
     for (const QJsonValue& line : list.toArray()) {
@@ -74,14 +91,28 @@ void MainWindow::makeParametric() {
     }
     for (const QJsonValue& item : body.value(QStringLiteral("features")).toArray()) {
       const QJsonObject feature = item.toObject();
-      lines << QStringLiteral("%1 × %2").arg(feature.value(QStringLiteral("name")).toString()).arg(
+      const QString row = QStringLiteral("%1 × %2").arg(feature.value(QStringLiteral("name")).toString()).arg(
           feature.value(QStringLiteral("count")).toInt());
+      const QString tier = feature.value(QStringLiteral("tier")).toString();
+      lines << (tier.isEmpty() || tier == QLatin1String("exact") ? row : QStringLiteral("%1 (%2)").arg(row, tier));
+    }
+    for (const QJsonValue& item : body.value(QStringLiteral("fallbacks")).toArray()) {
+      const QJsonObject fallback = item.toObject();
+      lines << tr("%1: %2 (%3)")
+                   .arg(fallback.value(QStringLiteral("what")).toString(),
+                        fallback.value(QStringLiteral("to")).toString(),
+                        fallback.value(QStringLiteral("why")).toString());
     }
     const int loose = static_cast<int>(body.value(QStringLiteral("loose")).toArray().size());
     if (loose > 0) {
       lines << tr("%n place(s) not recognized, kept as plain solids", nullptr, loose);
     }
     lines << texts(body.value(QStringLiteral("notes")));
+    if (body.value(QStringLiteral("out_of_time")).toBool()) {
+      ++late;
+      lines << tr("Its time (%1 s) was not enough").arg(body.value(QStringLiteral("budget")).toDouble(), 0, 'f', 0);
+    }
+    lines << tr("Took %1 s").arg(body.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 1);
     summary.sections.append({body.value(QStringLiteral("name")).toString(), lines});
   }
   summary.title = tr("%1 bodies parametric, %2 partly, %3 as imported; %4 parameters")
@@ -89,6 +120,9 @@ void MainWindow::makeParametric() {
                       .arg(partly)
                       .arg(plain)
                       .arg(report.value(QStringLiteral("parameters")).toInt());
+  if (late > 0) {
+    summary.title += tr("; the time was not enough for %n body(ies)", nullptr, late);
+  }
   qInfo().noquote() << QStringLiteral("Make Parametric: %1 parametric, %2 partly, %3 plain, %4 parameters")
                            .arg(made)
                            .arg(partly)
