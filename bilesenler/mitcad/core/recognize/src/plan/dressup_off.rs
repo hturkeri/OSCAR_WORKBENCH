@@ -626,6 +626,69 @@ pub fn bead_def(body: &str, edges: &[String], diameter: serde_json::Value) -> se
            "size": diameter, "operation": "join", "participants": [body]})
 }
 
+/// Whether fillets on the edges that stand where the roundings were give
+/// the healed body the volume it had with them: tried and undone.
+fn over_rings(
+    lab: &mut Lab,
+    body: &str,
+    before: &Shape,
+    healed: &Shape,
+    off: &[(usize, f64)],
+    volume: f64,
+) -> Result<bool, String> {
+    let without = lab.volume(body)?;
+    let mut sets: Vec<(f64, Vec<usize>)> = Vec::new();
+    for stood in sharp_edges(before, healed, off) {
+        let Some(radius) = off.iter().find(|x| x.0 == stood.face).map(|x| x.1) else {
+            continue;
+        };
+        if radius < LINEAR {
+            return Ok(false);
+        }
+        let at = match sets.iter().position(|x| (x.0 - radius).abs() < LINEAR) {
+            Some(at) => at,
+            None => {
+                sets.push((radius, Vec::new()));
+                sets.len() - 1
+            }
+        };
+        if !sets[at].1.contains(&stood.edge) {
+            sets[at].1.push(stood.edge);
+        }
+    }
+    if sets.is_empty() {
+        return Ok(false);
+    }
+    let sets: Vec<serde_json::Value> = sets
+        .iter()
+        .map(|(radius, edges)| {
+            json!({"edges": references(healed, edges),
+                   "size": {"type": "constant", "radius": radius}})
+        })
+        .collect();
+    let trial = lab.mark();
+    let good = match lab.feature("", json!({"type": "fillet", "body": body, "sets": sets})) {
+        Ok(uid) => {
+            let again = lab.volume(body)?;
+            let warning = doubt(lab, &uid)?;
+            crate::convert::trace(&format!(
+                "  the fillets over the rings: volume {volume:.4}, healed {without:.4}, rounded again {again:.4}{}",
+                warning
+                    .as_deref()
+                    .map_or(String::new(), |w| format!("; {w}"))
+            ));
+            warning.is_none()
+                && (again - volume).abs() < 0.01 * (without - volume).abs() + 1e-9 * volume
+        }
+        Err(e) => {
+            crate::convert::trace(&format!("  no fillets over the rings: {e}"));
+            false
+        }
+    };
+    lab.back(trial)?;
+    Ok(good)
+}
+
 /// Takes the beads off that were laid along an edge: free-form strips
 /// that may be a tube about the edge of two walls are one where the body
 /// heals without them and a round pipe of their radius along the edge
@@ -1213,6 +1276,11 @@ fn rounds_off(
             .collect();
         all_round(shape, &pieces, &axis, 0.5 * span)
     });
+    let volume = if !rings.is_empty() && !others.is_empty() && mostly {
+        lab.volume(body)?
+    } else {
+        0.0
+    };
     let kept = !rings.is_empty() && !others.is_empty() && mostly && delete(lab, &others) && {
         // Arcs of the outline they are where each now goes all the way
         // round, or from one side of the sector to the other; the
@@ -1235,6 +1303,11 @@ fn rounds_off(
                 "roundings"
             }
         ));
+        // And they stay only where the fillets that ran over them come
+        // back on the healed body and give it its volume: a fillet the
+        // kernel does not make over the arc as the file has it leaves
+        // a sliver no feature and no boolean brings back.
+        let whole = whole && over_rings(lab, body, shape, &healed, &others, volume)?;
         if !whole {
             lab.back(mark)?;
         }
