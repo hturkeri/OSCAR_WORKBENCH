@@ -670,6 +670,84 @@ pub fn tapered(shape: &Shape) -> Vec<(usize, [(Vec3, f64); 2])> {
     found
 }
 
+/// How far a point is off a surface; none for a free-form one.
+pub fn off(surface: &Surface, p: Vec3) -> Option<f64> {
+    match surface {
+        Surface::Plane { origin, normal } => Some(dot(sub(p, *origin), *normal).abs()),
+        Surface::Cylinder { axis, radius } => Some((axis.distance(p) - radius).abs()),
+        Surface::Sphere { center, radius } => Some((norm(sub(p, *center)) - radius).abs()),
+        _ => None,
+    }
+}
+
+/// The free-form strips that may be a bead laid along an edge (a weld
+/// seam): a round tube about the edge two walls meet in. Its strips hang
+/// together at arcs of one radius, the tube's, whose centres are on both
+/// walls, where a fillet's are the radius off them; the other edges lead
+/// to the two walls. Each bead with its faces and its radius.
+pub fn beads(shape: &Shape) -> Vec<(Vec<usize>, f64)> {
+    // The arcs a free-form face ends in at another, or at itself.
+    let free = |f: usize| shape.faces[f].surface == Surface::Other;
+    let arcs = |f: &Face| -> Vec<(usize, Vec3, f64)> {
+        f.edges
+            .iter()
+            .filter_map(|&e| {
+                let edge = &shape.edges[e];
+                let (c, r, _) = edge.circle?;
+                (!edge.full_circle() && edge.faces.iter().all(|&o| free(o))).then_some((e, c, r))
+            })
+            .collect()
+    };
+    let mut found: Vec<(Vec<usize>, f64)> = Vec::new();
+    let mut seen = vec![false; shape.faces.len()];
+    for f in &shape.faces {
+        if seen[f.index] || !free(f.index) || arcs(f).is_empty() {
+            continue;
+        }
+        // All that hangs together at such arcs.
+        let (mut group, mut next) = (vec![f.index], 0);
+        seen[f.index] = true;
+        while next < group.len() {
+            for (e, _, _) in arcs(&shape.faces[group[next]]) {
+                for &o in &shape.edges[e].faces {
+                    if !seen[o] {
+                        seen[o] = true;
+                        group.push(o);
+                    }
+                }
+            }
+            next += 1;
+        }
+        let ends: Vec<(Vec3, f64)> = group
+            .iter()
+            .flat_map(|&g| arcs(&shape.faces[g]))
+            .map(|(_, c, r)| (c, r))
+            .collect();
+        let radius = ends[0].1;
+        if ends.iter().any(|x| (x.1 - radius).abs() > 1e-3 * radius) {
+            continue;
+        }
+        let mut walls: Vec<usize> = group
+            .iter()
+            .flat_map(|&g| &shape.faces[g].edges)
+            .flat_map(|&e| shape.edges[e].faces.iter().copied())
+            .filter(|o| !group.contains(o))
+            .collect();
+        walls.sort_unstable();
+        walls.dedup();
+        let on_walls = ends.iter().all(|(c, _)| {
+            walls
+                .iter()
+                .all(|&w| off(&shape.faces[w].surface, *c).is_none_or(|d| d < 0.01 * radius))
+        });
+        if walls.len() == 2 && on_walls {
+            group.sort_unstable();
+            found.push((group, radius));
+        }
+    }
+    found
+}
+
 /// The direction all the faces run along (planes and cylinders contain
 /// it), the axis' own first.
 pub fn common_direction(shape: &Shape, faces: &[usize], axis: &Axis) -> Option<Vec3> {

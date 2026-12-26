@@ -10,8 +10,8 @@ use serde_json::json;
 use crate::geom::{LINEAR, Shape};
 use crate::lab::{BodyInfo, Lab};
 use crate::plan::dressup_off::{
-    NOT_THERE, Rounding, Sharp, Varied, alike, bevel_def, doubt, even, joined, outside, references,
-    restored, stands, whole,
+    NOT_THERE, Rounding, Sharp, Varied, alike, bead_def, bevel_def, doubt, even, joined, outside,
+    pieces, references, restored, stands, whole,
 };
 use crate::plan::{self, Plan};
 
@@ -37,6 +37,8 @@ struct Group<'p> {
     bevel: Option<[f64; 2]>,
     /// A rounding whose radius changes along its edge: a group of its own.
     varied: Option<Varied>,
+    /// Beads laid along edges, `own` the radius of their tube.
+    bead: bool,
     /// Each with the place of its rounding face in `faces`.
     sharp: Vec<(&'p Sharp, usize)>,
     /// The rounding faces that have sharp edges.
@@ -47,7 +49,7 @@ struct Group<'p> {
 
 impl Group<'_> {
     fn is(&self, x: &Rounding) -> bool {
-        if self.varied.is_some() || x.varied.is_some() {
+        if self.varied.is_some() || x.varied.is_some() || self.bead != x.bead {
             return false;
         }
         match (self.bevel, x.bevel) {
@@ -158,6 +160,7 @@ pub fn fillets(
                     own: x.radius,
                     bevel: x.bevel,
                     varied: x.varied,
+                    bead: x.bead,
                     sharp: Vec::new(),
                     faces: Vec::new(),
                     bare: 0,
@@ -187,7 +190,7 @@ pub fn fillets(
     let budget = budget();
     let nearer = |now: f64, before: f64| (now - info.volume).abs() < (before - info.volume).abs();
     let mut guessed: Vec<(usize, String)> = Vec::new();
-    let (mut number, mut bevels) = (0, 0);
+    let (mut number, mut bevels, mut beads) = (0, 0, 0);
     let plain = if plan.rest.is_empty() {
         ""
     } else {
@@ -197,6 +200,8 @@ pub fn fillets(
         let radius = plan::tidy(group.bevel.map_or(group.own.abs(), |d| d[0]));
         let (what, kind) = if group.bevel.is_some() {
             ("chamfers", "chamfer")
+        } else if group.bead {
+            ("beads", "bead")
         } else {
             ("roundings", "fillet")
         };
@@ -244,6 +249,55 @@ pub fn fillets(
                     none,
                     if none > 0 { ": no edge found" } else { "" },
                 ));
+            }
+            continue;
+        }
+        if group.bead {
+            // A round pipe along the edges, its diameter the parameter.
+            beads += 1;
+            let parameter = format!("{label}_Bead{beads}_D");
+            let mark = lab.mark();
+            lab.run(
+                json!({"cmd": "add_parameter", "name": parameter, "expression": format!("{} mm", plan::tidy(2.0 * group.own)),
+                       "group": label, "comment": "diameter of the bead along the edge"}),
+            )?;
+            let ids: Vec<usize> = edges.iter().map(|e| e.edge).collect();
+            let def = bead_def(body, &pieces(&shape, &ids), json!(parameter));
+            let why = match lab.feature(&format!("{label} bead {beads}"), def) {
+                Ok(uid) => match doubt(lab, &uid)? {
+                    Some(warning) => Some(format!(": {warning}")),
+                    None if restored(
+                        &lab.shape(body)?,
+                        &uid,
+                        &group.were(&edges),
+                        &plan.roundings,
+                    ) =>
+                    {
+                        None
+                    }
+                    None => Some(": the bead is not where the strips were".to_owned()),
+                },
+                Err(e) => Some(format!(": {e}")),
+            };
+            match why {
+                None => {
+                    r.features.push(Feature {
+                        name: format!("{label}_Bead{beads}"),
+                        kind: "pipe",
+                        parameters: vec![parameter],
+                        features: vec!["pipe".to_owned()],
+                        ..fillet_feature("", edges.len())
+                    });
+                    r.dressups.push(dressup(edges.len(), none, ""));
+                }
+                Some(why) => {
+                    lab.back(mark)?;
+                    beads -= 1;
+                    r.notes.push(format!(
+                        "a bead of {radius:.3} mm radius along an edge is kept as a plain solid{why}"
+                    ));
+                    r.dressups.push(dressup(0, edges.len() + none, &why));
+                }
             }
             continue;
         }

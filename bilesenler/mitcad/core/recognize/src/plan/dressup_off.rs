@@ -42,6 +42,9 @@ pub struct Rounding {
     pub bevel: Option<[f64; 2]>,
     /// A rounding whose radius changes along its edge.
     pub varied: Option<Varied>,
+    /// No rounding but a bead laid along the edge: a round tube about it,
+    /// `radius` its own.
+    pub bead: bool,
 }
 
 /// A rounding whose radius changes along its edge: the arc at each of its
@@ -591,7 +594,14 @@ pub fn take_off(
     shape: &mut Shape,
     axis: &Axis,
 ) -> Result<Vec<Rounding>, String> {
+    // The beads first: a bead's strips are taken for roundings else.
+    let beads = beads_off(lab, body, shape)?;
     let mut out = rounds_off(lab, body, shape, axis)?;
+    let first = out.iter().map(|r| r.cluster + 1).max().unwrap_or(0);
+    out.extend(beads.into_iter().map(|mut b| {
+        b.cluster += first;
+        b
+    }));
     let first = out.iter().map(|r| r.cluster + 1).max().unwrap_or(0);
     let bevels = bevels_off(lab, body, shape, axis, first)?;
     if !bevels.is_empty() {
@@ -600,6 +610,128 @@ pub fn take_off(
     }
     let first = out.iter().map(|r| r.cluster + 1).max().unwrap_or(0);
     out.extend(varied_off(lab, body, shape, first)?);
+    Ok(out)
+}
+
+/// The edges by their own names, piece by piece: a path is told edge by
+/// edge.
+pub fn pieces(shape: &Shape, edges: &[usize]) -> Vec<String> {
+    edges.iter().map(|&e| shape.edges[e].name.clone()).collect()
+}
+
+/// The feature of a bead along edges of the body: a round pipe about
+/// them, joined to the body; its diameter a value or a parameter.
+pub fn bead_def(body: &str, edges: &[String], diameter: serde_json::Value) -> serde_json::Value {
+    json!({"type": "pipe", "path": {"body": body, "edges": edges}, "section": "circular",
+           "size": diameter, "operation": "join", "participants": [body]})
+}
+
+/// Takes the beads off that were laid along an edge: free-form strips
+/// that may be a tube about the edge of two walls are one where the body
+/// heals without them and a round pipe of their radius along the edge
+/// that then stands there gives the body its volume back.
+fn beads_off(lab: &mut Lab, body: &str, shape: &mut Shape) -> Result<Vec<Rounding>, String> {
+    let started = Instant::now();
+    let mut out: Vec<Rounding> = Vec::new();
+    let found: Vec<(Vec<String>, f64)> = turned::beads(shape)
+        .into_iter()
+        .map(|(faces, r)| {
+            let names = faces.iter().map(|&f| shape.faces[f].name.clone()).collect();
+            (names, r)
+        })
+        .collect();
+    for (names, radius) in found {
+        if started.elapsed() > OFF || lab.out_of_time() {
+            break;
+        }
+        let faces: Vec<usize> = names
+            .iter()
+            .filter_map(|n| shape.faces.iter().position(|f| &f.name == n))
+            .collect();
+        if faces.len() != names.len() {
+            continue;
+        }
+        let volume = lab.volume(body)?;
+        let mark = lab.mark();
+        let tried = (|| -> Result<Option<(Shape, Vec<Rounding>)>, String> {
+            if lab
+                .feature(
+                    "",
+                    json!({"type": "delete_face", "body": body, "faces": names}),
+                )
+                .is_err()
+            {
+                return Ok(None);
+            }
+            let after = lab.shape(body)?;
+            let healed = lab.volume(body)?;
+            let off: Vec<(usize, f64)> = faces.iter().map(|&f| (f, radius)).collect();
+            let stood = sharp_edges(shape, &after, &off);
+            if stood.is_empty() {
+                return Ok(None);
+            }
+            let mut edges: Vec<usize> = stood.iter().map(|s| s.edge).collect();
+            edges.sort_unstable();
+            edges.dedup();
+            let trial = lab.mark();
+            let def = bead_def(body, &pieces(&after, &edges), json!(2.0 * radius));
+            let good = match lab.feature("", def) {
+                Ok(uid) => {
+                    let again = lab.volume(body)?;
+                    crate::convert::trace(&format!(
+                        "  a bead of radius {radius}: volume {volume:.4}, healed {healed:.4}, laid again {again:.4}"
+                    ));
+                    doubt(lab, &uid)?.is_none()
+                        && (again - volume).abs() < 0.01 * (healed - volume).abs() + 1e-9 * volume
+                }
+                Err(e) => {
+                    crate::convert::trace(&format!("  no bead of radius {radius}: {e}"));
+                    false
+                }
+            };
+            lab.back(trial)?;
+            if !good {
+                return Ok(None);
+            }
+            let cluster = 0;
+            let made = faces
+                .iter()
+                .map(|&face| {
+                    let f = &shape.faces[face];
+                    Rounding {
+                        radius,
+                        min: f.min,
+                        max: f.max,
+                        sharp: stood
+                            .iter()
+                            .filter(|s| s.face == face)
+                            .map(|s| s.sharp.clone())
+                            .collect(),
+                        cluster,
+                        bevel: None,
+                        varied: None,
+                        bead: true,
+                    }
+                })
+                .collect();
+            Ok(Some((after, made)))
+        })();
+        match tried? {
+            Some((after, made)) => {
+                // One cluster a bead; `out.len()` grows by its faces.
+                let cluster = out.iter().map(|r| r.cluster + 1).max().unwrap_or(0);
+                out.extend(made.into_iter().map(|mut r| {
+                    r.cluster = cluster;
+                    r
+                }));
+                *shape = after;
+            }
+            None => lab.back(mark)?,
+        }
+    }
+    if !out.is_empty() {
+        crate::convert::trace(&format!("  {} strips of beads off", out.len()));
+    }
     Ok(out)
 }
 
@@ -687,6 +819,7 @@ fn varied_off(
                     cluster,
                     bevel: None,
                     varied: Some(varied),
+                    bead: false,
                 },
             )))
         })();
@@ -893,6 +1026,7 @@ fn bevels_off(
                                 .unwrap_or(0),
                         bevel: None,
                         varied: None,
+                        bead: false,
                     }
                 })
                 .collect();
@@ -1151,6 +1285,7 @@ fn rounds_off(
                     .unwrap_or(0),
                 bevel: None,
                 varied: None,
+                bead: false,
             }
         })
         .collect();
@@ -1296,5 +1431,29 @@ mod tests {
     fn a_box_in_a_box() {
         assert_eq!(outside([1.0; 3], [2.0; 3], [0.0; 3], [3.0; 3]), 0.0);
         assert!((outside([1.0; 3], [3.5, 2.0, 2.0], [0.0; 3], [3.0; 3]) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_beads_arcs_are_centred_on_its_walls() {
+        // The tube of a bead is about the edge of its two walls: its end
+        // arcs' centres are on both; a fillet's are its radius off them.
+        let wall = Surface::Cylinder {
+            axis: Axis::new([0.0; 3], [1.0, 0.0, 0.0]),
+            radius: 60.0,
+        };
+        assert!(turned::off(&wall, [5.0, 60.0, 0.0]).unwrap() < 1e-12);
+        assert!((turned::off(&wall, [5.0, 0.0, 61.5]).unwrap() - 1.5).abs() < 1e-12);
+        assert!((turned::off(&plane(2.0), [7.0, 1.0, 3.0]).unwrap() - 1.0).abs() < 1e-12);
+        assert!(turned::off(&Surface::Other, [0.0; 3]).is_none());
+    }
+
+    #[test]
+    fn a_bead_is_a_round_pipe_joined_to_its_own_body() {
+        let def = bead_def("F4.b0", &["E{a|b}#0".to_owned()], json!("Liner_Bead1_D"));
+        assert_eq!(def["type"], "pipe");
+        assert_eq!(def["path"]["edges"][0], "E{a|b}#0");
+        assert_eq!(def["size"], "Liner_Bead1_D");
+        // Not to the imported body beside it.
+        assert_eq!(def["participants"], json!(["F4.b0"]));
     }
 }

@@ -169,7 +169,7 @@ impl Builder<'_, '_> {
             for (k, r) in self.dress.roundings.iter().enumerate() {
                 // A radius that changes along the edge is put back at the
                 // end: which end is which is told by the whole body.
-                if r.radius < LINEAR || r.varied.is_some() {
+                if r.radius < LINEAR || r.varied.is_some() || r.bead {
                     continue;
                 }
                 for s in &r.sharp {
