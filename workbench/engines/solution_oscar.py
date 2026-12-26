@@ -642,6 +642,9 @@ class OscarSolutionEngine(CellEngine):
             if getattr(w, "radiation_on", False) and not inst.has_lib("fgmRadiation"):
                 raise EngineError(f"Işınım açık ama {w.lib_name('fgmRadiation')} kurulumda yok: {inst.bin_dir}. "
                                   "Kütüphaneyi kurun ya da Models > Radiation ayarını kapatın.")
+            if getattr(w, "soot_on", False) and not inst.has_lib("fgmSoot"):
+                raise EngineError(f"İs modeli açık ama {w.lib_name('fgmSoot')} kurulumda yok: {inst.bin_dir}. "
+                                  "Kütüphaneyi kurun ya da Models > Soot ayarını kapatın.")
             emis = getattr(model.models, "emissions", None)      # emekli çözücülerin modelinde yok
             if emis is not None and emis.enabled and not inst.has_lib("fgmEmissions"):
                 raise EngineError(f"Emisyon hesabı açık ama {w.lib_name('fgmEmissions')} kurulumda yok: "

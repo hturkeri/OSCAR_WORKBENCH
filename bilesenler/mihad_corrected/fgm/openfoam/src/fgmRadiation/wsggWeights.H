@@ -55,5 +55,13 @@ inline State evaluate(const double ratio, const double temperature)
     }
     return out;
 }
+
+// Planck-mean absorption coefficient of soot [1/m] in the Rayleigh limit:
+// 3.83 C0 fv T/C2 with C0 = 36 pi n k/((n^2 - k^2 + 2)^2 + 4 n^2 k^2) = 4.89 for
+// the refractive index 1.57 - 0.56i (Smyth and Shaddix 1996), C2 = 0.014388 m K.
+inline double sootAbsorption(const double volumeFraction, const double temperature)
+{
+    return 1302*std::max(volumeFraction, 0.)*temperature;
+}
 }
 #endif

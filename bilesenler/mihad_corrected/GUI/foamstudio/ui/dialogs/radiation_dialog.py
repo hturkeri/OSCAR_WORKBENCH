@@ -10,8 +10,8 @@ from ..widgets import FluentDialog, NumEdit, group, with_unit
 HELP = ("WSGG (P1) solves the radiation of CO2 and H2O with three gray gases and a clear window "
         "(Smith et al. 1982), one P1 equation each. It needs the FGM species model and a steady "
         "or transient spray solver. Set the internal emissivity of the walls and the temperature "
-        "seen through the openings on the Radiation tab of each boundary. Soot, CO, fuel vapour "
-        "and droplets do not take part.")
+        "seen through the openings on the Radiation tab of each boundary. Soot takes part "
+        "when the soot model is on. CO, fuel vapour and droplets do not.")
 
 
 class RadiationDialog(FluentDialog):

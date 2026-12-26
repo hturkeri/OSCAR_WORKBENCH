@@ -6,7 +6,7 @@ sıcaklığa ve yakıta geri besleme yoktur. Ayrı kütüphanedir (`libfgmEmissi
 
 ## Kullanım
 
-MiHAD penceresinde **Models > Emissions** (`docs/KULLANIM.md` 5j). Elle, `system/controlDict` içindeki `functions` bölümüne:
+MiHAD penceresinde **Models > Emissions** (`docs/KULLANIM.md` 5k). Elle, `system/controlDict` içindeki `functions` bölümüne:
 
 ```
 fgmEmissions

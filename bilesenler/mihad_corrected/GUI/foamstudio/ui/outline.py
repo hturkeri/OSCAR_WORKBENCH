@@ -70,6 +70,7 @@ class OutlineView(QWidget):
                                 ("energy", "Energy (Off)", "energy"),
                                 ("viscous", "Viscous (Laminar)", "viscous"),
                                 ("radiation", "Radiation (Off)", "light"),
+                                ("soot", "Soot (Off)", "models"),
                                 ("species", "Species (Off)", "materials"),
                                 ("dpm", "Discrete Phase (Off)", "models"),
                                 ("ignition", "Spark Ignition (Off)", "light"),
@@ -121,6 +122,8 @@ class OutlineView(QWidget):
                                 else "Multiphase (Off)")
         e["radiation"].setText(0, "Radiation (WSGG, P1)" if m.models.radiation_on
                                else "Radiation (Off)")
+        e["soot"].setText(0, "Soot (Moss-Brookes)" if m.models.soot.enabled else "Soot (Off)")
+        e["soot"].setHidden(not (m.models.fgm_on or m.models.soot.enabled))
         mm = m.models
         e["species"].setText(0, "Species (Partially Premixed - FGM)" if mm.fgm_on
                              else "Species (Off)")

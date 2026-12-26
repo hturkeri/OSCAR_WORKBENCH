@@ -29,7 +29,7 @@ addToRadiationRunTimeSelectionTables(wsggP1);
         dimensionedScalar(dimless/dimLength, Zero)), \
     ratio_(WSGG_FIELD("wsggRatio", NO_READ, NO_WRITE), mesh_, \
         dimensionedScalar(dimless, Zero)), \
-    minAbsorption_(0), report_(false), solved_(false)
+    minAbsorption_(0), report_(false), soot_(false), solved_(false)
 
 wsggP1::wsggP1(const volScalarField& T)
 :
@@ -54,6 +54,7 @@ void wsggP1::readCoeffs()
 {
     minAbsorption_ = coeffs_.getOrDefault<scalar>("minAbsorption", 1e-3);
     report_ = coeffs_.getOrDefault<bool>("report", false);
+    soot_ = coeffs_.getOrDefault<bool>("soot", false);
     if (minAbsorption_ <= 0)
     {
         FatalIOErrorInFunction(*this)
@@ -155,11 +156,25 @@ void wsggP1::updateGases()
             << "wsggP1 needs an absolute pressure field p in Pa"
             << exit(FatalError);
     }
+    // Volume fraction of the soot model (function object fgmSoot)
+    const volScalarField* soot = nullptr;
+    if (soot_)
+    {
+        soot = mesh_.findObject<volScalarField>("sootFv");
+        if (!soot)
+        {
+            FatalErrorInFunction
+                << "wsggP1Coeffs.soot needs the field sootFv: add the "
+                << "function object fgmSoot or switch soot off"
+                << exit(FatalError);
+        }
+    }
     // One loop body for the cells and for the faces of each patch.
     const auto evaluate = [&]
     (
         const scalarField& T, const scalarField& pressure,
-        const scalarField& xc, const scalarField& xh, const label patchi
+        const scalarField& xc, const scalarField& xh,
+        const scalarField& fv, const label patchi
     )
     {
         const auto field = [patchi](volScalarField& f) -> scalarField&
@@ -183,10 +198,16 @@ void wsggP1::updateGases()
             ratio[j] = h/max(c, SMALL);
             const wsgg::State s = wsgg::evaluate(ratio[j], T[j]);
             const scalar partial = (c + h)*pressure[j]/101325.;
+            // Soot is gray: it adds to every gas and to the clear window.
+            const scalar particles =
+                fv.size() ? wsgg::sootAbsorption(fv[j], T[j]) : scalar(0);
             forAll(a, i)
             {
                 (*w[i])[j] = s.weight[i];
-                (*a[i])[j] = max(s.kappaPressure[i]*partial, minAbsorption_);
+                (*a[i])[j] = max
+                (
+                    s.kappaPressure[i]*partial + particles, minAbsorption_
+                );
                 mean[j] += s.weight[i]*(*a[i])[j];
             }
         }
@@ -194,14 +215,16 @@ void wsggP1::updateGases()
     evaluate
     (
         T_.primitiveField(), p.primitiveField(),
-        co2.primitiveField(), h2o.primitiveField(), -1
+        co2.primitiveField(), h2o.primitiveField(),
+        soot ? soot->primitiveField() : scalarField::null(), -1
     );
     forAll(T_.boundaryField(), patchi)
     {
         evaluate
         (
             T_.boundaryField()[patchi], p.boundaryField()[patchi],
-            co2.boundaryField()[patchi], h2o.boundaryField()[patchi], patchi
+            co2.boundaryField()[patchi], h2o.boundaryField()[patchi],
+            soot ? soot->boundaryField()[patchi] : scalarField::null(), patchi
         );
     }
 }
