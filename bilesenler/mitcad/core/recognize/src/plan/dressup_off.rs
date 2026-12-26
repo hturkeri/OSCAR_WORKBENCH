@@ -1276,12 +1276,41 @@ fn rounds_off(
             .collect();
         all_round(shape, &pieces, &axis, 0.5 * span)
     });
-    let volume = if !rings.is_empty() && !others.is_empty() && mostly {
-        lab.volume(body)?
-    } else {
-        0.0
-    };
-    let kept = !rings.is_empty() && !others.is_empty() && mostly && delete(lab, &others) && {
+    // And they stay only where the fillets that ran over them come back:
+    // of each kind of rounding that touches a ring one is taken off
+    // alone, and a fillet on the edge that then stands there must give
+    // the body its volume back. A fillet the kernel does not make over
+    // the arc as the file has it would leave a sliver no feature and no
+    // boolean brings back.
+    let mut over = !rings.is_empty() && !others.is_empty() && mostly;
+    if over {
+        let volume = lab.volume(body)?;
+        let touches = |group: &[(usize, f64)]| {
+            group.iter().any(|x| {
+                shape.faces[x.0].edges.iter().any(|&e| {
+                    shape.edges[e]
+                        .faces
+                        .iter()
+                        .any(|f| rings.iter().any(|r| r.0 == *f))
+                })
+            })
+        };
+        for class in classes(shape, &axis, connected(shape, &others)) {
+            let Some(one) = class.iter().find(|g| touches(g)) else {
+                continue;
+            };
+            let good = delete(lab, one) && {
+                let healed = lab.shape(body)?;
+                over_rings(lab, body, shape, &healed, one, volume)?
+            };
+            lab.back(mark)?;
+            if !good {
+                over = false;
+                break;
+            }
+        }
+    }
+    let kept = over && delete(lab, &others) && {
         // Arcs of the outline they are where each now goes all the way
         // round, or from one side of the sector to the other; the
         // rounding at the end of a vane's foot does not.
@@ -1303,11 +1332,6 @@ fn rounds_off(
                 "roundings"
             }
         ));
-        // And they stay only where the fillets that ran over them come
-        // back on the healed body and give it its volume: a fillet the
-        // kernel does not make over the arc as the file has it leaves
-        // a sliver no feature and no boolean brings back.
-        let whole = whole && over_rings(lab, body, shape, &healed, &others, volume)?;
         if !whole {
             lab.back(mark)?;
         }
