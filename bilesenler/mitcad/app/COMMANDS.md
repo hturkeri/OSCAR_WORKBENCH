@@ -38580,7 +38580,17 @@ and beads. Two names belong to the flow volume of a combustor: `_Jet<n>`,
 a round bar between two walls (the fluid in a hole of the wall), and
 `_Group<n>`, a `turned group`: a passage turned about its own axis with
 a row missing from it (the fluid of a swirler; `…_Group1_Vane1_N` is its
-vane count). The title's parts are translated and its numbers follow
+vane count), whose rows the report lists beneath it. A body that is one
+sector of a ring has `<body>_Sectors`; a row about its axis then has
+`…_N_Sector`, how many the one sector holds (`…_N = …_N_Sector *
+<body>_Sectors`): one more there is one more in the sector. Rings of
+holes along a wall have `_Ring_N`. A row on a pushed base is centred
+with `_Margin` and `_Span`. A twisted vane is a loft with `_Twist_Hub`,
+`_Twist_Tip`, `_Chord_Hub`, `_Chord_Tip` and `_Thickness`; an aerofoil
+section has `_Chord` and `_Thickness`. An arc of a turned outline that
+another rounding ran over is a fillet `…_Arc<n>`. For each radius the
+report says how many edges came back as fillets and how many stay sharp,
+with the reason. The title's parts are translated and its numbers follow
 the locale; the report's text below it comes from the converter and is
 English.
 

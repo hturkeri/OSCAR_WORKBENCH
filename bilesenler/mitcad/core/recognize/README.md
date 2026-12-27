@@ -908,10 +908,32 @@ tier, a note), never a silent loss: the check measures every body.
   count. A body without a base that is one free-form solid is made only
   where its sections are one outline turned and scaled; a transition
   from a round to a rectangle (`transition_round_to_rect`: two walls,
-  sections that are not alike) stays the imported solid. A plate whose
-  pins are taller than it is thick (`plate_aerofoil_pins_tall`) is read
-  with the pins as the base and stays plain ("the features give 2
-  separate bodies").
+  sections that are not alike) stays the imported solid: there is no
+  base that is a loft, and an outer loft less an inner one was not
+  built. A plate whose pins are taller than it is thick
+  (`plate_aerofoil_pins_tall`) is the plate pushed as far as it is thick
+  (to the flat face square to the direction that ends it), the pins
+  stand on it: where the areas filled from end to end hold less than
+  half the body and the widest other area more than half its shadow.
+- **Roundings of a flow volume with a group**: the roundings of the
+  dome and the liner come back where the body is read as pushed or
+  turned (`flowvol_dome_rounded`: all four radii; a wall is all the
+  faces on its surface when the edges of roundings are looked for). The
+  root fillets of the vanes inside a group come back where the kernel
+  rounds all edges of the seed together (`flowvol_swirler_rounded`: 32);
+  where the body is read as pushed along the axis
+  (`flowvol_swirler_dome_rounded`) the group's fillet is made after the
+  group is cut and lies beside the file's, which runs round the vanes'
+  ends: its 32 edges stay sharp, the booleans of the two whole bodies
+  fail on a seam, and the imported body is kept beside the made one
+  (`mixed`). Where the kernel rounds the seed's edges only one at a
+  time (a narrow face beside the vane's root) they stay sharp:
+  rounding those it makes was tried and left out, every later fillet on
+  the body then takes minutes (`/home/user/mcbuild/KERNEL_LIMITS.md`,
+  4 and 5).
+- **A trial's loft far smaller than its lump** is refused before it is
+  kept to its ring: that boolean of a folded loft does not return, and a
+  boolean is not given up by the kernel's time limit.
 - A slot that ends in a stop hole, and drillings that meet where one of
   them is no hole or bore about a line (a milled pocket they open into)
   or their union makes less than 0.99 of the lump.

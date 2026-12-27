@@ -70,6 +70,12 @@ kanatlı diffuser, gövde, dönüş kanalı; tam halka ya da sektör; kenar yuva
   arasındaki yuvarlak çubuk, yani duvardaki deliğin içindeki akışkan (`_D`, `_N`, `_X`, `_Angle`); `_Group<n>`
   (`turned group`) kendi ekseni etrafında dönel, içinden bir sıra eksik geçit, yani swirler kanalının akışkanı
   (`…_Group1_Vane1_N` kanat adedi, `…_T` kalınlık). Gruplu gövde her zaman iki gövdenin boolean işlemiyle denetlenir.
+- Sektör gövdesi (halkanın bir dilimi) `<gövde>_Sectors` alır; ekseni etrafındaki sıra `…_N_Sector` (dilimdeki adet)
+  ile sürülür, `…_N = …_N_Sector * <gövde>_Sectors`. Diğer yeni adlar: `_Ring_N` (duvar boyunca delik halkaları),
+  `_Margin` / `_Span` (itilmiş tabanda ortalanmış sıra), `_Twist_Hub`, `_Twist_Tip`, `_Chord_Hub`, `_Chord_Tip`,
+  `_Thickness` (burulmuş kanat, loft), `_Chord` (kanat profili), `…_Arc<n>` (başka bir yuvarlatmanın üzerinden geçtiği
+  dönel dış hat yayı, yuvarlatma özelliği olarak). Rapor her yarıçap için kaç kenarın geri geldiğini, kaçının keskin
+  kaldığını nedeniyle yazar; grup satırının altında grubun sıraları (`groups[]`) listelenir.
 - Yapılmayanlar raporda not olarak yazılır: desenli grup üzerinde çok kenarlı yuvarlatmalar keskin kalabilir
   ("stay sharp"), serbest biçimli kanatlar ölçüyle sürülmez. Tam liste: `core/recognize/README.md`, "What it does not make".
 - Tanınmayan malzeme kaybolmaz: düz katı olarak eklenir ve raporda yazılır; %1'den fazla fark eden gövde içe

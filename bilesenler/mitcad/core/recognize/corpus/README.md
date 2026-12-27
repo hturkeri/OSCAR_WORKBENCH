@@ -179,6 +179,16 @@ about its own axis with the vanes missing from it; class M),
 `cross_drilled_block`, `cross_drilled_gallery`, `cross_drilled_tee`
 (drillings that meet, class K).
 
+Round 3 added eight: `blade_single_twisted` (one twisted blade),
+`plate_aerofoil_pins`, `plate_aerofoil_pins_tall` (aerofoil pins on
+a plate, thinner and thicker than the pins are tall),
+`transition_round_to_rect` (a two-walled duct from a round to a
+rectangle; stays imported), and the rounded flow volumes
+`flowvol_jet_fillets`, `flowvol_swirler_rounded`, `flowvol_dome_rounded`,
+`flowvol_swirler_dome_rounded` (jets, a swirler's passage and a dome with
+the roundings such volumes have: several radii, the vanes' roots, arcs
+under other roundings), all in class M. The corpus has 122 cases.
+
 ## Adding a case
 
 Write a function with `@case("<letter>")` that returns `bodies` (name and

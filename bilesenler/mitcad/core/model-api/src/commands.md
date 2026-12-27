@@ -45736,6 +45736,14 @@ design as it was.
 - **Parameters** are `<body>_<row>_<value>` in a group per body:
   `Liner_Hole1_D`, `Liner_Hole1_N`, `Swirler_Vane1_Shift`, `Swirler_Fillet1`. A
   count can be changed as any other value.
+  A body that is one sector of a ring has `<body>_Sectors` and
+  `<body>_Sector_Angle`; a row about its axis then has `…_N_Sector` (how
+  many the one sector holds) and `…_N = …_N_Sector * <body>_Sectors`.
+  Further names: `_Ring_N` (rings of holes along a wall), `_Margin` and
+  `_Span` (a centred row on a pushed base), `_Twist_Hub`, `_Twist_Tip`,
+  `_Chord_Hub`, `_Chord_Tip`, `_Thickness` (a twisted vane as a loft),
+  `_Chord`, `_Thickness` (an aerofoil section), `…_Arc<n>` (an arc of a
+  turned outline as a fillet where another rounding ran over it).
 - **Nothing is dropped.** Material no feature was found for is joined or
   cut as plain solids and listed (`loose`); a body whose features would
   differ by more than 1 % stays as imported, with the `reason`. The
