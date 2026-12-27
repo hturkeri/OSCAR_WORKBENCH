@@ -301,11 +301,24 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
             .position(|f| f.name == name)
             .or_else(|| before.faces.iter().position(|f| f.name == piece(name)))
     };
+    // A wall is all the faces on its surface: healing names a face it
+    // made anew after one of them (the liner of a flow volume on either
+    // side of its dome is two faces of one cylinder, and the healed one
+    // on the far side is called a piece of the near one).
+    let same_wall = |o: usize, wall: usize| {
+        let of = &before.faces[wall].surface;
+        o == wall
+            || (*of != Surface::Other
+                && before.faces[o].surface != Surface::Other
+                && alike(&before.faces[o].surface, of))
+    };
     let touches = |f: usize, wall: usize| {
-        before.faces[f]
-            .edges
-            .iter()
-            .any(|&e| before.edges[e].faces.contains(&wall))
+        before.faces[f].edges.iter().any(|&e| {
+            before.edges[e]
+                .faces
+                .iter()
+                .any(|&o| o != f && same_wall(o, wall))
+        })
     };
     let mut out = Vec::new();
     for (at, e) in after.edges.iter().enumerate() {
@@ -316,6 +329,10 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
             index(&after.faces[e.faces[0]].name),
             index(&after.faces[e.faces[1]].name),
         ) else {
+            crate::convert::trace(&format!(
+                "  new edge {} of {:.3} mm: a wall the body had not",
+                e.name, e.length
+            ));
             continue;
         };
         // The face that lay between the two walls, the nearest where
@@ -334,6 +351,10 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
         }
         let reach = between.iter().map(|x| x.1.abs()).fold(0.0, f64::max);
         if between.is_empty() {
+            crate::convert::trace(&format!(
+                "  new edge {} of {:.3} mm: nothing went from between its walls",
+                e.name, e.length
+            ));
             continue;
         }
         // What went beside them on one of the two walls went from the
@@ -355,16 +376,27 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
             }
         }
         if outside(e.min, e.max, lo, hi) > REACH * reach + 0.05 {
+            crate::convert::trace(&format!(
+                "  new edge {} of {:.3} mm: reaches {:.3} mm past what went",
+                e.name,
+                e.length,
+                outside(e.min, e.max, lo, hi)
+            ));
             continue;
         }
         // The two walls met here before, in an edge that is in this one:
         // it grew at its end, where a rounding ended on it.
         if before.edges.iter().any(|o| {
             o.faces.len() == 2
-                && ((o.faces[0] == a && o.faces[1] == b) || (o.faces[0] == b && o.faces[1] == a))
+                && ((same_wall(o.faces[0], a) && same_wall(o.faces[1], b))
+                    || (same_wall(o.faces[0], b) && same_wall(o.faces[1], a)))
                 && o.length > 10.0 * LINEAR
                 && outside(o.min, o.max, e.min, e.max) < 5.0 * LINEAR
         }) {
+            crate::convert::trace(&format!(
+                "  new edge {} of {:.3} mm: an old edge grown",
+                e.name, e.length
+            ));
             continue;
         }
         // Or in an edge that ends where this one begins, this one no
@@ -375,8 +407,8 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[(usize, f64)]) -> Vec<S
         if e.length < 1.5 * reach
             && before.edges.iter().any(|o| {
                 o.faces.len() == 2
-                    && ((o.faces[0] == a && o.faces[1] == b)
-                        || (o.faces[0] == b && o.faces[1] == a))
+                    && ((same_wall(o.faces[0], a) && same_wall(o.faces[1], b))
+                        || (same_wall(o.faces[0], b) && same_wall(o.faces[1], a)))
                     && o.length > 10.0 * LINEAR
                     && [o.start, o.end]
                         .iter()
@@ -1514,7 +1546,26 @@ fn rounds_off(
         })
         .collect();
     let faces: Vec<usize> = off.iter().map(|x| x.0).collect();
+    for (i, r) in &off {
+        let f = &before.faces[*i];
+        crate::convert::trace(&format!(
+            "  off: {} radius {r:.4} area {:.3} box {:.2?} {:.2?}",
+            f.name, f.area, f.min, f.max
+        ));
+    }
     for stood in sharp_edges(&before, shape, &off) {
+        crate::convert::trace(&format!(
+            "  stood: {} for {} along {:?} between {} and {}",
+            shape.edges[stood.edge].name,
+            before.faces[stood.face].name,
+            stood
+                .along
+                .iter()
+                .map(|f| before.faces[*f].name.as_str())
+                .collect::<Vec<_>>(),
+            before.faces[stood.walls[0]].name,
+            before.faces[stood.walls[1]].name
+        ));
         for f in &stood.along {
             if let Some(at) = faces.iter().position(|x| x == f) {
                 roundings[at].sharp.push(stood.sharp.clone());
