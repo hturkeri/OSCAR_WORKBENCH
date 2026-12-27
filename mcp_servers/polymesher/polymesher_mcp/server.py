@@ -55,6 +55,7 @@ TOOL_NAMES = (
     "list_jobs", "get_mesh_result", "check_mesh_quality", "get_job_result", "compare_runs", "list_cases",
     "prepare_case", "list_docs", "read_doc", "open_gui", "gui_command", "tune_mesh",
     "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch", "run_check_mesh",
+    "check_yplus",
 )
 
 
@@ -1035,6 +1036,46 @@ def build_server(cfg: ServerConfig) -> MCPServer:
         if rec.state == "running":
             return {"pending_job_id": rec.job_id, "state": "running",
                     "hint_tr": f"checkMesh sürüyor: wait_job(job_id='{rec.job_id}') ile bekleyin, sonra "
+                               f"get_job_result(job_id='{rec.job_id}') ile sonucu alın."}
+        return clip(_worker_result(rec))
+
+    @tool("check_yplus", ro=True, idempotent=True)
+    def check_yplus(case_path: Optional[str] = None, target_yplus: float = 1.0, time: Optional[str] = None,
+                    patches: Optional[List[str]] = None, nu_m2_s: Optional[float] = None,
+                    speed_m_s: Optional[float] = None, length_m: Optional[float] = None,
+                    flow: Literal["duct", "plate"] = "duct", temperature_K: Optional[float] = None,
+                    pressure_Pa: Optional[float] = None, rho_kg_m3: Optional[float] = None,
+                    mu_Pa_s: Optional[float] = None, growth: float = 1.2,
+                    wait_sec: Optional[float] = None) -> dict[str, Any]:
+        if pmlib.numpy_version() is None:
+            raise PmMcpError("numpy kurulu değil: y+ hesabı çalışamaz (pip install numpy).", code="import_error")
+        if (case_path is None) == (speed_m_s is None):
+            raise PmMcpError("Tahmin için speed_m_s + length_m, denetim için case_path verin (ikisinden biri).", code="invalid")
+        if case_path is None:
+            Y = pmlib.pmgui("yplus")
+            if length_m is None:
+                raise PmMcpError("length_m gerekli: kanalda hidrolik çap, plakada hücum kenarından uzaklık (m).", code="invalid")
+            try:
+                r = Y.suggest(speed_m_s, length_m, flow, target_yplus, growth, temperature_K, pressure_Pa, rho_kg_m3, mu_Pa_s)
+            except ValueError as exc:
+                raise PmMcpError(str(exc), code="invalid") from exc
+            return {"ok": True, "kind": "yplus_estimate", **r, "ozet_tr": Y.suggest_text(r)}
+        case = sb.resolve(case_path, must_exist=True, kind="dir")
+        cmd = [sys.executable, "-I", str(RUN_SCRIPT), "--worker", "yplus", "--case", str(case),
+               "--out", "{job_dir}/result.json", "--repo", str(cfg.repo_root), f"--target={float(target_yplus)}"]
+        if time is not None:
+            cmd.append(f"--time={float(time)}")
+        if nu_m2_s is not None:
+            cmd.append(f"--nu={float(nu_m2_s)}")
+        if patches:
+            cmd += ["--patches", *[str(p) for p in patches]]
+        spec = JobSpec(kind="quality", cmd=cmd, cwd=cfg.work_dir, label=f"y+: {case.name}",
+                       inputs={"case": str(case), "cfg_path": None}, result_file="result.json")
+        rec = store.start(spec)
+        rec = app.poll_job(rec.job_id, app.budget(wait_sec))
+        if rec.state == "running":
+            return {"pending_job_id": rec.job_id, "state": "running",
+                    "hint_tr": f"y+ denetimi sürüyor: wait_job(job_id='{rec.job_id}') ile bekleyin, sonra "
                                f"get_job_result(job_id='{rec.job_id}') ile sonucu alın."}
         return clip(_worker_result(rec))
 

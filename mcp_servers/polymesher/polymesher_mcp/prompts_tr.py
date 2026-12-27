@@ -128,6 +128,13 @@ TOOL_DESC = {
         "(`source: computed`; özet, histogram, en kötü hücreler; isteğe bağlı bağımsız denetim): ayrı bir worker işi olarak çalışır, "
         "wait_sec içinde bitmezse `pending_job_id` döner; wait_job ile bekleyip sonucu get_job_result(job_id) ile alın (numpy gerekir). "
         "source='compute' hesabı zorlar, source='tani' yalnız dosyayı okur (yoksa hata)."),
+    "check_yplus": (
+        "Enhanced wall treatment (EWT) için ilk hücre yüksekliği h1 ve y+. İki kullanım: (1) ağdan önce tahmin: speed_m_s + length_m "
+        "(duct: hidrolik çap, plate: hücum kenarından uzaklık) ve gaz (temperature_K + pressure_Pa = hava, ya da rho_kg_m3 + mu_Pa_s) "
+        "verilir; hedef y+ için h1 ve katman sayısı hemen döner. (2) case_path verilirse biten ağda duvar duvar gerçek h1 dağılımı "
+        "ölçülür; vakada çözüm varsa y+ çözücünün yPlus alanından okunur, Re_y < 200 bölgesindeki hücre sayısı ve bir sonraki ağ "
+        "için h1 (h1_next_um) verilir. y+ hücre merkezine aittir: h1 = 2 y+ nu / u_tau. Uzun sürerse pending_job_id döner "
+        "(wait_job + get_job_result). Vakaya hiçbir şey yazmaz."),
     "get_job_result": (
         "Biten bir işin sonucu: ağ işi için MeshResult, check_mesh_quality/compare_runs(deep) için worker sonucu, geometri işi için özet. "
         "İş sürüyorsa hata verir; önce wait_job."),

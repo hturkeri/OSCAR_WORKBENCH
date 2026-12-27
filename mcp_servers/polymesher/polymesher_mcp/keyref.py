@@ -64,9 +64,11 @@ SPECIAL_SYNTAX: dict[str, tuple[str, str, list[str]]] = {
     "boiBody": ("complex", "boiBody file <yol> <boyut> | boiBody volume <no> <boyut>", ["file", "volume"]),
     "periodic": ("complex", "periodic <A> <B> rotational ox oy oz ax ay az <açı> | periodic <A> <B> translational dx dy dz",
                  ["rotational", "translational"]),
-    "layers": ("complex", "layers n <N> growth <r> (firstHeight <h1> | aspectRatio <A1> | transition <oran> | "
+    "layers": ("complex", "layers n <N> growth <r> (firstHeight <h1> | firstHeightRel <oran> | aspectRatio <A1> | transition <oran> | "
                           "lastRatio <h1> <oran>) patches <duvar yamaları ...>",
-               ["firstHeight", "aspectRatio", "transition", "lastRatio"]),
+               ["firstHeight", "firstHeightRel", "aspectRatio", "transition", "lastRatio"]),
+    "layerConstant": ("complex", "layerConstant on|off [lastRatio <oran>] [maxGrowth <g>] [sharpEdges drop|keep]",
+                      ["on", "off"]),
     "output": ("complex", "output openfoam <klasör> | output fluent <dosya.msh>", ["openfoam", "fluent"]),
     "gapCells": ("complex", "gapCells <N> [patches <duvar yamaları ...>]", []),
     "narrowFaceSpread": ("complex", "narrowFaceSpread <n> [aspect <A>] [maxGrowth <g>]", []),

@@ -4,6 +4,7 @@ CLI (the dispatcher passes everything after ``--worker``; a leading ``--worker``
 
     quality       --case DIR --out result.json [--metrics a,b ..] [--patches p,q ..] [--bl-patch P] [--bins N]
                   [--worst N] [--audit]
+    yplus         --case DIR --out result.json [--patches p,q ..] [--time T] [--target Y] [--nu NU]
     compare-deep  --a DIR --b DIR --out result.json
 
 numpy and the heavy pmgui modules (``meshio_poly``, ``quality``) are imported lazily inside the run functions, never
@@ -21,7 +22,7 @@ import time
 import traceback
 from pathlib import Path
 
-KINDS = ("quality", "compare-deep", "tune", "checkmesh")
+KINDS = ("quality", "yplus", "compare-deep", "tune", "checkmesh")
 
 
 # ------------------------------------------------------------------------------------------------ helpers
@@ -181,6 +182,19 @@ def run_quality(args) -> dict:
 
 
 # ------------------------------------------------------------------------------------------ compare-deep
+def run_yplus(args) -> dict:
+    """First layer heights and y+ of the wall patches (pmgui.yplus.check_case)."""
+    pmlib = _setup(args)
+    Y = pmlib.pmgui("yplus")
+    t0 = time.perf_counter()
+    try:
+        r = Y.check_case(args.case, args.time, args.target, _split_list(args.patches) or None, args.nu, log=_log)
+    except (OSError, ValueError) as exc:        # YPlusError, MeshFormatError
+        raise _err(str(exc)) from exc
+    return _jsonable({"ok": True, "kind": "yplus", **r, "ozet_tr": Y.report_text(r),
+                      "elapsed_s": round(time.perf_counter() - t0, 2)})
+
+
 def run_compare_deep(args) -> dict:
     pmlib = _setup(args)
     pk = pmlib.mesher_tool("poly_karsilastir")
@@ -453,6 +467,9 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--bins", type=int, default=10)
     ap.add_argument("--worst", type=int, default=10)
     ap.add_argument("--audit", action="store_true")
+    ap.add_argument("--time", default=None)
+    ap.add_argument("--target", type=float, default=1.0)
+    ap.add_argument("--nu", type=float, default=None)
     ap.add_argument("--a")
     ap.add_argument("--b")
     ap.add_argument("--repo")
@@ -485,6 +502,10 @@ def main(argv: list[str]) -> int:
             if not args.case:
                 raise _err("--case gerekli.")
             result = run_quality(args)
+        elif args.kind == "yplus":
+            if not args.case:
+                raise _err("--case gerekli.")
+            result = run_yplus(args)
         elif args.kind == "checkmesh":
             if not args.case:
                 raise _err("--case gerekli.")

@@ -523,3 +523,18 @@ def test_no_qt_and_no_stdout(tmp_path):
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""                       # MCP stdio akışı bozulmamalı
     assert r.stderr.strip().endswith("QT:"), r.stderr
+
+
+def test_constant_first_height_syntax(catalog):
+    """Arayüzün varsayılanı (firstHeightRel + layerConstant ...) hatasız doğrulanır; yanlış sözcük yakalanır."""
+    rel = BASE.replace("transition 0.272", "firstHeightRel 0.05")
+    good = rel + "layerConstant on lastRatio 0.4 maxGrowth 1.5 sharpEdges keep\n"
+    res = V(good, catalog)
+    assert not {"unexpected_token", "layers_value", "enum", "syntax"} & set(codes(res))
+    assert "extra_tokens" not in codes(res, "warnings")
+    assert cfgtools.parse_cfg_text(good)["layers"]["mode"] == "firstHeightRel"
+    assert "enum" in codes(V(rel + "layerConstant on sharpEdges foo\n", catalog))
+    assert "syntax" in codes(V(rel + "layerConstant on sharpEdge keep\n", catalog))
+    assert "layers_value" in codes(V(rel.replace("Rel 0.05", "Rel 0"), catalog))
+    out, _ = cfgtools.edit_cfg_text(good, set={"layers_n": 8})
+    assert "layers n 8 growth 1.2 firstHeightRel 0.05 patches wall1 walls" in out

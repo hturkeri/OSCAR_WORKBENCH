@@ -341,6 +341,9 @@ class TestLayerSettings(unittest.TestCase):
         lines = bl_settings.layer_cfg_lines(L(mode="lastRatio", firstHeight=0.01, constant=True), ["w"])
         self.assertIn("layerConstant on maxGrowth 1.5", lines)
         self.assertIn("layerConstant off", bl_settings.layer_cfg_lines(L(constant=False), ["w"]))
+        # N layers at sharp concave edges too: written only when asked for (older backends refuse the words)
+        lines = bl_settings.layer_cfg_lines(L(mode="firstHeight", constant=True, constKeepSharp=True), ["w"])
+        self.assertIn("layerConstant on lastRatio 0.4 maxGrowth 1.5 sharpEdges keep", lines)
         self.assertIn("Sabit katman", bl_settings.check_layers(L(mode="transition", constant=True), False))
         # the legacy method (chosen or forced by periodic pairs) ignores layerConstant: no block
         self.assertEqual(bl_settings.check_layers(L(mode="firstHeight", constant=True, layerMethod="legacy"), False), "")

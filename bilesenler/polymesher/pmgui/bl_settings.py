@@ -16,6 +16,8 @@ State keys (``state["layers"]``), all persisted in the project file:
   constLastRatio    - layerConstant lastRatio: last layer ~ ratio x L_b (per-column growth); 0: growth everywhere
                       (in lastRatio mode the mode's own ratio is used)
   constMaxGrowth    - layerConstant maxGrowth: upper bound of the per-column growth (0: none)
+  constKeepSharp    - layerConstant sharpEdges keep: N layers at sharp concave edges too (compressed below h1); False
+                      (default): the upper layers end there (stair).  Written only when True (older backends refuse it)
   aspectRatio       - A_1 of the aspect-ratio mode (h_1 = L_b / A_1)
   keepFirstHeight   - layerKeepFirstHeight on|off (True: keepFirstMode decides on | grow)
   keepFirstMode     - "grow" (Fluent-like: h1 kept, growth lowered, then upper layers dropped) | "on" (upper layers
@@ -32,7 +34,8 @@ LAYER_DEFAULTS = {"enabled": True, "method": "uniform", "n": 4, "growth": 1.2, "
                   "firstHeight": 0.1, "thickness": "local", "zones": [],
                   "layerMethod": "first", "mode": "firstHeightRel", "aspectRatio": 5.0, "keepFirstHeight": False,
                   "keepFirstMode": "grow", "offsetCorrection": False, "termination": "full", "blRecord": True,
-                  "firstHeightRel": 0.05, "constant": True, "constLastRatio": 0.4, "constMaxGrowth": 1.5}
+                  "firstHeightRel": 0.05, "constant": True, "constLastRatio": 0.4, "constMaxGrowth": 1.5,
+                  "constKeepSharp": False}
 
 MODES = ("transition", "aspectRatio", "firstHeight", "firstHeightRel", "lastRatio")
 CONSTANT_MODES = ("firstHeight", "firstHeightRel", "lastRatio")  # modes with one first height for the whole surface
@@ -149,6 +152,8 @@ def layer_cfg_lines(layers, zones, has_periodics=False):
                 c += f" lastRatio {layers['constLastRatio']:g}"
             if layers.get("constMaxGrowth", 0) > 0:
                 c += f" maxGrowth {layers['constMaxGrowth']:g}"
+            if layers.get("constKeepSharp", False):
+                c += " sharpEdges keep"
             out.append(c)
         if not layers.get("blRecord", True):
             out.append("blRecord off")

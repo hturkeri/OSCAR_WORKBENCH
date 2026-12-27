@@ -92,6 +92,7 @@ Başlatma komutu her zaman şu biçimdedir:
 
 - `get_mesh_result`: Bir işin veya elle çalıştırılmış bir durumun ağ sonucunu (aşamalar, kalite, BL, uyarılar) özetler. Vaka klasöründe `polymesher_tani.json` varsa kısa `tani` bloğunu da verir (aşağıda "Tanı çıktıları").
 - `check_mesh_quality`: OpenFOAM ağının kötü hücre / yüz yerlerini ve kalite ölçütlerini verir. `polymesher_tani.json` varsa ağı yeniden okumadan oradan (`source: tani_json`), yoksa ölçütleri hesaplayarak (`source: computed`; histogram ve en kötü hücreler).
+- `check_yplus`: EWT için ilk hücre yüksekliği. Hız ve boydan hedef y+ için h1 ve katman sayısı tahmini; bir vakada duvar duvar gerçek h1, çözüm varsa y+ ve bir sonraki ağ için h1 (`bilesenler/polymesher/docs/yplus_ewt.md`).
 - `get_job_result`: Tamamlanmış bir işin sonuç dosyasını getirir.
 - `compare_runs`: İki çalışmayı süre, hücre sayısı, kalite ve cfg farkı açısından karşılaştırır.
 - `list_cases`: Örnek ve kabul durumlarını, varsa son sonuçlarıyla listeler.
