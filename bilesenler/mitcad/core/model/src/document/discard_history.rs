@@ -318,6 +318,7 @@ impl<K: Kernel> Document<K> {
                 color: body.color,
                 shape,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             });
         }
         let base_bodies = if imports.is_empty() {

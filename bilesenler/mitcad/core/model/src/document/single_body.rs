@@ -223,6 +223,7 @@ impl<K: Kernel> Document<K> {
             color: None,
             shape,
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }])?;
         let mut design = DocState::default();
         design

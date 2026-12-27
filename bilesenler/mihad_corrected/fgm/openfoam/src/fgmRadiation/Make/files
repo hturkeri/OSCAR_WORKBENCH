@@ -1,0 +1,3 @@
+wsggP1.C
+
+LIB = $(FOAM_USER_LIBBIN)/libfgmRadiation

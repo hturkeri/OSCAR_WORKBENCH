@@ -388,6 +388,8 @@ class InitializationPage(TaskPage):
         f.addRow("Y Velocity [m/s]", self.uy)
         self.uz_lbl = QLabel("Z Velocity [m/s]")
         f.addRow(self.uz_lbl, self.uz)
+        self.vf = NumEdit(0.0)
+        f.addRow("Liquid Volume Fraction", self.vf)
         self.fm = NumEdit(0.0)
         f.addRow("Mean Mixture Fraction", self.fm)
         self.fv = NumEdit(0.0)
@@ -420,7 +422,7 @@ class InitializationPage(TaskPage):
         self.status_case = None
         self.cfrom.activated.connect(self.compute_from)
         for w in (self.pg, self.ux, self.uy, self.uz,
-                  self.fm, self.fv, self.pc):
+                  self.vf, self.fm, self.fv, self.pc):
             w.valueChanged.connect(self.changed)
         self.hyb.toggled.connect(self.changed)
 
@@ -450,6 +452,8 @@ class InitializationPage(TaskPage):
         self.ux.setValue(i.velocity[0])
         self.uy.setValue(i.velocity[1])
         self.uz.setValue(i.velocity[2])
+        self.vf.setValue(i.volume_fraction)
+        self.form.setRowVisible(self.vf, self.m.models.vof_on)
         self.fm.setValue(i.mixture_fraction)
         self.fv.setValue(i.mixture_variance)
         self.pc.setValue(i.progress)
@@ -477,6 +481,7 @@ class InitializationPage(TaskPage):
         i.compute_from = self.cfrom.currentData() or "all-zones"
         i.gauge_pressure = self.pg.value()
         i.velocity = [self.ux.value(), self.uy.value(), self.uz.value()]
+        i.volume_fraction = min(max(self.vf.value(), 0.0), 1.0)
         i.mixture_fraction = min(max(self.fm.value(), 0.0), 1.0)
         i.mixture_variance = max(self.fv.value(), 0.0)
         i.progress = min(max(self.pc.value(), 0.0), 1.0)
@@ -603,6 +608,9 @@ class RunPage(TaskPage):
         f.addRow("Max Iterations/Time Step", self.maxit)
         self.maxco = NumEdit(1.0)
         f.addRow("Max Courant Number", self.maxco)
+        self.maxalpha = NumEdit(1.0)
+        self.maxalpha.setToolTip("maxAlphaCo: Courant number limit in the interface cells")
+        f.addRow("Max Interface Courant Number", self.maxalpha)
         self.maxdt = NumEdit(1.0)
         f.addRow("Max Time Step Size [s]", self.maxdt)
         self.rep_t = QSpinBox()
@@ -631,7 +639,7 @@ class RunPage(TaskPage):
         self.lay.addLayout(row)
         for w in (self.cores, self.n_iter, self.rep_s, self.nts, self.maxit, self.rep_t):
             w.valueChanged.connect(self.changed)
-        for w in (self.dt, self.maxco, self.maxdt):
+        for w in (self.dt, self.maxco, self.maxalpha, self.maxdt):
             w.valueChanged.connect(self.changed)
         self.method.currentIndexChanged.connect(self.changed)
 
@@ -652,6 +660,8 @@ class RunPage(TaskPage):
         ad = r.adaptive
         self.trans.layout().setRowVisible(self.maxco, ad)
         self.trans.layout().setRowVisible(self.maxdt, ad)
+        self.trans.layout().setRowVisible(self.maxalpha, ad and self.m.models.vof_on)
+        self.maxalpha.setValue(self.m.models.vof.max_alpha_courant)
         self.maxco.setValue(r.max_courant)
         self.maxdt.setValue(r.max_delta_t)
         w = self.mw.writer()
@@ -672,9 +682,11 @@ class RunPage(TaskPage):
         r.max_iter_per_step = self.maxit.value()
         r.max_courant = self.maxco.value()
         r.max_delta_t = self.maxdt.value()
+        self.m.models.vof.max_alpha_courant = self.maxalpha.value()
         ad = r.adaptive
         self.trans.layout().setRowVisible(self.maxco, ad)
         self.trans.layout().setRowVisible(self.maxdt, ad)
+        self.trans.layout().setRowVisible(self.maxalpha, ad and self.m.models.vof_on)
 
     def set_running(self, running: bool):
         self.cores.setEnabled(not running)

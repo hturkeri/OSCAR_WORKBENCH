@@ -163,7 +163,8 @@ use mitcad_model::datum::{
     CurveGeometry, PathParameter, PathPoint, SurfaceGeometry, SurfacePoint, Vec3,
 };
 use mitcad_model::exchange::{
-    ExportBody, ExportFormat, ExportOptions, FaceColor, LengthUnit, ReadOptions, StepSchema,
+    ExportBody, ExportFormat, ExportOptions, FaceColor, FaceLabel, LengthUnit, ReadOptions,
+    StepSchema,
 };
 use mitcad_model::topo::FaceBoundaryRef;
 use mitcad_model::{BodyKind, ImportBody};
@@ -662,6 +663,14 @@ impl Kernel for OcctKernel {
                     .map(|f| FaceColor {
                         face: f.face,
                         color: f.color,
+                    })
+                    .collect(),
+                face_names: info
+                    .face_names
+                    .into_iter()
+                    .map(|f| FaceLabel {
+                        face: f.face,
+                        name: f.name,
                     })
                     .collect(),
             })
@@ -2911,6 +2920,14 @@ impl Kernel for OcctKernel {
                     .map(|f| FaceColor {
                         face: f.face,
                         color: f.color,
+                    })
+                    .collect(),
+                face_names: info
+                    .face_names
+                    .into_iter()
+                    .map(|f| FaceLabel {
+                        face: f.face,
+                        name: f.name,
                     })
                     .collect(),
             })

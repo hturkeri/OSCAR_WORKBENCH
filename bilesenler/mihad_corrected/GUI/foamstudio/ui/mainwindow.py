@@ -20,8 +20,8 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QSplitter, QStackedWidget, 
                                QInputDialog, QCheckBox, QApplication, QStatusBar)
 
 from .. import __version__, APP_TITLE
-from ..core import cht, polymesh, solidprops
-from ..core.casewriter import CaseWriter, STOP_FILE
+from ..core import cht, emissions, polymesh, radiation, solidprops, soot, vof
+from ..core.casewriter import CaseWriter, MADABHUSHI_LIBRARY, STOP_FILE
 from ..core.decomposition import transfer_environment
 from ..core.meshreplace import install_mesh, result_paths
 from ..core.dictio import set_entry_in_file, foam_file
@@ -30,7 +30,8 @@ from ..core.foamenv import FoamInstallation, to_native_path, find_paraview
 from ..core.integrals import (surface_report, volume_report, mesh_statistics, fluent_table,
                               SURFACE_REPORTS, VOLUME_REPORTS)
 from ..core.logparse import TIME_HEADER, SolverLogParser, ordered_labels, table_header, table_row
-from ..core.model import (STOCK_CHT_SOLVERS, CaseModel, BoundaryCondition, CellZone, Material, ReportDefinition,
+from ..core.model import (IGNITION_SOLVERS, SIMPLE_SPRAY_SOLVERS, STOCK_CHT_SOLVERS, CaseModel,
+                          BoundaryCondition, CellZone, Material, ReportDefinition,
                           PROJECT_FILE, guess_zone_type)
 from ..core.postfields import PostContext, compute, quantity
 from ..core.runner import FoamRunner, FoamJob
@@ -317,6 +318,7 @@ class MainWindow(FGMActions, QMainWindow):
         g.add_button("Energy...", "energy", lambda: self.edit_model("energy"))
         g.add_button("Viscous...", "viscous", lambda: self.edit_model("viscous"))
         g.add_button("Radiation...", "light", lambda: self.edit_model("radiation"))
+        g.add_button("Soot...", "models", lambda: self.edit_model("soot"))
         g.add_button("Multiphase...", "models", lambda: self.edit_model("multiphase"))
         g.add_button("Species...", "flame", lambda: self.edit_model("species"))
         g.add_button("Discrete Phase...", "spray", lambda: self.edit_model("dpm"))
@@ -327,6 +329,7 @@ class MainWindow(FGMActions, QMainWindow):
         g.add_button("Calculate PDF Table", "table", lambda: self._fgm_ribbon("pdf"))
         g.add_button("FGM + PDF", "run", lambda: self._fgm_ribbon("both"))
         g.add_button("Import PDF Table...", "import", lambda: self._fgm_ribbon("import"))
+        g.add_button("Emissions...", "flame", lambda: self.edit_model("emissions"))
         g.add_button("Display FGM...", "xyplot", lambda: self.fgm_display("fgm"))
         g.add_button("Display PDF Table...", "xyplot", lambda: self.fgm_display("pdf"))
         g.add_button("Spark Ignition...", "light", lambda: self.edit_model("ignition"))
@@ -428,6 +431,10 @@ class MainWindow(FGMActions, QMainWindow):
                        windows=self.inst.windows_binaries if self.inst else True,
                        patch_area=self._patch_area)
         w.live_lib = bool(self.inst and self.inst.has_lib("oscarLive"))
+        w.emissions_lib = self.inst.has_lib(emissions.LIBRARY) if self.inst else None
+        w.radiation_lib = self.inst.has_lib(radiation.LIBRARY) if self.inst else None
+        w.madabhushi_lib = self.inst.has_lib(MADABHUSHI_LIBRARY) if self.inst else None
+        w.soot_lib = self.inst.has_lib(soot.LIBRARY) if self.inst else None
         return w
 
     def _patch_area(self, name):
@@ -514,9 +521,9 @@ class MainWindow(FGMActions, QMainWindow):
     def _outline_clicked(self, key: str):
         mapping = {"setup": "general", "solution": "methods", "results": "graphics",
                    "energy": "models", "viscous": "models", "multiphase": "models",
-                   "radiation": "models", "species": "models", "dpm": "models",
+                   "radiation": "models", "soot": "models", "species": "models", "dpm": "models",
                    "injections": "models",
-                   "ignition": "models",
+                   "ignition": "models", "emissions": "models",
                    "materials-fluid": "materials", "materials-solid": "materials",
                    "operating": "cellzones", "residuals": "monitors",
                    "report-plots": "monitors", "graphics-mesh": "graphics",
@@ -547,7 +554,8 @@ class MainWindow(FGMActions, QMainWindow):
         self.show_page(mapping.get(key, key))
 
     def _outline_double(self, key: str):
-        if key in ("energy", "viscous", "multiphase", "radiation", "species", "dpm", "ignition"):
+        if key in ("energy", "viscous", "multiphase", "radiation", "soot", "species", "dpm",
+                   "ignition", "emissions"):
             self.edit_model(key)
         elif key == "injections":
             self.edit_injections()
@@ -887,13 +895,25 @@ class MainWindow(FGMActions, QMainWindow):
             f = self.model.models.fgm
             add("constant/fgmProperties", "fgmProperties",
                 {"table": Raw('"constant/fgmTable"'), "Sct": f.sct,
-                 "varianceDissipation": f.variance_dissipation}, loc="constant")
+                 "varianceDissipation": f.variance_dissipation,
+                 **({"progressVariance": "yes"} if f.progress_variance else {}),
+                 **({"mixingRateConstant": f.mixing_rate_constant} if f.mixing_rate_constant > 0 else {}),
+                 **({"evaporationEnthalpy": f.evaporation_enthalpy}
+                    if w.spray and f.evaporation_enthalpy > 0 else {})}, loc="constant")
+            if w.radiation_on:
+                add("constant/radiationProperties", "radiationProperties",
+                    radiation.properties(self.model), loc="constant")
+                add("constant/boundaryRadiationProperties", "boundaryRadiationProperties",
+                    radiation.boundary_properties(w), loc="constant")
             if w.spray:
                 add("constant/sprayCloudProperties", "sprayCloudProperties",
                     w.spray_cloud_properties(), loc="constant")
-            if w.solver == "simpleSprayFGMFOAM":
+            if w.solver in IGNITION_SOLVERS:
                 add("constant/fgmIgnitionProperties", "fgmIgnitionProperties",
                     w.ignition_properties(), loc="constant")
+        elif w.vof_on:
+            add("constant/transportProperties", "transportProperties",
+                vof.transport_properties(self.model), loc="constant")
         elif w.incompressible:
             add("constant/transportProperties", "transportProperties",
                 {"transportModel": "Newtonian", "nu": f"{self.model.fluid.nu:.10g}"},
@@ -1307,6 +1327,13 @@ class MainWindow(FGMActions, QMainWindow):
                 nu=mu / rho if mu is not None and rho else float("nan"),
                 cp=cp if cp is not None else float("nan"),
                 operating_pressure=self.model.general.operating_pressure)
+        elif w.vof_on:
+            try:
+                mat, phases = w.mat, vof.phase_values(self.model)
+            except ValueError:                  # a phase material was deleted: Check Case says so
+                phases = (mat.density, mat.mu) * 2
+            self.graphics.ctx = PostContext(incompressible=False, rho=mat.density, nu=mat.nu,
+                phases=phases, operating_pressure=self.model.general.operating_pressure)
         else:
             self.graphics.ctx = PostContext(incompressible=w.incompressible, rho=mat.density,
                 nu=w.nu_ref(), operating_pressure=self.model.general.operating_pressure, cp=mat.cp)
@@ -1474,6 +1501,10 @@ class MainWindow(FGMActions, QMainWindow):
             dlg.body.addWidget(cb)
             if dlg.exec():
                 old = self.writer().solver
+                if cb.isChecked() and self.model.models.vof_on:
+                    QMessageBox.information(self, "Energy", "The Volume of Fluid model is "
+                                            "isothermal. Switch Multiphase off first.")
+                    return
                 if not cb.isChecked() and self.model.models.fgm_on:
                     QMessageBox.information(self, "Energy", "The FGM species model needs the "
                                             "energy equation (absolute enthalpy ha). Switch the "
@@ -1494,8 +1525,16 @@ class MainWindow(FGMActions, QMainWindow):
             self.edit_species()
         elif key == "dpm":
             self.edit_dpm()
+        elif key == "multiphase":
+            self.edit_multiphase()
+        elif key == "radiation":
+            self.edit_radiation()
+        elif key == "soot":
+            self.edit_soot()
         elif key == "ignition":
             self.edit_ignition()
+        elif key == "emissions":
+            self.edit_emissions()
         elif key == "viscous":
             dlg = ViscousDialog(self.model.models.viscous, self.model.models.energy, self,
                                 fgm=self.model.models.fgm_on)
@@ -1507,15 +1546,86 @@ class MainWindow(FGMActions, QMainWindow):
                 self.refresh_all()
         else:
             QMessageBox.information(self, "Models", f"The {key} model is not available in this "
-                                                    "version of FoamStudio.\nRadiation and "
-                                                    "multiphase (VOF) are planned.")
+                                                    "version of FoamStudio.")
+
+    def edit_emissions(self):
+        from .dialogs.emissions_dialog import EmissionsDialog
+        w = self.writer()
+        dlg = EmissionsDialog(w, self, self.case_dir)
+        if not dlg.exec():
+            return
+        e = self.model.models.emissions = dlg.result()
+        names = [n for on, n in ((e.no, "NOx"), (e.co, "CO")) if on]
+        self.console.write(f"Emissions: {', '.join(names) or 'off'}")
+        if e.enabled:
+            for level, text in emissions.check(w):
+                (self.console.error if level == "error" else self.console.warn
+                 if level == "warning" else self.console.write)(text)
+        self.set_dirty()
+        self.refresh_all()
+
+    def edit_soot(self):
+        from .dialogs.soot_dialog import SootDialog
+        w = self.writer()
+        dlg = SootDialog(w, self)
+        if not dlg.exec():
+            return
+        model = self.model.models.soot = dlg.result()
+        self.console.write(f"Soot: {'Moss-Brookes' if model.enabled else 'off'}")
+        if model.enabled:
+            for level, text in soot.check(w):
+                (self.console.error if level == "error" else self.console.warn
+                 if level == "warning" else self.console.write)(text)
+        self.set_dirty()
+        self.refresh_all()
+
+    def edit_radiation(self):
+        from .dialogs.radiation_dialog import RadiationDialog
+        w = self.writer()
+        dlg = RadiationDialog(w, self)
+        if not dlg.exec():
+            return
+        mm = self.model.models
+        mm.radiation, mm.wsgg = dlg.result()
+        self.console.write(f"Radiation: {'WSGG, CO2 + H2O (P1)' if mm.radiation_on else 'off'}")
+        if mm.radiation_on:
+            for level, text in radiation.check(w):
+                (self.console.error if level == "error" else self.console.warn
+                 if level == "warning" else self.console.write)(text)
+        self.set_dirty()
+        self.refresh_all()
+
+    def edit_multiphase(self):
+        from .dialogs.multiphase_dialog import MultiphaseDialog
+        m = self.model
+        dlg = MultiphaseDialog(m, self)
+        if not dlg.exec():
+            return
+        old = self.writer().solver
+        was_on = m.models.vof_on
+        m.models.vof = dlg.result()
+        if dlg.vof_on:
+            recommended = not was_on and dlg.recommended.isChecked()
+            vof.enable(m, recommended)
+            v = m.models.vof
+            self.console.write(f"Multiphase: Volume of Fluid, liquid = {v.liquid}, "
+                               f"gas = {v.gas}, surface tension {v.surface_tension:g} N/m"
+                               + (" (transient run and recommended solution settings applied)"
+                                  if recommended else ""))
+        elif was_on:
+            vof.disable(m)
+            self.console.write("Multiphase: off. The run stays transient.")
+        self.solver_family_changed(old)
+        self.set_dirty()
+        self.refresh_all()
 
     def solver_family_changed(self, old: str):
         new = self.writer().solver
         if new != old:
             self.console.write(f"MiHAD CFD application: {old} -> {new}", "#2f5f8f")
             fam = lambda s: "cht" if s.startswith("chtMultiRegion") else (
-                "buoyant" if s.startswith("buoyant") else "rho" if s.startswith("rho") else "inc")
+                "buoyant" if s.startswith("buoyant") else "rho" if s.startswith("rho") else
+                "vof" if s == vof.SOLVER else "inc")
             if fam(new) != fam(old):
                 self.apply_recommended_controls(announce=True)
         self.refresh_all()
@@ -1602,6 +1712,8 @@ class MainWindow(FGMActions, QMainWindow):
             for b in self.model.boundaries:
                 if b.wall_material == old_name:
                     b.wall_material = new.name
+            v = self.model.models.vof
+            v.liquid, v.gas = (new.name if n == old_name else n for n in (v.liquid, v.gas))
         for z in self.model.cell_zones:
             if z.is_solid and z.material == new.name:
                 z.material_assumed = False
@@ -1672,7 +1784,9 @@ class MainWindow(FGMActions, QMainWindow):
                              shadow=shadow.name if shadow else "", solids=self._solid_material,
                              edit_solid=self.edit_solid_material,
                              fgm=self.model.models.fgm_on and not solid, table=self.fgm_table(),
-                             dpm=None if solid else self.model.models.dpm, solid=solid)
+                             dpm=None if solid else self.model.models.dpm, solid=solid,
+                             vof=self.model.models.vof if self.model.models.vof_on else None,
+                             radiation=self.model.models.radiation_on and not solid)
         if dlg.exec():
             idx = self.model.boundaries.index(b)
             self.model.boundaries[idx] = new = dlg.result()
@@ -1796,6 +1910,7 @@ class MainWindow(FGMActions, QMainWindow):
             i.mixture_fraction = b.mixture_fraction
             i.mixture_variance = b.mixture_variance
             i.progress = b.progress
+            i.volume_fraction = vof.fraction(b)
         self.console.write(f"Initial values computed from zone {name}: U = {i.velocity}, "
                            f"T = {i.temperature:g}")
         self.set_dirty()
@@ -1919,6 +2034,8 @@ class MainWindow(FGMActions, QMainWindow):
                 fields.append(("T", "Temperature (solid regions) [K]"))
         elif self.model.models.energy:
             fields.insert(0, ("T", "Temperature [K]"))
+        elif w.vof_on:
+            fields.insert(0, (vof.ALPHA, "Volume Fraction (liquid)"))
         for f in w.turbulence_fields():
             if f != "nut":
                 fields.append((f, f))
@@ -1984,12 +2101,24 @@ class MainWindow(FGMActions, QMainWindow):
                                     "The selected executable does not advertise coupledProgressSource. "
                                     "Select the updated v2106 reactingFGMFoam before running.")
                 return
+        if self.model.models.species == "fgm":
+            from ..core.fgmlink import missing_burning_options
+            unknown = missing_burning_options(self.model.models.fgm, self.inst.exe(w.solver))
+            if unknown:
+                QMessageBox.warning(self, "Calculate",
+                                    f"{w.solver} was built without {', '.join(unknown)} and would ignore it. "
+                                    "Install the updated solver, or set the value to 0 under "
+                                    "Models > Species > Premix.")
+                return
         missing = [name for name in required if not self.inst.has_app(name)]
         if missing:
             hint = ""
             if w.solver in STOCK_CHT_SOLVERS and w.solver in missing:
                 hint = ("\n\nchtMultiRegionSimpleFoam and chtMultiRegionFoam are the original "
                         "OpenFOAM v2106 programs: copy them into the openfoam/bin folder.")
+            if vof.SOLVER in missing:
+                hint = ("\n\ninterFoam (Multiphase > Volume of Fluid) is the original OpenFOAM "
+                        "v2106 program: copy interFoam.exe into the openfoam/bin folder.")
             QMessageBox.warning(self, "Calculate", f"Missing MiHAD CFD tools: {', '.join(missing)}{hint}")
             return
         errs = [t for lv, t in w.check() if lv == "error"]
@@ -2005,6 +2134,7 @@ class MainWindow(FGMActions, QMainWindow):
         boundary_changed = self.bc_changed_since_run
         if baseline is not None:
             boundary_changed = w.restart_field_signature() != baseline
+        boundary_changed = boundary_changed or radiation.missing_in_processors(w)
         if w.restart_time is not None and boundary_changed:
             root_writer = self.writer()
             if root_writer.latest_time() >= float(w.restart_time):
@@ -2045,6 +2175,8 @@ class MainWindow(FGMActions, QMainWindow):
             elif w.restart_time is None and self.bc_changed_since_run:
                 w.apply_patch_types()
                 w.update_boundary_conditions(tdir)
+            if w.restart_time is None and radiation.ensure_field(w, tdir):
+                self.console.write(f"Radiation: start field G created in time {tdir}.")
             restored = w.ensure_carrier_restart_templates()
             if restored:
                 self.console.write(f"Restored {len(restored)} missing carrier initialization templates; restart fields preserved.")
@@ -2078,7 +2210,7 @@ class MainWindow(FGMActions, QMainWindow):
         self._live_snapshot = None
         # Detect support in the selected native binary so older installations
         # retain their existing write-and-stop behavior.
-        if self.inst.windows_binaries and w.solver in {"simpleSprayFGMFOAM", "sprayFGMFoam"}:
+        if self.inst.windows_binaries and w.solver in {*SIMPLE_SPRAY_SOLVERS, "sprayFGMFoam"}:
             try:
                 binary = self.inst.exe(w.solver).read_bytes()
                 self._memory_pause = b"oscarMemoryPause" in binary
@@ -2449,7 +2581,7 @@ class MainWindow(FGMActions, QMainWindow):
             return "Mass Flow Rate [kg/s]"
         return {"p": "Static Pressure (gauge) [Pa]", "T": "Temperature [K]",
                 "U": "Velocity Magnitude [m/s]", "k": "k [m2/s2]", "rho": "Density [kg/m3]",
-                "p_rgh": "p_rgh [Pa]"}.get(rep.quantity, rep.quantity)
+                "p_rgh": "p_rgh [Pa]", vof.ALPHA: "Volume Fraction (liquid)"}.get(rep.quantity, rep.quantity)
 
     def _report_display_value(self, rep, vals: list[float]) -> float:
         w = self.writer()
@@ -2463,7 +2595,7 @@ class MainWindow(FGMActions, QMainWindow):
             # Fluent convention: positive into the domain (OpenFOAM phi is outward)
             return -v * (self.model.fluid.density if w.incompressible else 1.0)
         if rep.quantity == "p" and rep.operation not in ("integral",):
-            return v * self.model.fluid.density if w.incompressible else \
+            return v * self.model.fluid.density if w.incompressible else v if w.vof_on else \
                 v - self.model.general.operating_pressure
         return v
 

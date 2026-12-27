@@ -64,6 +64,11 @@ Python 3.12 x64, kilitli paketler ve Inno Setup 6 gereklidir. Proje kökünde ö
 | Energy açık | `rhoSimpleFoam` / `rhoPimpleFoam` (heRhoThermo, mutlak p) |
 | Energy + Gravity | `buoyantSimpleFoam` / `buoyantPimpleFoam` (p_rgh) |
 | Density-Based | `rhoCentralFoam` (hePsiThermo, ideal gaz) |
+| Radiation > WSGG (P1) | çözücü değişmez; `radiationProperties` (`wsggP1`), `G` ve `libfgmRadiation` yazılır (`core/radiation.py`, ayrıntı `docs/KULLANIM.md` 5i) |
+| Soot > Moss-Brookes | çözücü değişmez; `controlDict` içine `fgmSoot` fonksiyon nesnesi ve `libfgmSoot` yazılır (`core/soot.py`, ayrıntı `docs/KULLANIM.md` 5j) |
+| Sprey duvar filmi (DPM: wall-film) | `sprayCloudProperties` içine `surfaceFilmModel fgmWallFilm` yazılır (`core/wallfilm.py`, ayrıntı `docs/KULLANIM.md` 5l) |
+| Emissions (NOx, CO) | çözücü değişmez; `controlDict` içine `fgmEmissions` ve `libfgmEmissions` yazılır (`core/emissions.py`, ayrıntı `docs/KULLANIM.md` 5k) |
+| Multiphase > Volume of Fluid | `interFoam` (zamana bağlı, sıvı + gaz, p_rgh; `core/vof.py`, ayrıntı `docs/KULLANIM.md` 5h) |
 
 Yoğunluk: constant → `rhoConst`, ideal-gas → `perfectGas`, incompressible-ideal-gas →
 `incompressiblePerfectGas`, boussinesq → `Boussinesq`. Viskozite: constant (`const`, Pr = cp·μ/k)
@@ -151,8 +156,10 @@ General sayfasında (FGM açıkken) ve Species diyaloğunda **OpenFOAM FGM Solve
 | Auto | Steady → `simpleSprayFGMFOAM`; Transient + DPM → `sprayFGMFoam`; Transient → `reactingFGMFoam` | | |
 | reactingFGMFoam | geçici, PIMPLE | Transient | yok |
 | simpleSprayFGMFOAM | kararlı SIMPLE (DPM kapalıysa gaz yanması; spark ignition burada) | Steady | var |
+| rhoSimpleSprayFGMFOAM | `simpleSprayFGMFOAM` ile aynı döngü ve denklemler; yoğunluk rhoThermo içinde tutulur (`correctRho`). `SIMPLE` içine `pMin` / `pMax` yazılırsa basıncı sınırlar | Steady | var |
 | sprayFGMFoam | geçici PIMPLE + sprey | Transient | var |
-| chtMultiRegion*FGMFoam | çok bölgeli CHT | — | listede görünür; çok bölgeli vaka kurulumu bu sürümde yok (Check Case açıklar) |
+| chtMultiRegionSimpleSprayFGMFoam | gaz + metal (CHT); spark ignition gaz bölgesinde | Steady | var |
+| chtMultiRegionReactingFGMFoam | gaz + metal (CHT); spark ignition gaz bölgesinde | Transient | yok |
 
 Solver seçilince Time (steady/transient) ona göre ayarlanır ve önerilen under-relaxation
 değerleri yazılır (steady FGM: p 0.3, U 0.5, ha 0.5, ρ 0.7, Zmean/Zvar/C 0.5).
@@ -165,7 +172,7 @@ Konsoldaki residual tablosu Fluent adlarını kullanır: `fmean`, `fvar`, `premi
   her SIMPLE iterasyonu sprey zamanını *Particle Time Step Size* kadar ilerletir.
 * Fiziksel modeller: küresel sürükleme, Ranz-Marshall ısı transferi, buharlaşma
   (`liquidEvaporation` / `liquidEvaporationBoil`), parçalanma (Reitz-Diwakar, KHRT, TAB,
-  Pilch-Erdman), duvar: escape / reflect (rebound) / trap (stick).
+  Pilch-Erdman, çapraz akımdaki sıvı jeti için Madabhushi: `docs/KULLANIM.md` 5m), duvar: escape / reflect (rebound) / trap (stick).
 * Enjeksiyon (Set Injection Properties): cone (dolu / içi boş koni), konum, eksen, hız, iç/dış yarı
   açı, sıcaklık, toplam debi, başlangıç/bitiş zamanı, uniform ya da Rosin-Rammler çap dağılımı,
   parsel sayısı. Malzeme OpenFOAM `liquidProperties` adıdır (C7H16, C12H26, CH3OH, C2H5OH, ...).
@@ -257,11 +264,12 @@ yapıldı (paketin kendi doğrulaması gibi). **Yerel Windows 11 üzerinde çal�
 
 ## 8. Bilinen sınırlar (bu sürüm)
 
-* Radiation, Multiphase (VOF), CHT (çok bölgeli katı-akışkan; FGM CHT solverları dahil), MRF,
-  porous zone, dinamik ağ arayüzde yok (ağaçta "Off" ve gri görünür). Yanma yalnız FGM ile;
+* Radiation yalnız FGM ile, `simpleSprayFGMFOAM`, `rhoSimpleSprayFGMFOAM` ve `sprayFGMFoam` çözücülerindedir (CO2 + H2O).
+* MRF, porous zone, dinamik ağ arayüzde yok (ağaçta "Off" ve gri görünür). Yanma yalnız FGM ile;
   species transport / non-premixed / premixed modelleri yok.
 * FGM: tek basınçlı tablo (±%5), sıfırdan farklı ısı akısı/convection duvarı yok, sprey tek bileşenli
-  sıvı ve yalnız cone enjeksiyonu; spark ignition yalnız simpleSprayFGMFOAM'da. Steady FGM'de sıcak
+  sıvı ve yalnız cone enjeksiyonu; spark ignition `simpleSprayFGMFOAM`, `rhoSimpleSprayFGMFOAM` ve iki CHT FGM çözücüsünde
+  (`sprayFGMFoam` ve `reactingFGMFoam`'da yok). Steady FGM'de sıcak
   başlangıç alanı ile soğuk giriş ilk iterasyonlarda basınç toleransını aşabilir: soğuk başlatıp
   Patch > Progress Variable ile ateşleyin ya da transient (reactingFGMFoam) başlayın.
 * FoamStudio içinden paralel çözüm yok (MS-MPI'li pakette Run-FGM.bat kullanılabilir). Ağ üretimi

@@ -2,13 +2,13 @@
  "catalog_version": 1,
  "release_version": "v34.0",
  "source": {
-  "cpp_sha256": "5e0ec47ef68aed0642055ed15c85dcddce54f3fcdc5927a90ac2a3092e209047",
+  "cpp_sha256": "6c47dcaa5b0bac6f0d51164992e916a1b1952c943eb429f489f31e2604fe1c8d",
   "from_snapshot": false,
-  "inputs_digest": "3c1f2dfb0fd7b627f3eb1f65919bcc35f42dd5280cc9c3637038a0acccb07003"
+  "inputs_digest": "f8a9ccb78d12aa06dbe0114050d5630292a64c58012a3028d95fda1644162b10"
  },
  "stats": {
-  "total": 196,
-  "readConfig": 144,
+  "total": 197,
+  "readConfig": 145,
   "pm_captrans": 18,
   "pm_dual": 34
  },
@@ -1016,6 +1016,31 @@
    "min_exclusive": false,
    "max_exclusive": false,
    "doc_en": "",
+   "doc_tr_tooltip": "",
+   "doc_tr_derleme": "",
+   "affects_unclassified": true
+  },
+  {
+   "key": "concaveFix",
+   "syntax": "concaveFix on|off",
+   "default": "on",
+   "default_note_tr": "",
+   "values": [
+    "on",
+    "off"
+   ],
+   "type": "onoff",
+   "category": "volume",
+   "since": null,
+   "affects": "all",
+   "gui_exposed": false,
+   "recognised_by": "readConfig",
+   "legacy": false,
+   "min": null,
+   "max": null,
+   "min_exclusive": false,
+   "max_exclusive": false,
+   "doc_en": "concaveFix on concave cells of the final mesh (OpenFOAM's face plane test) that the Review15-20 engine left: two faces between the same two cells that lie in one plane become one, and points of core cells move while the faces around them stay good (pm_convex.hpp, docs/icbukey_hucre.md)",
    "doc_tr_tooltip": "",
    "doc_tr_derleme": "",
    "affects_unclassified": true

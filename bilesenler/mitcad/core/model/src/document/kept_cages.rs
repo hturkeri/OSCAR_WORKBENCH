@@ -57,6 +57,7 @@ mod tests {
                     color: None,
                     shape: MockShape::imported("sheet", 1),
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 }])
             })
             .unwrap();

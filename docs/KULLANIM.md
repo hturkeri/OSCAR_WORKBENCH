@@ -563,9 +563,129 @@ MiHAD Corrected Kurulum hücresi çok bölgeli ağı (5f) kendisi tanır. MiHAD 
 4. **Solution Controls > CHT Coupling Sweeps**: bir iterasyonda ya da zaman adımında gaz ile metal arasındaki tekrar sayısı.
 5. Hesap, bütün bölgeler yakınsayınca durur. Raporlar, konturlar ve Patch metal bölgelerde de çalışır.
 
+FGM ile ateşleme: Combustion (FGM) > Spark Ignition... ayarı iki FGM çözücüsünde de çalışır ve yalnız gaz bölgesine uygulanır
+(`constant/<gaz bölgesi>/fgmIgnitionProperties`). Durağan çözücüde her iterasyon bir parçacık zaman adımıdır; başlangıç ve süre bu
+adımla sayılır, ateşleme açıkken artık ölçütüyle durdurma kapalıdır. Zamana bağlı çözücüde süreler gerçek zamandır. Orada çekirdek
+"Rise Time" boyunca kademeli ısınır (0 = sürenin yarısı), çünkü ısınan gazın genleşmeye zamanı olmalıdır. Süre çok kısaysa Check Case uyarır.
+
 Sınırlar: Fluent'teki Shell Conduction, yöne bağlı iletkenlik ve hareketli katı bölge yoktur. Önceki sonuçtan başlatma ve iterasyon ortalaması çok bölgeli vakada yoktur. Bölge içi ışınım çözülmez. FGM'de duvar ısı
 akısı yalnız metal tarafında raporlanır. Zamana bağlı CHT çözücüsünde damlacık yoktur. Standart iki çözücünün `.exe`
 dosyaları kurulumda yoksa pencere bunu bildirir.
+
+## 5h. Sıvı ve gazı birlikte çözme (VOF, simpleks enjektör)
+
+MiHAD penceresinde **Setup > Models > Multiphase > Volume of Fluid** sıvı ile gazın ayrıldığı yüzeyi izler ve zamana bağlı
+`interFoam` çözücüsünü (OpenFOAM v2106) seçer. Yalnız MiHAD Corrected'dadır.
+
+1. **Materials**: sıvıyı ve gazı sabit yoğunluk ve viskoziteyle tanımlayın.
+2. **Models > Multiphase**: *Liquid* ve *Gas* malzemelerini ve yüzey gerilimini seçin. *Wall Adhesion* açılırsa her duvarın
+   *Multiphase* sekmesindeki temas açısı kullanılır; kapalıyken 90 derecedir. *Apply the recommended transient solution
+   settings* işaretliyse simpleks enjektör doğrulamasının ayarları yazılır: PISO, 3 basınç düzeltmesi, ikinci derece momentum,
+   Courant sınırı 1, en büyük zaman adımı 1e-4 s.
+3. **Boundary Conditions > Multiphase**: girişte sıvı hacim oranı (1 = yalnız sıvı), çıkışta geri dönen akışın oranı.
+   *Mass-Flow Inlet* debisi, girilen karışımın yoğunluğuyla hacimsel debiye çevrilir.
+4. **Initialization**: başlangıçtaki sıvı hacim oranı. Giriş kanalını sıvıyla doldurmak için **Patch...** içinde
+   *Volume Fraction (liquid)* seçin.
+5. **Run Calculation**: *Max Interface Courant Number* yalnız ara yüzey hücrelerini sınırlar.
+6. **Results**: *Phases > Volume Fraction (liquid)* ve *Density (VOF mixture)*. Basınçlar göreli (gauge) ve Pa'dır.
+
+Enjektör için öneriler: türbülans modeli olarak **Realizable k-epsilon** seçin. SST k-omega hava çekirdeğini yok etti. Giriş
+kanalında ağın dik olmama açısını 55 derece dolayında tutun; 78 dereceye çıkan ağda Cd %8 düşük çıktı. Ortalamayı ancak akış
+oturduktan sonra (doğrulama vakasında yaklaşık 200 ms) alın.
+
+Sınırlar: Energy, FGM, damlacık, çok bölgeli (CHT) ağ ve yoğunluk tabanlı çözücüyle birlikte kullanılamaz. Buharlaşma, faz
+değişimi ve sıkıştırılabilirlik yoktur. `interFoam.exe` kurulumun `openfoam\bin` klasöründe yoksa Calculate bunu bildirir.
+
+## 5i. Gaz ışınımı (WSGG)
+
+MiHAD penceresinde **Setup > Models > Radiation > WSGG, CO2 + H2O (P1)** alev gazının ışınımla ısı kaybını hesaplar. Yalnız
+MiHAD Corrected'dadır ve FGM tablosu ister; çözücü `simpleSprayFGMFOAM`,
+`rhoSimpleSprayFGMFOAM` ya da `sprayFGMFoam` olmalıdır.
+
+1. **Models > Radiation**: *Minimum Absorption Coefficient* CO2 ve H2O bulunmayan havada denklemi çözülebilir tutar
+   (0,001 1/m bırakın). İkinci seçenek gazın net kaybını (W) her iterasyonda çözücü günlüğüne yazar.
+2. **Boundary Conditions > Radiation**: her yüzeyin iç yayıcılığı (*Internal Emissivity*, varsayılan 1). Giriş ve çıkışta ayrıca
+   açıklıktan görünen ortamın sıcaklığı (*Radiation Temperature*); 0 bırakılırsa *Thermal* sekmesindeki sıcaklık kullanılır.
+3. Duvarlara sıcaklık verin. Isı akısı 0 olan duvar yanındaki gazın sıcaklığında yayar ve aldığı net ışınımı geri vermez, yani
+   gaz bu duvardan ısı kaybeder. Hiç ısı kaybetmeyen duvar için yayıcılığı 0 yapın. *Check Case* bu duvarları listeler.
+4. **Results**: *Radiation > Incident Radiation*, *Absorption Coefficient* ve *Wall Fluxes > Radiation Heat Flux*. Residual
+   grafiğindeki `p1`, dört ışınım denkleminin en büyüğüdür.
+
+Işınım koşunun ortasında açılabilir: Calculate son sonuca `G` alanını ekler. Sonuç işlemcilere bölünmüşse önce **Results >
+Reconstruct Case** gerekir. Kurulumda `libfgmRadiation.dll` yoksa Check Case ve Calculate bunu bildirir.
+
+Sınırlar: katı bölgeli (CHT) ağ, `reactingFGMFoam` ve FGM'siz vakalarda kullanılamaz. İs, is modeli (5j) açıksa ışınıma katılır; CO, yakıt buharı ve
+damlacıklar katılmaz. Doğrulama ve hata payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmRadiation/README.md`.
+
+## 5j. İs (Moss-Brookes)
+
+MiHAD penceresinde **Setup > Models > Soot > Moss-Brookes** isin kütlesini ve parçacık sayısını hesaplar: asetilenden
+çekirdeklenme ve büyüme, parçacıkların birleşmesi, OH ile yanma. Yalnız MiHAD Corrected'dadır; içinde C2H2, OH ve O2 bulunan
+bir FGM tablosu ister. Yanma tablosunu yeniden üretmek gerekmez.
+
+1. **Options**: *Soot radiates* isi WSGG ışınımına katar (5i açık olmalı). İkinci seçenek toplam isi, en büyük hacim oranını ve
+   çıkıştan giden isi her iterasyonda çözücü günlüğüne yazar.
+2. **Model Constants**: varsayılanlar 1 atm metan alevine aittir. 3-4 atm için *Surface Growth Constant* 30,7 ve *Surface Growth
+   C2H2 Exponent* 0,4 yazın; varsayılanlar 3 atm alevinde isi yaklaşık 5 kat fazla verdi.
+3. **Results**: *Soot Volume Fraction*, *Soot Mass Fraction* ve *Mean Soot Diameter*.
+
+İs koşunun ortasında açılabilir; alanlar sıfırdan başlar. Kurulumda `libfgmSoot.dll` yoksa Check Case ve Calculate bunu bildirir.
+
+Sınırlar: sabitler metan alevlerine uydurulmuştur. Gazyağında sonucu tasarımları karşılaştırmak için kullanın, mutlak miktar
+olarak değil. Gaz is için karbon kaybetmez. Katı bölgeli (CHT) ağda kullanılamaz. Denklemler, doğrulama ve hata payları:
+`bilesenler/mihad_corrected/fgm/openfoam/src/fgmSoot/README.md`.
+
+## 5k. NOx ve CO emisyonu
+
+MiHAD penceresinde **Setup > Models > Emissions** hazır alev üzerinde NO ve CO için ayrı taşınım denklemi çözer. Yalnız MiHAD
+Corrected'dadır ve FGM tablosu ister; katı bölgeli (CHT) ağda kullanılamaz. Alev çözümü değişmez.
+
+1. **NOx** ve **CO** kutularını işaretleyin. *Prompt NO Rate* için GRI-Mech 2.11 önerilir.
+2. Kararlı çözümde emisyon her kayıtta ve koşunun sonunda hesaplanır. Zamana bağlı çözümde her adımda ilerler ve gazın odada
+   kalma süresi geçmeden çıkış değeri anlamlı olmaz.
+3. Sonuç aynı pencerede, her çıkış için: EINOx ve EICO (g/kg yakıt), NO ve CO (ppm, kuru, %15 O2). Alanlar **Results** içinde
+   *Emissions* başlığındadır.
+
+FGM tablosundaki CO (`Y_CO`) alevin zengin tarafında 1,5-3 kat yüksektir; emisyon için *Mass Fraction of CO (transported)*
+alanını kullanın. Isıl NO sıcaklığa çok duyarlıdır, ışınımı açık tutun (5i). Kurulumda `libfgmEmissions.dll` yoksa Check Case ve
+Calculate bunu bildirir. Doğrulama ve hata payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmEmissions/README.md`.
+
+## 5l. Sprey duvar filmi
+
+Duvara çarpan yakıt damlaları varsayılan olarak seker. İstenen duvarda damlaların yapışmasını, yayılmasını, sıçramasını ve
+kalan sıvının film olarak akıp buharlaşmasını açabilirsiniz. Yalnız MiHAD Corrected'ın sprey FGM çözücülerindedir.
+
+1. **Boundary Conditions > (duvar) > DPM** sekmesinde *Boundary Cond. Type* için **wall-film** seçin. Her duvar için ayrıdır.
+2. Seçenekler **Models > Discrete Phase > Wall Film** sekmesindedir:
+   - *Splashing*: sıçrama açık/kapalı. *Max. Splashed Fraction*: tek çarpmada sıçrayan en büyük pay (varsayılan 0,75).
+   - *Film Thickness Hinders Splashing*: damla kadar kalın bir film sıçramayı zorlaştırır. Yüksek basınçlı sprey ince ya da kuru
+     duvara çarpıyorsa kapatın.
+   - *Film Time Scale (steady)*: kararlı çözümde film gazdan yavaş dengelenir. 10-20 gibi bir değer filmi daha az iterasyonda
+     dengeye getirir; denge sonucu değişmez.
+3. Kararlı çözücüde *Unsteady Particle Tracking* açık olmalıdır (varsayılan). Check Case eksikleri bildirir.
+4. **Results** içinde *Wall Film* başlığı: kalınlık, sıcaklık ve buharlaşma hızı. Çözücü günlüğündeki `Wall film` satırları çarpan,
+   sıçrayan, filmde kalan ve buharlaşan yakıtı kg olarak verir.
+
+Duvar sıcaklığı, duvarın Thermal sekmesinden gelir (sıfır ısı akısı = yalıtılmış duvar).
+
+Sınırlar: tek bileşenli sıvı. Film keskin kenardan kopup damlaya dönmez, ışınım soğurmaz. Metalle eşlenmiş (CHT) duvarda metal,
+filmin soğutmasını görmez. Yüksek basınçlı spreyde duvarda kalan yakıt ölçümden fazla çıkar. Denklemler, doğrulama ve hata
+payları: `bilesenler/mihad_corrected/fgm/openfoam/src/fgmLagrangian/WALL_FILM.md`.
+
+## 5m. Çapraz akımda sıvı jeti (Madabhushi parçalanması)
+
+Düz delikten hava akımına dik püskürtülen dolu yakıt jeti içindir. Jet önce bütün bir sütun gibi eğilir, sonra damlalara ayrılır.
+
+1. **Models > Discrete Phase > Physical Models** sekmesinde **Breakup** işaretleyin, modeli **Madabhushi (liquid jet in crossflow)** seçin.
+2. **Unsteady Particle Tracking** açık olmalı. Steady ve transient sprey çözücülerinde çalışır.
+3. Enjeksiyonda çapı **uniform** seçip **delik çapını** yazın (damla çapını değil). Hız ve debi bu delikle tutarlı olmalı.
+4. Jetin çevresinde hücre boyunu delik çapından küçük tutun. Kaba ağda jet erken eğilir, sprey duvara yaklaşır.
+
+Sürükleme yasasını model kendisi yazar. Katsayılar aynı sekmededir: `ligamentFactor` sütundan ayrılan ilk damlaların boy
+çarpanıdır (0,4; özgün modelde 1), `B1 = 0` sütun yüzeyinden kopan küçük damlaları kapatır.
+
+İçi boş koni (simpleks) enjektörde denenmedi, Check Case bunun için uyarır. Kurulumda `libmadabhushiBreakup.dll` yoksa Check Case hata
+verir. Denklemler ve deneyle karşılaştırma: `bilesenler/mihad_corrected/fgm/openfoam/src/madabhushiBreakup/README.md`.
 
 ## 6. DOE ve Doğrudan Optimizasyon
 

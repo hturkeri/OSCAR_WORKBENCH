@@ -31,7 +31,7 @@ pub mod ffi {
         face_colors: Vec<FaceColor>,
         /// The faces named by face selection sets
         /// (`mitcad::io::Body::face_names`): written as the faces' names
-        /// (STEP); reading leaves it empty.
+        /// (STEP), and read from them.
         face_names: Vec<FaceLabel>,
     }
 

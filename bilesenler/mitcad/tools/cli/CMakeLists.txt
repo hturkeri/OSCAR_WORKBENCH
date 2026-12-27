@@ -5446,6 +5446,13 @@ if(BUILD_TESTING)
             "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/parametric"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/parametric-test.cmake")
   set_tests_properties(cli.parametric PROPERTIES TIMEOUT 600)
+  # Names of faces from the design to STEP and back, and a 0.81 design file's
+  # (named-faces-test.cmake).
+  add_test(NAME cli.named_faces
+    COMMAND "${CMAKE_COMMAND}" "-DCLI=$<TARGET_FILE:mitcad-cli>"
+            "-DSCRIPTS=${CMAKE_CURRENT_SOURCE_DIR}/tests"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/named-faces"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/named-faces-test.cmake")
 endif()
 
 if(BUILD_TESTING AND WIN32)

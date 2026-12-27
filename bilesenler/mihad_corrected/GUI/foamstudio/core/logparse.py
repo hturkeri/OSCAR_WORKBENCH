@@ -34,12 +34,15 @@ RESIDUAL_LABELS = {
     "h": "energy", "e": "energy", "T": "energy",
     "k": "k", "epsilon": "epsilon", "omega": "omega", "nuTilda": "nut",
     "G": "p1", "alpha.water": "vf-water",
+    **{f"wsggG{i}": "p1" for i in range(4)},       # gases of wsggP1, the largest one is shown
     # FGM (Fluent partially premixed labels)
     "ha": "energy", "Zmean": "fmean", "Zvar": "fvar", "C": "premixc",
 }
 LABEL_ORDER = ["continuity", "x-velocity", "y-velocity", "z-velocity", "energy",
                "k", "epsilon", "omega", "nut", "p1", "fmean", "fvar", "premixc"]
-IGNORE_FIELDS = {"rho", "rhoU", "rhoE", "Phi", "pcorr", "cellDisplacement"}
+IGNORE_FIELDS = {"rho", "rhoU", "rhoE", "Phi", "pcorr", "cellDisplacement",
+                 # function object fgmSoot: solved after the iteration has been closed
+                 "Ysoot", "nSoot"}
 
 
 @dataclass
@@ -138,6 +141,9 @@ class SolverLogParser:
             label = RESIDUAL_LABELS.get(fname, fname)
             if label not in self.current.residuals:
                 self.current.residuals[label] = float(m.group(2))
+            elif fname.startswith("wsggG"):
+                self.current.residuals[label] = max(self.current.residuals[label],
+                                                    float(m.group(2)))
             return events
         m = COURANT_RE.match(s)
         if m:

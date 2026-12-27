@@ -60,11 +60,16 @@ class Viscous:
         return self.model != "laminar"
 
 
-FGM_SOLVERS = ("reactingFGMFoam", "simpleSprayFGMFOAM", "sprayFGMFoam",
+# Single-region steady FGM spray solvers: same loop and equations, the second one keeps
+# the density in rhoThermo instead of psiThermo.
+SIMPLE_SPRAY_SOLVERS = ("simpleSprayFGMFOAM", "rhoSimpleSprayFGMFOAM")
+FGM_SOLVERS = ("reactingFGMFoam", *SIMPLE_SPRAY_SOLVERS, "sprayFGMFoam",
                "chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionReactingFGMFoam")
 FGM_SOLVER_INFO = {
     "reactingFGMFoam": ("transient", False, False, "Transient reacting gas (PIMPLE), no spray"),
     "simpleSprayFGMFOAM": ("steady", True, False, "Steady SIMPLE carrier + FGM spray (DPM)"),
+    "rhoSimpleSprayFGMFOAM": ("steady", True, False,
+                              "Steady SIMPLE + FGM spray (DPM), rhoThermo density"),
     "sprayFGMFoam": ("transient", True, False, "Transient PIMPLE carrier + FGM spray (DPM)"),
     "chtMultiRegionSimpleSprayFGMFoam": ("steady", True, True, "Multi-region CHT, steady spray"),
     "chtMultiRegionReactingFGMFoam": ("transient", False, True, "Multi-region CHT, transient gas"),
@@ -72,18 +77,23 @@ FGM_SOLVER_INFO = {
 # OpenFOAM v2106's own conjugate heat transfer solvers (no FGM): (steady, transient)
 STOCK_CHT_SOLVERS = ("chtMultiRegionSimpleFoam", "chtMultiRegionFoam")
 FGM_CHT_SOLVERS = ("chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionReactingFGMFoam")
+#: solvers that read constant/[<region>/]fgmIgnitionProperties (spark ignition)
+IGNITION_SOLVERS = (*SIMPLE_SPRAY_SOLVERS, *FGM_CHT_SOLVERS)
 
 
 STRAINED_FLAME = "strained-premixed"
+DIFFUSION_FLAME = "diffusion"
+FLAME_TYPES = (STRAINED_FLAME, DIFFUSION_FLAME)
 
 
 @dataclass
 class FGMModel:
     """Fluent: Species Model > Partially Premixed Combustion > FGM.
 
-    The manifold is generated with MiChem, the enthalpy-conserving strained premixed flame
-    solver (fgmengine/laminar_flame.py, driven by fgm.py; Cantera supplies properties)
-    and integrated with a Favre mixture-fraction PDF x delta(c) x delta(eta) PDF (pdf_table.py).
+    The manifold is generated with MiChem (driven by fgm.py; Cantera supplies properties):
+    either enthalpy-conserving strained premixed flames (fgmengine/laminar_flame.py) or
+    diffusion flamelets in mixture-fraction space, steady up to extinction and then
+    extinguishing (fgmengine/diffusion_flamelet.py). It is integrated with a Favre mixture-fraction PDF x delta(c) x delta(eta) PDF (pdf_table.py).
     """
     # --- Chemistry --------------------------------------------------------
     mechanism: str = "gri30.yaml"           # Cantera YAML (built-in name or file)
@@ -91,7 +101,7 @@ class FGMModel:
     oxidizer: str = "O2:1,N2:3.76"
     fuel_temperature: float = 300.0
     oxidizer_temperature: float = 300.0
-    flame_type: str = STRAINED_FLAME         # the only flamelet solver of MiHAD Corrected
+    flame_type: str = STRAINED_FLAME         # strained-premixed | diffusion (both MiChem)
     # --- Flamelet ---------------------------------------------------------
     z_count: int = 32
     z_cluster_power: float = 3.0
@@ -99,7 +109,9 @@ class FGMModel:
     defect_number: int = 11                 # heat-loss/gain levels (eta in [-1, 1])
     temperature_rise: float = 500.0
     minimum_temperature: float = 0.0        # 0 = min(T_fuel, T_oxidizer)
-    counterflow_k: float = 500.0            # strain rate K = -du/dx on the fresh side [1/s]
+    counterflow_k: float = 500.0            # premixed: strain rate K = -du/dx on the fresh side [1/s]
+    diffusion_chi_min: float = 0.01         # diffusion: lowest scalar dissipation rate at Zst [1/s]
+    heat_loss_source: bool = False          # premixed: progress source from flames with heat loss
     width: float = 0.04                     # unused (kept so that older projects load)
     slope: float = 0.06
     curve: float = 0.12
@@ -114,6 +126,9 @@ class FGMModel:
     # --- Premix / closure -------------------------------------------------
     sct: float = 0.7
     variance_dissipation: float = 2.0
+    progress_variance: bool = False         # burnt and unburnt gas in one cell: beta PDF of c in the source
+    mixing_rate_constant: float = 0.0       # A in the burning-rate limit A*epsilon/k, 0 = no limit
+    evaporation_enthalpy: float = 0.0       # heat of evaporation left out of the source's heat loss [J/kg fuel]
     pressure_tolerance: float = 0.05
     enforce_pressure_tolerance: bool = False
     # --- Files ------------------------------------------------------------
@@ -125,8 +140,9 @@ class FGMModel:
     coupled_progress_source: bool = False
 
     def __post_init__(self):
-        # Projects saved with the Cantera flamelet types open with MiChem.
-        self.flame_type = STRAINED_FLAME
+        # Projects saved with the Cantera flamelet types open with MiChem premixed flames.
+        if self.flame_type not in FLAME_TYPES:
+            self.flame_type = STRAINED_FLAME
 
 
 @dataclass
@@ -162,9 +178,16 @@ class DPMModel:
     max_track_time: float = 0.02            # s (steady tracking)
     max_courant: float = 0.3
     drag: str = "sphereDrag"
-    breakup: str = "none"                   # none | ReitzDiwakar | ReitzKHRT | TAB | PilchErdman
+    breakup: str = "none"                   # none | ReitzDiwakar | ReitzKHRT | TAB | PilchErdman | Madabhushi
+    # breakup model -> {coefficient: value}; only values that differ from the defaults
+    breakup_coeffs: dict = field(default_factory=dict)
     wall_interactions: dict = field(default_factory=dict)  # patch -> type, normal, tangent
     wall_interaction: str = "escape"        # escape | rebound | stick
+    # Zones with wall_interactions type "wall-film" (core/wallfilm.py)
+    film_splash: bool = True
+    film_damping: bool = True               # a film as thick as the droplet hinders splashing
+    film_max_splash: float = 0.75           # largest splashed share of one impact
+    film_time_scale: float = 1.0            # film time / particle time (steady carrier only)
     evaporation: str = "liquidEvaporation"  # liquidEvaporation | liquidEvaporationBoil
     injections: list = field(default_factory=list)
 
@@ -189,10 +212,12 @@ class DPMModel:
 
 @dataclass
 class IgnitionModel:
-    """Fluent: Species > Spark Ignition (simpleSprayFGMFOAM timed ignition)."""
+    """Fluent: Species > Spark Ignition (timed ignition of IGNITION_SOLVERS)."""
     enabled: bool = False
     start_time: float = 2e-5
     duration: float = 2e-5
+    # Transient solvers: rise of the kernel state from unburnt to the target; 0 = half of duration.
+    ramp_time: float = 0.0
     shape: str = "sphere"                   # sphere | box | cylinder
     centre: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     radius: float = 0.002
@@ -208,19 +233,79 @@ class IgnitionModel:
 
 
 @dataclass
+class VOFModel:
+    """Fluent: Multiphase > Volume of Fluid (liquid + gas, core/vof.py)."""
+    liquid: str = "water-liquid"            # material names
+    gas: str = "air"
+    surface_tension: float = 0.072          # N/m (water / air)
+    wall_adhesion: bool = False             # use the contact angles of the walls
+    compression: float = 1.0                # interface compression factor (cAlpha)
+    alpha_correctors: int = 2
+    alpha_subcycles: int = 2
+    max_alpha_courant: float = 1.0          # adaptive time step limit at the interface
+
+
+@dataclass
+class WSGGModel:
+    """Fluent: Radiation (CO2 + H2O, one P1 equation per gray gas; core/radiation.py)."""
+    min_absorption: float = 0.001           # 1/m, lower limit for every gas
+    report: bool = True                     # net radiative loss in the solver log
+
+
+@dataclass
+class EmissionsModel:
+    """NO and CO transport equations of an FGM solution (core/emissions.py)."""
+    no: bool = False
+    co: bool = False
+    prompt_rate: str = "GRI211"             # GRI211 | GRI30, rate of CH + N2
+
+    @property
+    def enabled(self) -> bool:
+        return self.no or self.co
+
+
+@dataclass
+class SootModel:
+    """Fluent: Soot > Moss-Brookes (core/soot.py)"""
+    enabled: bool = False
+    radiation: bool = True                  # the soot radiates when WSGG is on
+    report: bool = True                     # soot mass, maximum and outflow in the solver log
+    sct: float = 1.0                        # turbulent Schmidt number
+    relaxation: float = 0.9                 # steady state only
+    inception_rate: float = 54.0            # 1/s
+    growth_rate: float = 11700.0            # kg m/kmol-s for growth_exponent 1
+    growth_exponent: float = 1.0            # of the C2H2 concentration (kmol/m3)
+    collision_efficiency: float = 0.04      # OH
+    oxidation_rate_o2: float = 0.0          # kg m/kmol-K^0.5-s, Lee et al.: 8903.51
+    oxidation_scale: float = 0.015          # soot and OH do not meet: see fgmSoot/README.md
+
+
+@dataclass
 class Models:
     energy: bool = False
     viscous: Viscous = field(default_factory=Viscous)
-    radiation: str = "off"
-    multiphase: str = "off"
+    radiation: str = "off"                  # off | wsgg-p1
+    wsgg: WSGGModel = field(default_factory=WSGGModel)
+    soot: SootModel = field(default_factory=SootModel)
+    multiphase: str = "off"                 # off | vof
+    vof: VOFModel = field(default_factory=VOFModel)
     species: str = "off"                    # off | fgm (partially premixed, FGM)
     fgm: FGMModel = field(default_factory=FGMModel)
     dpm: DPMModel = field(default_factory=DPMModel)
     ignition: IgnitionModel = field(default_factory=IgnitionModel)
+    emissions: EmissionsModel = field(default_factory=EmissionsModel)
 
     @property
     def fgm_on(self) -> bool:
         return self.species == "fgm"
+
+    @property
+    def radiation_on(self) -> bool:
+        return self.radiation == "wsgg-p1"
+
+    @property
+    def vof_on(self) -> bool:
+        return self.multiphase == "vof"
 
 
 @dataclass
@@ -331,10 +416,17 @@ class BoundaryCondition:
     wall_heat_generation: float = 0.0       # W/m3, in the layer
     external_emissivity: float = 1.0
     external_radiation_temperature: float = 300.0
+    # --- radiation inside the domain (Fluent "Radiation" tab) ---
+    internal_emissivity: float = 1.0
+    radiation_temperature: float = 0.0      # opening: K seen through it; 0 = flow temperature
     # --- species (FGM, Fluent "Species" tab) ---
     mixture_fraction: float = 0.0           # Mean Mixture Fraction
     mixture_variance: float = 0.0           # Mixture Fraction Variance
     progress: float = 0.0                   # Progress Variable (normalized c, 0..1)
+    # --- multiphase (VOF, Fluent "Multiphase" tab): liquid volume fraction ---
+    volume_fraction: float = 1.0            # of the flow entering through an inlet
+    backflow_volume_fraction: float = 0.0   # of the flow entering through an outlet
+    contact_angle: float = 90.0             # wall, degrees, measured in the liquid
 
     @property
     def is_inlet(self) -> bool:
@@ -443,6 +535,7 @@ class Initialization:
     mixture_fraction: float = 0.0           # FGM: Mean Mixture Fraction
     mixture_variance: float = 0.0
     progress: float = 0.0                   # FGM: normalized progress variable
+    volume_fraction: float = 0.0            # VOF: liquid volume fraction
     patches: list = field(default_factory=list)   # setFields regions
 
 
@@ -599,15 +692,19 @@ class CaseModel:
         m.general = build(General, d.get("general", {}))
         md = d.get("models", {})
         visc = build(Viscous, md.get("viscous", {}))
-        sub = ("viscous", "fgm", "dpm", "ignition")
+        sub = ("viscous", "wsgg", "soot", "vof", "fgm", "dpm", "ignition", "emissions")
         m.models = build(Models, {k: v for k, v in md.items() if k not in sub})
         m.models.viscous = visc
+        m.models.wsgg = build(WSGGModel, md.get("wsgg", {}))
+        m.models.soot = build(SootModel, md.get("soot", {}))
+        m.models.vof = build(VOFModel, md.get("vof", {}))
         m.models.fgm = build(FGMModel, md.get("fgm", {}))
         dpm = dict(md.get("dpm", {}))
         inj = dpm.pop("injections", [])
         m.models.dpm = build(DPMModel, dpm)
         m.models.dpm.injections = [build(Injection, x) for x in inj]
         m.models.ignition = build(IgnitionModel, md.get("ignition", {}))
+        m.models.emissions = build(EmissionsModel, md.get("emissions", {}))
         m.materials = [build(Material, x) for x in d.get("materials", [])] or [Material()]
         m.cell_zones = [build(CellZone, x) for x in d.get("cell_zones", [])] or [CellZone()]
         m.boundaries = [build(BoundaryCondition, x) for x in d.get("boundaries", [])]

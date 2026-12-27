@@ -3553,7 +3553,12 @@ void test_face_names(const std::string& dir) {
   CHECK(count(text, "ADVANCED_FACE('inlet'") == 1);
   CHECK(count(text, "ADVANCED_FACE('outlet'") == 1);
   CHECK(count(text, "ADVANCED_FACE(''") == 1);
-  CHECK(mitcad::io::read_step(path).size() == 1);
+  // The names are read back on the same faces.
+  const std::vector<Body> back = mitcad::io::read_step(path);
+  CHECK(back.size() == 1);
+  CHECK(back[0].face_names.size() == 2);
+  CHECK(back[0].face_names[0].face == 1 && back[0].face_names[0].name == "inlet");
+  CHECK(back[0].face_names[1].face == 2 && back[0].face_names[1].name == "outlet");
 
   mitcad::io::StepTree tree;
   tree.definitions.resize(1);
@@ -3564,11 +3569,17 @@ void test_face_names(const std::string& dir) {
   const std::string tree_text = read_text(tree_path);
   CHECK(count(tree_text, "ADVANCED_FACE('inlet'") == 1);
   CHECK(count(tree_text, "ADVANCED_FACE('wall'") == 1);
+  std::size_t read_names = 0;
+  for (const Body& body : mitcad::io::read_step(tree_path)) {
+    read_names += body.face_names.size();
+  }
+  CHECK(read_names == 3);
 
   const std::string plain_path = dir + "/face-names-none.step";
   mitcad::io::write_step(plain_path, {Body{"Pipe", pipe, std::nullopt, {}, {}, {}}});
   const std::string plain = read_text(plain_path);
   CHECK(count(plain, "ADVANCED_FACE('") == count(plain, "ADVANCED_FACE(''"));
+  CHECK(mitcad::io::read_step(plain_path)[0].face_names.empty());
 }
 
 // A design of its own bodies only, as a component tree (mitcad#2861): two

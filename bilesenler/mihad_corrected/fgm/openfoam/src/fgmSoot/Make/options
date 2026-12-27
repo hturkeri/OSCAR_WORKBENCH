@@ -1,0 +1,11 @@
+EXE_INC = \
+    -I../FGMTable/lnInclude \
+    -I../FGMCombustion/lnInclude \
+    -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude
+
+LIB_LIBS = \
+    -L$(FOAM_USER_LIBBIN) \
+    -lFGMTable \
+    -lfiniteVolume \
+    -lmeshTools

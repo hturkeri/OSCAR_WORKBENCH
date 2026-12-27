@@ -826,6 +826,8 @@ private:
         // Both buttons held together (mitcad#3864): a left drag alone keeps
         // selecting.
         action->setToolTip(tr("Hold both buttons and drag; a left drag alone still selects"));
+      } else if (binding.input == NavigationInput::LeftButton && binding.modifiers == Qt::NoModifier && !binding.f4) {
+        action->setToolTip(tr("With None a left drag selects with a window; Shift or Ctrl + left drag always does"));
       }
       m_table->setCellWidget(row, 1, action);
       m_table->setRowHidden(row, binding.input == NavigationInput::ThreeFingerScroll &&

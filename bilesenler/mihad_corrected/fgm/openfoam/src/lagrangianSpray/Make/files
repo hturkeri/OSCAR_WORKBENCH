@@ -1,0 +1,4 @@
+sprayCloud.C
+defineBasicSprayParcel.C
+makeBasicSprayParcelSubmodels.C
+LIB = $(FOAM_LIBBIN)/liblagrangianSpray

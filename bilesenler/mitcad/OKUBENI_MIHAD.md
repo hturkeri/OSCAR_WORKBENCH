@@ -20,7 +20,13 @@ MitCad'in Seçim Kümeleri (Selection Sets) artık **yüz** de tutar:
   üye "etkin değil" görünür ve geri gelince yeniden çözülür. Tasarım dosyası (`.mitcad`) kümeleri saklar.
 - **STEP dışa aktarımı** her kümedeki yüzlere kümenin adını yazar: `ADVANCED_FACE('inlet', ...)`. Bir yüz birden
   çok kümedeyse ilk kümenin adı yazılır. Yüz kümesi olmayan tasarımın STEP'i eskisiyle aynıdır. IGES ve ağ
-  biçimleri adları yazmaz.
+  biçimleri adları yazmaz. STEP içe aktarımı bu adları seçim kümesi olarak geri okur.
+- **0.81 (G1, *Named Faces*) ile uyum:** eski tasarımlardaki `named_faces` listesi açılışta seçim kümelerine çevrilir
+  ve kaydederken dosyaya yine yazılır; betikler listeyi okuyup düzenleyebilir (dosyada ikisi de varsa `named_faces`
+  geçerlidir). `name_faces`, `rename_named_face`, `delete_named_face`, `clear_named_faces` komutları, `named_faces`
+  sorgusu, `report` ve STEP `export` yanıtlarındaki `named_faces` alanı eskisi gibi çalışır. `name_faces` yüzü öteki
+  kümelerden alır: bir yüzün tek adı olur. Kod: `core/model/src/document/named_faces.rs`,
+  `core/model-api/src/named_faces.rs`. Belge: `commands.md` > *Named faces*.
 
 Kod: `core/model/src/document/selection_sets.rs` (yüz üyesi), `core/model/src/exchange/face_names.rs`
 (dışa aktarımda yüz adı), `geometry/io/src/xcaf.cpp` `add_face_names` + `step.cpp` (`WriteSubshapeNames`),
@@ -95,6 +101,21 @@ kanatlı diffuser, gövde, dönüş kanalı; tam halka ya da sektör; kenar yuva
 - Tek başına araç `mitcad-recognize`, aynı işi `mitcad-cli mcp` üzerinden yapar (aynı `--seconds`,
   `--body-seconds`, `--jobs`; ilerlemeyi hata çıkışına yazar, `--quiet` susturur).
 - Sınama: `core.recognize`, `cli.parametric`.
+
+### 6. Sol tuşla sürükleyince görüntü döner
+
+- Görünümde **sol tuş + sürükleme** görüntüyü döndürür (model üstünde de boşlukta da). Sol tık yine seçer;
+  4 pikselden kısa hareket tık sayılır, görüntü oynamaz.
+- Pencereyle seçim: **Shift (ya da Ctrl) + sol sürükleme**. Orta tuş kaydırır, tekerlek yakınlaştırır.
+- Eklemleriyle hareket edebilen bileşen sol sürüklemeyle yine taşınır; hareket edemeyen gövdede sürükleme artık
+  görüntüyü döndürür. Eskizde sol tuş eskizindir (çizim, nokta sürükleme).
+- Windows ve Linux'ta varsayılandır; eski ayarda kayıtlı "Middle pans" bir kez buna geçer. Eski davranış:
+  Tools > Preferences > Navigation > Mouse mapping > *Middle pans, Shift + middle orbits*. Özel tabloda (*Custom*)
+  *Left drag* satırı da artık seçilebilir.
+
+Kod: `app/view/Navigation.hpp` (`LeftOrbit`, `leftOrbitByDefault`), `app/OcctViewer.cpp` (`m_leftNavigation`),
+`app/view/ViewController.cpp`. Test: `app/tests/NavigationTests.hpp`. Upstream UI betikleri düz sol sürüklemeyle
+pencere seçimi yaptığı için `MITCAD_TEST_INPUT` altında varsayılan eskisi gibi kalır.
 
 ## Workbench ve polyMesher
 

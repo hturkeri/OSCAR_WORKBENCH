@@ -36,7 +36,7 @@ class App(tk.Tk):
         for row, ((key, value), label) in enumerate(zip(vars(Config()).items(), labels), 1):
             ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w", pady=3)
             self.variables[key] = tk.StringVar(value=','.join(map(str,value)) if isinstance(value,list) else str(value))
-            widget = (ttk.Combobox(panel, textvariable=self.variables[key], values=("free", "counterflow-premixed", "strained-premixed"), state="readonly")
+            widget = (ttk.Combobox(panel, textvariable=self.variables[key], values=("free", "counterflow-premixed", "strained-premixed", "diffusion"), state="readonly")
                       if key == "flame_type" else ttk.Entry(panel, textvariable=self.variables[key]))
             widget.grid(row=row, column=1, columnspan=1 if key in ('mechanism', 'minimum_temperature') else 2, sticky="ew")
             if key == 'mechanism':

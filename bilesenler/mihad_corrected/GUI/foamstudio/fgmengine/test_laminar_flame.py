@@ -133,7 +133,61 @@ class StrainedPremixedFlameTests(unittest.TestCase):
             StrainedPremixedFlame(gas, 200.)
 
 
+    def test_heat_loss_removes_that_share_of_the_enthalpy_and_weakens_the_flame(self):
+        cold, loss = 280., 0.2
+        flame = StrainedPremixedFlame(fresh(), 200., initial=self.flame, heat_loss=loss, cold_temperature=cold).solve()
+        gas, h_u = fresh(), fresh().enthalpy_mass
+        for i in range(0, len(flame.grid), 5):
+            gas.TPY = flame.T[i], gas.P, flame.Y[i]
+            h = gas.enthalpy_mass
+            gas.TP = cold, gas.P
+            self.assertAlmostEqual((h_u-h)/(h_u-gas.enthalpy_mass), loss, delta=1e-5)
+        self.assertLess(flame.T[-1], self.flame.T[-1]-200.)
+        self.assertLess(flame.stats['consumption_speed_m_s'], 0.9*self.flame.stats['consumption_speed_m_s'])
+        nothing = StrainedPremixedFlame(fresh(), 200., heat_loss=0., cold_temperature=cold).solve()
+        np.testing.assert_array_equal(nothing.T, self.flame.T)
+        np.testing.assert_array_equal(nothing.Y, self.flame.Y)
+        for bad in (dict(heat_loss=-.1), dict(heat_loss=1.1), dict(heat_loss=.1), dict(heat_loss=.1, cold_temperature=400.)):
+            with self.assertRaises(ValueError):
+                StrainedPremixedFlame(fresh(), 200., **bad)
+
+
 class StrainedManifoldTests(unittest.TestCase):
+    def test_source_of_flames_with_heat_loss(self):
+        import json
+        settings = dict(mechanism='h2o2.yaml', fuel='H2:1', progress='H2O:1', flame_type='strained-premixed',
+                        z_count=5, c_count=21, max_cpu=2)
+        data = {}
+        with tempfile.TemporaryDirectory() as directory:
+            for name, extra in (('off', dict(defect_number=11)), ('on', dict(defect_number=8, heat_loss_source=True))):
+                out = generate(Config(**settings, **extra), Path(directory)/name, log=lambda _: None)
+                with np.load(out/'manifold.npz') as saved:
+                    data[name] = {k: saved[k] for k in ('eta', 'values', 'columns')}
+                data[name]['meta'] = json.loads((out/'metadata.json').read_text(encoding='utf-8'))
+        off, on = data['off'], data['on']
+        self.assertEqual(off['meta']['source_enthalpy_policy'], 'adiabatic-volumetric-frozen')
+        self.assertEqual(on['meta']['source_enthalpy_policy'], 'heat-loss-flames')
+        i = list(on['columns']).index('omega_C_kg_m3_s')
+        zero_on, zero_off = (int(np.flatnonzero(d['eta'] == 0.)[0]) for d in (on, off))
+        adiabatic = on['values'][:, :, zero_on]
+        np.testing.assert_array_equal(adiabatic, off['values'][:, :, zero_off])        # eta = 0 is untouched
+        source = on['values'][:, :, :, i]
+        peak = source[2].max(axis=0)                                                 # stoichiometric flame
+        self.assertTrue(np.all(np.diff(peak[:zero_on+1]) >= 0))
+        self.assertLess(peak[zero_on-1], 0.95*peak[zero_on])
+        self.assertTrue(np.all(source <= np.maximum(source[:, :, [zero_on]], 0.)))
+        np.testing.assert_array_equal(source[:, :, zero_on+1:], np.repeat(source[:, :, [zero_on]], 2, axis=2))
+        flame = on['meta']['flames'][2]
+        self.assertGreater(flame['heat_loss']['flames'], 0)
+        self.assertNotIn('heat_loss', off['meta']['flames'][2])
+
+    def test_heat_loss_source_needs_premixed_flames_and_a_fine_axis(self):
+        base = dict(heat_loss_source=True, defect_number=16)
+        Config(flame_type='strained-premixed', **base).validate()
+        for bad in (dict(flame_type='diffusion', **base), dict(flame_type='strained-premixed', heat_loss_source=True, defect_number=7)):
+            with self.assertRaises(ValueError):
+                Config(**bad).validate()
+
     def test_manifold_uses_the_solver_and_never_interpolates(self):
         cfg = Config(mechanism='h2o2.yaml', fuel='H2:1', progress='H2O:1', flame_type='strained-premixed',
                      z_count=5, c_count=21, defect_number=3, max_cpu=2)

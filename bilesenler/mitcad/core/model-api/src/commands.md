@@ -15180,8 +15180,9 @@ is not in Rail:1`). Each member is kept once, in the order first given.
   found by the member's topological name at the time of the export, as a
   face appearance's are (`faces_found`): after later features the name
   stays on the same face, on every piece of a face a later feature split,
-  on the face most like it where its name changed. A face in several sets
-  gets the first set's name. The name is written on the body's own faces,
+  on the one face most like it where its name changed (none of several
+  equally like it). A face in several sets gets the name of the set that
+  finds it by the face's own name, then the first set's. The name is written on the body's own faces,
   so every placement of the body carries it. IGES and the mesh formats
   leave the names out, and a design without face sets writes the same file
   as before (`ExportBody::face_names`, `mitcad::io::Body::face_names`;
@@ -15193,6 +15194,48 @@ is not in Rail:1`). Each member is kept once, in the order first given.
   a name listed twice is refused.
 - MCP has the four commands (their schemas in
   `core/mcp/src/schemas/document.rs`) and the query.
+
+### Named faces
+
+The faces selection sets hold, as names of faces. The commands are those of
+MitCad 0.81 with named faces, for scripts written for it; they change
+selection sets, each one undo step that recomputes nothing.
+
+| Command | Fields | Effect |
+|---|---|---|
+| `name_faces` | `uid` (the body), `faces` (their topological names), `name` | the set `name` takes the faces (made when there is none) and every other set loses them, so a face has one name; without `name` (or null) the faces only leave their sets; result `name`, `faces` (the set's faces; without a name those taken out) |
+| `rename_named_face` | `name`, `new_name` | as `rename_selection_set`; result `name` |
+| `delete_named_face` | `name` | as `delete_selection_set`; result `name` |
+| `clear_named_faces` | `uid` (the body) | takes the body's faces out of every set, which stay; result `cleared` (the count) |
+
+| Query | Fields | Result |
+|---|---|---|
+| `named_faces` | `body` (only members on it) | `named_faces`: each set with faces, or without any members: `name`, `status`, `faces` (how many faces get the name), `members` (`body`, `body_name`, `face`, `status`, `found`: the faces' names now, `taken_by`, `candidates`) |
+
+- A member's `status`: `ok`; `renamed` (found as the one face most like
+  it); `ambiguous` (several equally like it, `candidates`); `lost`;
+  `no_body` (its body is not at the marker); `conflict` (another set has a
+  face of it, `taken_by`). A set's: `ok`, `renamed`, `partial`, `lost`,
+  `empty`.
+- The `report` query has the same list as `named_faces` when a set holds a
+  face. An `export` to STEP answers `named_faces` (`name`, `body`, `faces`)
+  for the names it wrote and `warnings` for those that reach no face.
+- **The design file** has the sets' faces in `named_faces` too (`name`,
+  `faces`: `body`, `face`), beside `selection_sets`. A file with the list
+  alone (0.81) opens with its names as selection sets; where both are
+  there, `named_faces` decides which faces the sets hold, so a script may
+  edit it.
+- **STEP import** makes selection sets of the file's face names (the name
+  of each `ADVANCED_FACE`; `NONE` is no name), in the import's undo step. A
+  body with more than 200 different names keeps none, with a warning: such
+  files number every face.
+
+Code: `core/model/src/document/named_faces.rs`,
+`core/model/src/exchange/face_names.rs`,
+`core/model-api/src/named_faces.rs`, `geometry/io/src/xcaf.cpp`
+`own_face_names`. Tests: `core.model.assembly` (`named_face_tests.rs`),
+`core.model.files-exchange` (`face_colors_2313_tests.rs`), `geometry.io`
+(`face_names`), `cli.named_faces`.
 
 In the application: the Browser's Selection Sets folder, Create Selection
 Set in the row and view menus (app/COMMANDS.md "Selection Sets"). Code:

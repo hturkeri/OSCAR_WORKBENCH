@@ -94,13 +94,23 @@ koşulları, malzeme) **yazmaz**; ortak duvara `compressible::turbulentTemperatu
 
 Ölçüm OpenFOAM v1912 ile yapıldı. MiHAD Corrected'ın FGM'li CHT çözücüleri (`chtMultiRegionSimpleSprayFGMFoam`,
 `chtMultiRegionReactingFGMFoam`) aynı bölge düzenindeki ve aynı `mappedWall` eşlemesindeki küçük blockMesh ağlarıyla
-koşuldu; polyMesher'ın kendi ağıyla henüz koşulmadı.
+koşuldu. polyMesher'ın kendi boru ağıyla (28 580 gaz + 13 766 metal hücresi, laminer, 470 K hava, dıştan 50 W/m²)
+`chtMultiRegionSimpleSprayFGMFoam` 500 iterasyonda dıştan giren 0,1759 W ısının 0,1758 W'ını gaza geçirdi; gazın enerji
+artışı ve girişten iletimle çıkan ısı toplamı 0,1761 W (fark % 0,07), ortak duvarın iki yüzündeki sıcaklık farkı en çok 3e-5 K.
 
 Uyarı: GCC 11 ve sonrasıyla derlenen OpenFOAM paketlerinde (ör. Ubuntu 24.04 `openfoam` 1912) `fvc::reconstruct` yanlış
 derlenir ve ortogonal olmayan ağda akışlı vaka ıraksar. Ağ hatası değildir; çözücü `-D__restrict__=` ile derlenince düzelir.
 
 Gerçek geometri: Aerojet 45° sektörü (1 mm kubbe sacı, periyodik, 3 katman) 1 583 253 gaz ve 371 617 metal hücresi,
 167 985 ortak yüzün hepsi bire bir, bütün kalite sınırları içinde, 217 s.
+
+Aerojet Tur 16 sektörü, 1 mm delikli gömlekler, kubbe ve döndürücüyle birlikte (x = -15..91,5 mm, 3 katman, `tetThreads 1`,
+4 çekirdek): 1 453 532 gaz ve 324 624 metal hücresi, dört ortak yamadaki 162 184 yüzün hepsi bire bir, 452 s.
+Non-orthogonality en çok gazda 70,0, metalde 65,1 derece; skewness 3,90 ve 3,94. Gazda 39 hücrenin determinantı 0,001'in,
+68 yüzün ağırlığı 0,05'in altında kaldı ("some cells exceed the quality limits").
+Bu ağ `chtMultiRegionSimpleSprayFGMFoam` ile 4 süreçte koşuldu (150 soğuk + 300 yanmalı iterasyon, sprey, çelik varsayımı):
+hatasız ilerledi, ateşleme kapandıktan sonra alev sürdü, metal 471-1049 K arasında ısındı. Yakınsamış sonuç değildir.
+Ateşleme bölgesi metale değerse metal FGM tablosunun havadaki üst sınırını (bu tabloda 1470 K) aşar ve çözücü durur.
 
 Delikli gömlek parçası (biri eğik üç delik, 4 katman): 15 574 gaz ve 2 197 metal hücresi, 1 748 ortak yüz bire bir.
 

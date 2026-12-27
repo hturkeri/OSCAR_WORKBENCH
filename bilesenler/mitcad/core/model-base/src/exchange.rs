@@ -47,6 +47,9 @@ pub struct ImportBody<S> {
     /// IGES file's faces with colours of their own); the import gives them
     /// face appearances. Empty for most importers.
     pub face_colors: Vec<FaceColor>,
+    /// The faces a STEP file names; the import makes selection sets of them
+    /// (`mitcad_model::document::named_faces`). Empty for other importers.
+    pub face_names: Vec<FaceLabel>,
 }
 
 /// A face of a body and its colour (mitcad#2313): the face's index in the

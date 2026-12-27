@@ -196,6 +196,12 @@ rust::Vec<BodyInfo> read_file(rust::Str path, double unit_mm, ShapeList& shapes)
       out.color = {round(face.color.r), round(face.color.g), round(face.color.b)};
       info.face_colors.push_back(out);
     }
+    for (const io::FaceName& face : body.face_names) {
+      FaceLabel out;
+      out.face = face.face;
+      out.name = rust::String::lossy(face.name);
+      info.face_names.push_back(std::move(out));
+    }
     infos.push_back(std::move(info));
     shapes.push(std::make_shared<geometry::Shape>(std::move(body.shape)));
   }

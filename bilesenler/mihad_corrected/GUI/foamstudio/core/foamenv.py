@@ -120,7 +120,7 @@ class FoamInstallation:
     def mpi_bin(self) -> Path:
         return self.root / "mpi" / "bin"
 
-    FGM_APPS = ("reactingFGMFoam", "simpleSprayFGMFOAM", "sprayFGMFoam",
+    FGM_APPS = ("reactingFGMFoam", "simpleSprayFGMFOAM", "rhoSimpleSprayFGMFOAM", "sprayFGMFoam",
                 "chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionReactingFGMFoam")
 
     def fgm_solvers(self) -> list[str]:

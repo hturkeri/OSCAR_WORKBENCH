@@ -1363,6 +1363,7 @@ impl<K: Kernel> Document<K> {
                 color: None,
                 shape: shape.clone(),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             })
             .collect();
         let bodies = self.base_bodies(&imports)?;
@@ -1637,6 +1638,7 @@ impl<K: Kernel> Document<K> {
                 color: None,
                 shape: b.shape.clone(),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             })
             .collect();
         let base_bodies = self.base_bodies(&imports)?;
