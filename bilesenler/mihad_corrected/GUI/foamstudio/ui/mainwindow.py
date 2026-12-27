@@ -1777,7 +1777,7 @@ class MainWindow(FGMActions, QMainWindow):
                                     "the mesh patch type and need no input. Particles cross it "
                                     "as the patch type dictates.")
             return
-        solid = any(z.is_solid and z.region == b.region for z in self.model.regions)
+        solid = any(z.is_solid and z.region == b.region for z in self.model.mesh_regions)
         shadow = cht.shadow(self.model, self.mesh_info, b)
         dlg = BoundaryDialog(b, self.model.models.energy, self.model.models.viscous, self,
                              adjacent=b.region or ", ".join(z.name for z in self.model.cell_zones),
@@ -1821,7 +1821,7 @@ class MainWindow(FGMActions, QMainWindow):
     # ================================================================== #
     def _surface_choices(self) -> tuple[list[str], list[str]]:
         surfs = [b.name for b in self.model.boundaries if b.zone_type not in ("empty",)]
-        solids = {z.region for z in self.model.regions if z.is_solid}
+        solids = {z.region for z in self.model.mesh_regions if z.is_solid}
         walls = [b.name for b in self.model.boundaries if b.zone_type == "wall"
                  and b.region not in solids]
         return surfs, walls
@@ -1836,7 +1836,7 @@ class MainWindow(FGMActions, QMainWindow):
         if kind == "force":
             rep.quantity = "F"
         surfs, walls = self._surface_choices()
-        dlg = ReportDefDialog(rep, surfs, walls, names, self, zones=[z.name for z in self.model.regions])
+        dlg = ReportDefDialog(rep, surfs, walls, names, self, zones=[z.name for z in self.model.mesh_regions])
         if dlg.exec():
             self.model.reports.append(dlg.result())
             self.set_dirty()
@@ -1848,7 +1848,7 @@ class MainWindow(FGMActions, QMainWindow):
             return
         surfs, walls = self._surface_choices()
         others = [r.name for r in self.model.reports if r.name != name]
-        dlg = ReportDefDialog(rep, surfs, walls, others, self, zones=[z.name for z in self.model.regions])
+        dlg = ReportDefDialog(rep, surfs, walls, others, self, zones=[z.name for z in self.model.mesh_regions])
         if dlg.exec():
             idx = self.model.reports.index(rep)
             self.model.reports[idx] = dlg.result()
@@ -2040,7 +2040,7 @@ class MainWindow(FGMActions, QMainWindow):
             if f != "nut":
                 fields.append((f, f))
         b = self.graphics.data.bounds() if self.graphics.data else None
-        dlg = PatchDialog(fields, b, self, zones=[z.name for z in self.model.regions])
+        dlg = PatchDialog(fields, b, self, zones=[z.name for z in self.model.mesh_regions])
         if not dlg.exec():
             return
         reg = dlg.region()

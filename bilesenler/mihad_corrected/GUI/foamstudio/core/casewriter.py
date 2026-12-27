@@ -1305,7 +1305,7 @@ class CaseWriter:
         for processor in sorted(self.case.glob("processor*")):
             if not processor.is_dir() or not re.fullmatch(r"processor\d+", processor.name):
                 continue
-            region = next((z.region for z in self.m.regions), "")
+            region = next((z.region for z in self.m.mesh_regions), "")
             target = processor / "0" / region / "Ydefault.carrier"
             if target.is_file() or target.with_name(target.name + ".gz").is_file():
                 continue
@@ -1386,7 +1386,7 @@ class CaseWriter:
         return names[max(common)]
 
     def _has_solution(self, time_dir: Path) -> bool:
-        regions = self.m.regions
+        regions = self.m.mesh_regions
         if regions:
             return all((time_dir / z.region / "T").exists() for z in regions)
         return (time_dir / "U").exists() or (time_dir / "p").exists()
@@ -1539,7 +1539,7 @@ class CaseWriter:
                 op = {"volume-average": "volAverage", "volume-integral": "volIntegrate",
                       "max": "max", "min": "min",
                       "mass-weighted-average": "weightedVolAverage"}.get(rep.operation, "volAverage")
-                region = rep.region or next((z.region for z in self.m.regions), "")
+                region = rep.region or next((z.region for z in self.m.mesh_regions), "")
                 fo = {"type": "volFieldValue", "libs": Raw("(fieldFunctionObjects)"),
                       **({"region": region} if region else {}), "writeControl": "timeStep", "writeInterval": 1, "log": "true",
                       "writeFields": "false", "regionType": "all", "operation": op,

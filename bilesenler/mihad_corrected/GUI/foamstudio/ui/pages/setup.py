@@ -453,7 +453,7 @@ class BoundariesPage(TaskPage):
         self.mw.highlight_zones(set(names) if self.hl.isChecked() else set())
 
     def _in_solid(self, b) -> bool:
-        return any(z.is_solid and z.region == b.region for z in self.m.regions)
+        return any(z.is_solid and z.region == b.region for z in self.m.mesh_regions)
 
     def _type_changed(self):
         new = self.type.currentData()
