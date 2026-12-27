@@ -65,6 +65,9 @@ Python 3.12 x64, kilitli paketler ve Inno Setup 6 gereklidir. Proje kökünde ö
 | Energy + Gravity | `buoyantSimpleFoam` / `buoyantPimpleFoam` (p_rgh) |
 | Density-Based | `rhoCentralFoam` (hePsiThermo, ideal gaz) |
 | Radiation > WSGG (P1) | çözücü değişmez; `radiationProperties` (`wsggP1`), `G` ve `libfgmRadiation` yazılır (`core/radiation.py`, ayrıntı `docs/KULLANIM.md` 5i) |
+| Soot > Moss-Brookes | çözücü değişmez; `controlDict` içine `fgmSoot` fonksiyon nesnesi ve `libfgmSoot` yazılır (`core/soot.py`, ayrıntı `docs/KULLANIM.md` 5j) |
+| Sprey duvar filmi (DPM: wall-film) | `sprayCloudProperties` içine `surfaceFilmModel fgmWallFilm` yazılır (`core/wallfilm.py`, ayrıntı `docs/KULLANIM.md` 5l) |
+| Emissions (NOx, CO) | çözücü değişmez; `controlDict` içine `fgmEmissions` ve `libfgmEmissions` yazılır (`core/emissions.py`, ayrıntı `docs/KULLANIM.md` 5k) |
 | Multiphase > Volume of Fluid | `interFoam` (zamana bağlı, sıvı + gaz, p_rgh; `core/vof.py`, ayrıntı `docs/KULLANIM.md` 5h) |
 
 Yoğunluk: constant → `rhoConst`, ideal-gas → `perfectGas`, incompressible-ideal-gas →
@@ -169,7 +172,7 @@ Konsoldaki residual tablosu Fluent adlarını kullanır: `fmean`, `fvar`, `premi
   her SIMPLE iterasyonu sprey zamanını *Particle Time Step Size* kadar ilerletir.
 * Fiziksel modeller: küresel sürükleme, Ranz-Marshall ısı transferi, buharlaşma
   (`liquidEvaporation` / `liquidEvaporationBoil`), parçalanma (Reitz-Diwakar, KHRT, TAB,
-  Pilch-Erdman), duvar: escape / reflect (rebound) / trap (stick).
+  Pilch-Erdman, çapraz akımdaki sıvı jeti için Madabhushi: `docs/KULLANIM.md` 5m), duvar: escape / reflect (rebound) / trap (stick).
 * Enjeksiyon (Set Injection Properties): cone (dolu / içi boş koni), konum, eksen, hız, iç/dış yarı
   açı, sıcaklık, toplam debi, başlangıç/bitiş zamanı, uniform ya da Rosin-Rammler çap dağılımı,
   parsel sayısı. Malzeme OpenFOAM `liquidProperties` adıdır (C7H16, C12H26, CH3OH, C2H5OH, ...).

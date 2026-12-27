@@ -178,11 +178,16 @@ class DPMModel:
     max_track_time: float = 0.02            # s (steady tracking)
     max_courant: float = 0.3
     drag: str = "sphereDrag"
-    breakup: str = "none"                   # none | ReitzDiwakar | ReitzKHRT | TAB | PilchErdman
+    breakup: str = "none"                   # none | ReitzDiwakar | ReitzKHRT | TAB | PilchErdman | Madabhushi
     # breakup model -> {coefficient: value}; only values that differ from the defaults
     breakup_coeffs: dict = field(default_factory=dict)
     wall_interactions: dict = field(default_factory=dict)  # patch -> type, normal, tangent
     wall_interaction: str = "escape"        # escape | rebound | stick
+    # Zones with wall_interactions type "wall-film" (core/wallfilm.py)
+    film_splash: bool = True
+    film_damping: bool = True               # a film as thick as the droplet hinders splashing
+    film_max_splash: float = 0.75           # largest splashed share of one impact
+    film_time_scale: float = 1.0            # film time / particle time (steady carrier only)
     evaporation: str = "liquidEvaporation"  # liquidEvaporation | liquidEvaporationBoil
     injections: list = field(default_factory=list)
 
@@ -248,17 +253,47 @@ class WSGGModel:
 
 
 @dataclass
+class EmissionsModel:
+    """NO and CO transport equations of an FGM solution (core/emissions.py)."""
+    no: bool = False
+    co: bool = False
+    prompt_rate: str = "GRI211"             # GRI211 | GRI30, rate of CH + N2
+
+    @property
+    def enabled(self) -> bool:
+        return self.no or self.co
+
+
+@dataclass
+class SootModel:
+    """Fluent: Soot > Moss-Brookes (core/soot.py)"""
+    enabled: bool = False
+    radiation: bool = True                  # the soot radiates when WSGG is on
+    report: bool = True                     # soot mass, maximum and outflow in the solver log
+    sct: float = 1.0                        # turbulent Schmidt number
+    relaxation: float = 0.9                 # steady state only
+    inception_rate: float = 54.0            # 1/s
+    growth_rate: float = 11700.0            # kg m/kmol-s for growth_exponent 1
+    growth_exponent: float = 1.0            # of the C2H2 concentration (kmol/m3)
+    collision_efficiency: float = 0.04      # OH
+    oxidation_rate_o2: float = 0.0          # kg m/kmol-K^0.5-s, Lee et al.: 8903.51
+    oxidation_scale: float = 0.015          # soot and OH do not meet: see fgmSoot/README.md
+
+
+@dataclass
 class Models:
     energy: bool = False
     viscous: Viscous = field(default_factory=Viscous)
     radiation: str = "off"                  # off | wsgg-p1
     wsgg: WSGGModel = field(default_factory=WSGGModel)
+    soot: SootModel = field(default_factory=SootModel)
     multiphase: str = "off"                 # off | vof
     vof: VOFModel = field(default_factory=VOFModel)
     species: str = "off"                    # off | fgm (partially premixed, FGM)
     fgm: FGMModel = field(default_factory=FGMModel)
     dpm: DPMModel = field(default_factory=DPMModel)
     ignition: IgnitionModel = field(default_factory=IgnitionModel)
+    emissions: EmissionsModel = field(default_factory=EmissionsModel)
 
     @property
     def fgm_on(self) -> bool:
@@ -657,10 +692,11 @@ class CaseModel:
         m.general = build(General, d.get("general", {}))
         md = d.get("models", {})
         visc = build(Viscous, md.get("viscous", {}))
-        sub = ("viscous", "wsgg", "vof", "fgm", "dpm", "ignition")
+        sub = ("viscous", "wsgg", "soot", "vof", "fgm", "dpm", "ignition", "emissions")
         m.models = build(Models, {k: v for k, v in md.items() if k not in sub})
         m.models.viscous = visc
         m.models.wsgg = build(WSGGModel, md.get("wsgg", {}))
+        m.models.soot = build(SootModel, md.get("soot", {}))
         m.models.vof = build(VOFModel, md.get("vof", {}))
         m.models.fgm = build(FGMModel, md.get("fgm", {}))
         dpm = dict(md.get("dpm", {}))
@@ -668,6 +704,7 @@ class CaseModel:
         m.models.dpm = build(DPMModel, dpm)
         m.models.dpm.injections = [build(Injection, x) for x in inj]
         m.models.ignition = build(IgnitionModel, md.get("ignition", {}))
+        m.models.emissions = build(EmissionsModel, md.get("emissions", {}))
         m.materials = [build(Material, x) for x in d.get("materials", [])] or [Material()]
         m.cell_zones = [build(CellZone, x) for x in d.get("cell_zones", [])] or [CellZone()]
         m.boundaries = [build(BoundaryCondition, x) for x in d.get("boundaries", [])]

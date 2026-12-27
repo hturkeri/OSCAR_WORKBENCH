@@ -24,6 +24,7 @@ wsggP1Coeffs
 {
     minAbsorption       0.001;     // [1/m], her gaz için alt sınır (varsayılan)
     report              yes;       // her iterasyonda net kayıp [W], toplam ve gaz gaz (varsayılan no)
+    soot                no;        // yes: fgmSoot modelinin isi de ışır (varsayılan no)
 }
 absorptionEmissionModel none;      // başka model seçilirse çözücü durur
 scatterModel            none;
@@ -49,7 +50,8 @@ div( grad(G_i) / (3 a_i) ) - a_i G_i = -4 a_i w_i(T) sigma T^4
 ```
 
 Enerji kaynağı `sum(a_i G_i) - 4 sigma T^4 sum(a_i w_i)` olur. Duvarlar `w_i(T_duvar)` payıyla yayar.
-`w_i` ve `k_i`, pH2O/pCO2 = 1 ve 2 tabloları arasında doğrusal ara değerdir. Alt sınır, saf hava
+`w_i` ve `k_i`, pH2O/pCO2 = 1 ve 2 tabloları arasında doğrusal ara değerdir. `soot yes` ise her gazın ve saydam pencerenin emilimine gri is katkısı
+`1302 fv T` (1/m; kırılma indisi 1,57 - 0,56i, Rayleigh sınırı) eklenir. Alt sınır, saf hava
 hücresinde P1'in tekil olmasını önler ve saydam pencerede duvardan duvara ışınımı taşır.
 Çıktılar: toplam `G`, duvar akısı `qr`, yayma ağırlıklı ortalama emilim `a`.
 
@@ -85,7 +87,7 @@ G { solver GAMG; smoother GaussSeidel; tolerance 1e-10; relTol 0.1; }
   gazın kaybını fazla verir: tek gri silindirde optik kalınlık (k r) 0,5 iken duvar çekirdeğe bitişikse +%5,
   duvar yarıçapı 1,5 katında +%18, 5 katında +%41.
 - pH2O/pCO2 oranı 1-2 aralığına, sıcaklık 300-2400 K aralığına sınırlanır (yayımlanan uyum 600-2400 K).
-- CO, CH4, yakıt buharı ve is ışınımı ile türbülans-ışınım etkileşimi yoktur.
+- CO, CH4 ve yakıt buharı ışınımı ile türbülans-ışınım etkileşimi yoktur.
 - Katsayılar 1 atm verisidir, basınçla yalnız kısmi basınç ölçeklenir. 3,65 atm'de Leckner'e göre
   fark 0,03-1 m ve 700-2400 K aralığında -%20 ile +%4.
 - Damlacık ışınımı (`radiation on` bulutta) hâlâ `P1` ister; `wsggP1` ile çözücü açılışta durur.

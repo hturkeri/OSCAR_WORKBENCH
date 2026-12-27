@@ -167,7 +167,15 @@ Zamanlı ateşleme (`FGMIgnition.H`) iki CHT çözücüsünde de vardır: `const
 çözücüde `rampTime` gerekir. Çekirdek bir adımda ısıtılırsa gazın genleşmesi basıncı tablo aralığının dışına iter ve çözüm durur.
 `rampTime` yoksa 0'dır ve durum hemen uygulanır (kararlı çözücülerin davranışı).
 
+Çapraz akımdaki sıvı jetinin parçalanması (Madabhushi): [kullanım ve doğrulama](src/madabhushiBreakup/README.md).
+
 Gri olmayan gaz ışınımı (WSGG, `wsggP1`): [kullanım ve doğrulama](src/fgmRadiation/README.md).
+
+Moss-Brookes is modeli (`fgmSoot`): [kullanım ve doğrulama](src/fgmSoot/README.md).
+
+Sprey duvar filmi (`fgmWallFilm`): [denklemler, ayarlar ve doğrulama](src/fgmLagrangian/WALL_FILM.md).
+
+NO ve CO emisyonu (`fgmEmissions`): [yöntem, kullanım ve doğrulama](src/fgmEmissions/README.md).
 
 CHT radyasyon desteği ve benchmarklar: [CHT_RADIATION.md](CHT_RADIATION.md).
 

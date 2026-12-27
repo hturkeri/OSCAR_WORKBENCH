@@ -203,3 +203,7 @@ The model requires a pure liquid and its matching carrier species. The usual
 OpenFOAM parcel heat-transfer model, vaporization onset, enthalpy transfer,
 boiling and critical-temperature treatment still apply. Selecting this option
 does not reproduce Fluent's complete DPM heat-transfer or boiling laws.
+
+## Wall film
+
+Droplets on walls: see [WALL_FILM.md](WALL_FILM.md).

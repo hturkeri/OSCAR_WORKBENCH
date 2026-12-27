@@ -158,6 +158,9 @@
 //   faceTetPolish on     final optimiser pass on the face decomposition tets (only matters for
 //                        Lagrangian particle tracking; off saves time).  v28: cells the pass takes beyond a limit
 //                        get their points back (local rollback) instead of the whole pass being thrown away
+//   concaveFix on        concave cells of the final mesh (OpenFOAM's face plane test) that the Review15-20 engine left: two
+//                        faces between the same two cells that lie in one plane become one, and points of core cells move
+//                        while the faces around them stay good (pm_convex.hpp, docs/icbukey_hucre.md)
 //   checkMeshLimits on   v33.8: the OpenFOAM 'checkMesh -allGeometry' errors are quality limits of the volume mesh:
 //                        faces with poor decomposition tets, cells with determinant < minCellDeterminant (0.001),
 //                        concave cells (face planes), faces with interpolation weight < minFaceWeight (0.05).  Measured
@@ -1177,6 +1180,7 @@ struct Config
     bool featureUnion = true;     // featureEdges union (default since v29; with featureFromWall): cap decision OR sharp on the original wall surface
     bool cadFeatures = true;      // (v33.2) cadFeatures on: CAD face borders are feature edges (needle guard); off: v33.1
     bool reviewQuality = true;
+    bool concaveFix = true; // concave cells of the final mesh: face pairs merged, core points moved (pm_convex.hpp)
     std::string surface6 = "auto";
     bool surfImprove = false;    // surfaceImprove on: CAD-constrained node regularisation of the surface triangles before the BL
     int surfImproveSweeps = 5;   // surfaceImproveSweeps
@@ -1465,6 +1469,7 @@ static Config readConfig(const std::string& file)
             c.cadFeatures = v == "on";
         }
         else if (key == "reviewQuality") c.reviewQuality = onOff(s,key);
+        else if (key == "concaveFix") c.concaveFix = onOff(s, key);
         else if (key == "surfaceBLQuality")
         {
             s >> c.surface6;
@@ -6931,7 +6936,7 @@ static ofc::Result ofCheckReport(const PolyMesh& pm, const std::vector<PeriodicL
     auto par = [](long n, auto fn) {
         const int nt = std::max(1, std::min<int>(ompThreads(), int(n / 20000) + 1));
 #pragma omp parallel for num_threads(nt) schedule(static, 1)
-        for (int t = 0; t < nt; ++t) fn(n * t / nt, n * (t + 1) / nt);
+        for (int t = 0; t < nt; ++t) fn(long(int64_t(n) * t / nt), long(int64_t(n) * (t + 1) / nt)); // 64-bit: long is 32-bit on Windows
     };
     const ofc::Result r = ofc::check(pm.pts, long(pm.faces.size()), long(pm.nInternal()), long(pm.nCells), fv, pm.owner.data(), pm.neigh.data(),
                                      cpl, L, par, true);
@@ -6974,7 +6979,7 @@ static void ofStage(const PolyMesh& pm, const char* stage, const std::vector<cha
     auto par = [](long n, auto fn) {
         const int nt = std::max(1, std::min<int>(ompThreads(), int(n / 20000) + 1));
 #pragma omp parallel for num_threads(nt) schedule(static, 1)
-        for (int t = 0; t < nt; ++t) fn(n * t / nt, n * (t + 1) / nt);
+        for (int t = 0; t < nt; ++t) fn(long(int64_t(n) * t / nt), long(int64_t(n) * (t + 1) / nt)); // 64-bit: long is 32-bit on Windows
     };
     const ofc::Result r = ofc::check(pm.pts, long(pm.faces.size()), long(pm.nInternal()), long(pm.nCells), fv, pm.owner.data(), pm.neigh.data(),
                                      std::vector<ofc::Coupled>(), ofc::Limits(), par, true);
@@ -11555,6 +11560,7 @@ static bool readFileBytes(const std::string& file, std::string& out)
 // Raise it together with SURUM_NOTLARI_v<version>.txt.
 #include "quality/host.hpp"
 #include "quality/finish.hpp"
+#include "pm_convexhost.hpp"
 static const char* const kPolyMesherVersion = "34.0 (Review15-20)";
 
 #include "pm_tanihost.hpp" // diagnosis files of the final mesh (WRITE): sets, polymesher_tani.json, layer / column fields
@@ -16443,6 +16449,12 @@ int main(int argc, char** argv)
         const auto nativeStatus=meshfinish::commit(mesh,q,cfg,B.active?&J:nullptr,cellIsBl,capTopo,!links.empty()||ifaceOn);
         if(nativeStatus.committed){topoPreValid=false;planarStale=true;}
         run.extra.push_back({"qualityFinish",nativeStatus.json});
+        {
+            // the engine above leaves periodic meshes alone and rolls back as a whole; this step works cell by cell
+            const auto convexStatus = pcxhost::run(mesh, q, cfg, links, !ifaceOn, B.active ? &J : nullptr, cellIsBl);
+            if (convexStatus.committed) topoPreValid = false, planarStale = true;
+            run.extra.push_back({"concaveFix", convexStatus.json});
+        }
         const bool topoOk = report(mesh, q, cfg, topoPreValid ? &topoPre : nullptr);
         if (planarInf.ran)
         {
@@ -16782,7 +16794,7 @@ int main(int argc, char** argv)
             for (auto& kv : std::vector<std::pair<std::string, std::string>>{
                      {"surfaceCurvature", cfg.surfCurvature ? "true" : "false"}, {"surfaceGrowth", num(cfg.surfGrowth)}, {"gapCells", num(cfg.gapCells)},
                      {"gapAngle", num(cfg.gapAngle)}, {"gapPatches", gp}, {"narrowFaceCells", num(cfg.narrowFaceCells)},
-                     {"reviewQuality", cfg.reviewQuality ? "true" : "false"}, {"surfaceBLQuality", std::string(1,char(34))+cfg.surface6+char(34)}, {"featureEdges", cfg.featureUnion ? "\"union\"" : cfg.featureFromWall ? "\"wall\"" : "\"cap\""}, {"surfaceImprove", cfg.surfImprove ? "true" : "false"},
+                     {"reviewQuality", cfg.reviewQuality ? "true" : "false"}, {"concaveFix", cfg.concaveFix ? "true" : "false"}, {"surfaceBLQuality", std::string(1,char(34))+cfg.surface6+char(34)}, {"featureEdges", cfg.featureUnion ? "\"union\"" : cfg.featureFromWall ? "\"wall\"" : "\"cap\""}, {"surfaceImprove", cfg.surfImprove ? "true" : "false"},
                      {"surfaceImproveSweeps", std::to_string(cfg.surfImproveSweeps)}, {"surfaceImproveGain", num(cfg.surfImproveMinGain)}})
                 run.settings.push_back(kv);
         }

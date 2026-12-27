@@ -38,6 +38,8 @@ region m1 solid volumes 2
 region m2 solid volumes 3
 layers n 3 growth 1.2 transition 0.272 patches gaz_to_m1 gaz_to_m2
 """
+# delikli gömlek: bir delik gömleğin dikişinde, kenarları Boolean sonrası karışık sırada gelir
+HOLED = PIPE.replace("boru.step", "delikli_gomlek.step").replace("maxSize 1\n", "maxSize 1.2\n")
 
 
 def run(folder, cfg, code=0):
@@ -60,7 +62,8 @@ def wall(case, region, patch):
     return faces, area[p.bas:p.bas + p.n].sum(0), p
 
 
-@pytest.mark.parametrize("cfg, solids", [(PIPE, ["metal"]), (THREE, ["m1", "m2"])], ids=["boru", "uc_kati"])
+@pytest.mark.parametrize("cfg, solids", [(PIPE, ["metal"]), (THREE, ["m1", "m2"]), (HOLED, ["metal"])],
+                         ids=["boru", "uc_kati", "delikli_gomlek"])
 def test_shared_wall_is_the_same_on_both_sides(tmp_path, cfg, solids):
     log = run(tmp_path, cfg)
     assert "RESULT: mesh valid" in log

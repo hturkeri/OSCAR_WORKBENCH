@@ -812,10 +812,11 @@ class BoundaryDialog(FluentDialog):
         for key, label in (("rebound", "reflect"), ("stick", "trap"), ("escape", "escape"),
                            ("wall-jet", "wall-jet"), ("wall-film", "wall-film")):
             self.dpm_type.addItem(label, key)
-            if key in ("wall-jet", "wall-film"):
+            if key == "wall-jet" or key == "wall-film" and not b.is_wall:
                 item = self.dpm_type.model().item(self.dpm_type.count() - 1)
                 item.setEnabled(False)
-                item.setToolTip("Not available in the MiHAD CFD spray cloud.")
+                item.setToolTip("Not available in the MiHAD CFD spray cloud." if key == "wall-jet"
+                                else "Only for walls.")
         set_combo(self.dpm_type, cur["type"])
         f.addRow("Boundary Cond. Type", self.dpm_type)
         v.addWidget(g)
@@ -837,7 +838,9 @@ class BoundaryDialog(FluentDialog):
         v.addWidget(self.dpm_coef_box)
         v.addWidget(QLabel("reflect: normal 0 = stop, 1 = elastic; tangent 0 = stop, 1 = preserve.\n"
                            "trap: the particle stops on the zone and stays there (OpenFOAM stick).\n"
-                           "escape: the particle leaves the domain."))
+                           "escape: the particle leaves the domain.\n"
+                           "wall-film: droplets stick, spread, splash or rebound; the liquid on the\n"
+                           "wall flows and evaporates (options: Models > Discrete Phase > Wall Film)."))
         if self.dpm is None or not self.dpm.enabled:
             note = QLabel("Discrete Phase model is off: these values are used once it is on "
                           "(Models > Discrete Phase).")

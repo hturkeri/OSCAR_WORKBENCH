@@ -777,6 +777,114 @@ class FaceMesher
         std::size_t a, b; // start / end node ids in walking order
     };
 
+    // A Boolean's result may store the edges of a wire in any order.  On a face with a seam the end nodes alone then do not
+    // tell how the loop goes on (several curves leave the seam's end point), so a chain that jumps in (u, v) is replaced by
+    // the one that follows the pcurves.  A chain that is continuous in (u, v) is left as it is.
+    void rechainInUV(int tag, const std::map<int, CurveMesh>& curves, const std::map<int, int>& count, const std::vector<Seg>& pool,
+                     std::vector<std::vector<Seg>>& loops) const
+    {
+        auto seam = [&](const Seg& g) { return count.at(std::abs(g.c)) > 1; };
+        auto deg = [&](const Seg& g) { return curves.at(std::abs(g.c)).degenerate; };
+        if (std::none_of(pool.begin(), pool.end(), seam)) return;
+        if (std::all_of(pool.begin(), pool.end(), [&](const Seg& g) { return seam(g) || deg(g); })) return;
+        std::vector<double> lo, hi;
+        g_.getParametrizationBounds(2, tag, lo, hi);
+        const double tol = 1e-6 * std::max({hi[0] - lo[0], hi[1] - lo[1], 1e-300});
+        struct Ends { tri2d::V2 a, b; };
+        std::map<int, std::array<Ends, 2>> ends; // signed curve -> start / end in walking order, for both sides of a seam
+        for (const Seg& g : pool)
+        {
+            if (deg(g) || ends.count(g.c)) continue;
+            const CurveMesh& C = curves.at(std::abs(g.c));
+            auto& e = ends[g.c];
+            for (int side = 0; side < (seam(g) ? 2 : 1); ++side)
+            {
+                std::vector<double> uv;
+                g_.reparametrizeOnSurface(1, std::abs(g.c), {C.t.front(), C.t.back()}, tag, uv, side);
+                if (uv.size() < 4) return;
+                e[std::size_t(side)] = {{uv[0], uv[1]}, {uv[2], uv[3]}};
+                if (g.c < 0) std::swap(e[std::size_t(side)].a, e[std::size_t(side)].b);
+            }
+            if (!seam(g)) e[1] = e[0];
+        }
+        auto uvDist = [](const tri2d::V2& p, const tri2d::V2& q) { return std::hypot(p.u - q.u, p.v - q.v); };
+        // smallGap measures in 3D and so also accepts the jump over the period: it counts only for a small step in (u, v)
+        auto joined = [&](const tri2d::V2& p, const tri2d::V2& q) {
+            return uvDist(p, q) <= tol ||
+                   (std::abs(p.u - q.u) < 0.1 * (hi[0] - lo[0]) && std::abs(p.v - q.v) < 0.1 * (hi[1] - lo[1]) && smallGap(tag, p, q));
+        };
+        // side of g that starts nearer to p; the second pass over a seam takes the side that the first one left (otherwise the
+        // chain could turn back on itself at the end of the seam)
+        using Taken = std::map<int, unsigned>;
+        auto side = [&](const Seg& g, const tri2d::V2& p, const Taken& taken) {
+            if (const auto it = taken.find(std::abs(g.c)); it != taken.end()) return 1u - it->second;
+            const auto& e = ends.at(g.c);
+            return uvDist(e[1].a, p) < uvDist(e[0].a, p) ? 1u : 0u;
+        };
+        auto continuous = [&](std::vector<Seg> L) {
+            const auto k0 = std::find_if(L.begin(), L.end(), [&](const Seg& g) { return !seam(g) && !deg(g); });
+            if (k0 == L.end()) return false;
+            std::rotate(L.begin(), k0, L.end());
+            const tri2d::V2 first = ends.at(L[0].c)[0].a;
+            tri2d::V2 at = first;
+            bool pole = false;
+            Taken taken;
+            for (const Seg& g : L)
+            {
+                if (deg(g)) { pole = true; continue; }
+                const unsigned sd = side(g, at, taken);
+                const Ends& e = ends.at(g.c)[sd];
+                if (!pole && !joined(at, e.a)) return false;
+                if (seam(g)) taken.emplace(std::abs(g.c), sd);
+                at = e.b, pole = false;
+            }
+            return pole || joined(at, first);
+        };
+        // a pole on its own is put into its loop by the caller
+        auto good = [&](const std::vector<Seg>& L) { return std::all_of(L.begin(), L.end(), deg) || continuous(L); };
+        if (std::all_of(loops.begin(), loops.end(), good)) return;
+
+        std::vector<std::vector<Seg>> out;
+        std::vector<char> used(pool.size(), 0);
+        Taken taken;
+        for (;;)
+        {
+            std::size_t s = 0;
+            while (s < pool.size() && (used[s] || seam(pool[s]) || deg(pool[s]))) ++s;
+            if (s == pool.size()) break;
+            std::vector<Seg> L{pool[s]};
+            used[s] = 1;
+            const tri2d::V2 first = ends.at(pool[s].c)[0].a;
+            tri2d::V2 at = ends.at(pool[s].c)[0].b;
+            bool pole = false;
+            while (pole || L.back().b != L.front().a || !joined(at, first))
+            {
+                // the nearest start in (u, v) at the same node; a pole only where no curve goes on
+                std::size_t next = pool.size(), atPole = pool.size();
+                double best = 1e300;
+                for (std::size_t k = 0; k < pool.size(); ++k)
+                {
+                    if (used[k] || pool[k].a != L.back().b) continue;
+                    if (deg(pool[k])) { if (atPole == pool.size()) atPole = k; continue; }
+                    const tri2d::V2 a = ends.at(pool[k].c)[side(pool[k], at, taken)].a;
+                    if (const double d = uvDist(a, at); d < best && (pole || joined(at, a))) best = d, next = k;
+                }
+                if (next == pool.size()) next = atPole;
+                if (next == pool.size()) return; // no better chain: the caller reports the face
+                used[next] = 1;
+                L.push_back(pool[next]);
+                pole = deg(pool[next]);
+                if (pole) continue;
+                const unsigned sd = side(pool[next], at, taken);
+                if (seam(pool[next])) taken.emplace(std::abs(pool[next].c), sd);
+                at = ends.at(pool[next].c)[sd].b;
+            }
+            out.push_back(std::move(L));
+        }
+        if (std::find(used.begin(), used.end(), 0) != used.end()) return;
+        loops = std::move(out);
+    }
+
     void run(int tag, const std::map<int, CurveMesh>& curves, const std::map<int, CurveNodes>& cnodes, const tri2d::Options& opt, FaceMesh& R) const
     {
         kern::vectorpair bd;
@@ -834,6 +942,7 @@ class FaceMesher
             loops.push_back(L);
         }
         auto isDeg = [&](const Seg& g) { return curves.at(std::abs(g.c)).degenerate; };
+        rechainInUV(tag, curves, count, pool, loops);
         for (size_t l = 0; l < loops.size(); ++l)
         {
             bool allDeg = true;
