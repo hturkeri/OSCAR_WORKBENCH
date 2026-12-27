@@ -57,6 +57,7 @@ fn setup(name: &str) -> (Document<MockKernel>, PathBuf) {
             color: None,
             shape: MockShape::imported("header", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
     (doc, dir)
@@ -390,6 +391,7 @@ fn colored_header(doc: &Document<MockKernel>, dir: &Path) {
                         color: grey,
                     },
                 ],
+                face_names: Vec::new(),
             },
             ImportBody {
                 name: Some("Pins".to_owned()),
@@ -399,6 +401,7 @@ fn colored_header(doc: &Document<MockKernel>, dir: &Path) {
                     face: 2,
                     color: [1.0, 0.0, 0.0],
                 }],
+                face_names: Vec::new(),
             },
         ],
     );
@@ -583,6 +586,7 @@ fn a_footprint_s_model_folder_from_mitcad_s_setting_holds_on_update_and_reopenin
                 color: None,
                 shape: MockShape::imported("header", 6),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }],
         );
     };
@@ -668,6 +672,7 @@ fn header_model(doc: &Document<MockKernel>, dir: &Path) {
             color: None,
             shape: MockShape::imported("header", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
 }

@@ -19,7 +19,8 @@ class GeneralPage(TaskPage):
     help_text = ("Solver type and time map to the MiHAD CFD application:\n\n"
                  "  Pressure-Based + Steady    -> simpleFoam / rhoSimpleFoam / buoyantSimpleFoam\n"
                  "  Pressure-Based + Transient -> pimpleFoam / rhoPimpleFoam / buoyantPimpleFoam\n"
-                 "  Density-Based             -> rhoCentralFoam\n\n"
+                 "  Density-Based             -> rhoCentralFoam\n"
+                 "  Multiphase (VOF)          -> interFoam (transient)\n\n"
                  "rho* solvers are used when the Energy equation is on, buoyant* when gravity "
                  "is also enabled.")
 
@@ -129,7 +130,7 @@ class GeneralPage(TaskPage):
                                  "properties from the flamelet table)")
             return
         self.app_lbl.setText(f"MiHAD CFD application: <b>{w.solver}</b>"
-                             f"  ({'incompressible' if w.incompressible else 'compressible, heRhoThermo' if w.solver != 'rhoCentralFoam' else 'hePsiThermo'})")
+                             f"  ({'incompressible' if w.incompressible else 'incompressible, liquid + gas' if w.vof_on else 'compressible, heRhoThermo' if w.solver != 'rhoCentralFoam' else 'hePsiThermo'})")
 
     def _fgm_solver(self, *_):
         self.mw.set_fgm_solver(self.fgm_solver.currentData())
@@ -177,13 +178,16 @@ class ModelsPage(TaskPage):
         sp = "Partially Premixed Combustion (FGM)" if m.fgm_on else "Off"
         dpm = (f"On ({len(m.dpm.injections)} injection(s))" if m.dpm.enabled else "Off")
         ign = "On" if m.ignition.enabled else "Off"
-        for key, label in (("multiphase", "Multiphase - Off"),
+        emis = " and ".join(n for on, n in ((m.emissions.no, "NOx"), (m.emissions.co, "CO")) if on)
+        for key, label in (("multiphase", f"Multiphase - {'Volume of Fluid' if m.vof_on else 'Off'}"),
                            ("energy", f"Energy - {'On' if m.energy else 'Off'}"),
                            ("viscous", f"Viscous - {m.viscous.label()}"),
-                           ("radiation", "Radiation - Off"),
+                           ("radiation", f"Radiation - {'WSGG (P1)' if m.radiation_on else 'Off'}"),
+                           ("soot", f"Soot - {'Moss-Brookes' if m.soot.enabled else 'Off'}"),
                            ("heat-exchanger", "Heat Exchanger - Off"),
                            ("species", f"Species - {sp}"),
                            ("ignition", f"Spark Ignition - {ign}"),
+                           ("emissions", f"Emissions - {emis or 'Off'}"),
                            ("dpm", f"Discrete Phase - {dpm}"),
                            ("solidification", "Solidification & Melting - Off"),
                            ("acoustics", "Acoustics - Off"),
@@ -191,10 +195,11 @@ class ModelsPage(TaskPage):
                            ("potential", "Electric Potential - Off")):
             it = QListWidgetItem(label)
             it.setData(Qt.UserRole, key)
-            if key not in ("energy", "viscous", "species", "dpm", "ignition"):
+            if key not in ("multiphase", "energy", "viscous", "radiation", "soot", "species",
+                           "dpm", "ignition", "emissions"):
                 it.setForeground(Qt.gray)
                 it.setToolTip("Not available in this version")
-            if key in ("dpm", "ignition") and not m.fgm_on:
+            if key in ("radiation", "soot", "dpm", "ignition", "emissions") and not m.fgm_on:
                 it.setForeground(Qt.gray)
                 it.setToolTip("Needs Species > Partially Premixed Combustion (FGM)")
             self.list.addItem(it)
@@ -261,6 +266,12 @@ class MaterialsPage(TaskPage):
                               "conductivity, temperature and species of the mixture come from "
                               "the PDF table (pdf-mixture). Properties are read-only; Create/Edit shows table ranges.")
             return
+        if self.m.models.vof_on:
+            v = self.m.models.vof
+            self.info.setText(f"Multiphase (VOF): liquid = {v.liquid}, gas = {v.gas}, surface "
+                              f"tension {v.surface_tension:g} N/m. The cell zone material is not "
+                              "used. Choose the phases in Models > Multiphase.")
+            return
         self.info.setText(f"Cell zone material: {f.name}  (rho = {f.density:g} kg/m3, "
                           f"mu = {f.mu:g} kg/m-s, nu = {f.nu:.4g} m2/s, Pr = {f.prandtl:.3g})")
 
@@ -281,8 +292,11 @@ class MaterialsPage(TaskPage):
             QMessageBox.information(self, "Materials", "At least one fluid material is required.")
             return
         used = {z.material for z in self.m.cell_zones} | {b.wall_material for b in self.m.boundaries}
+        if self.m.models.vof_on:
+            used |= {self.m.models.vof.liquid, self.m.models.vof.gas}
         if it.text() in used:
-            QMessageBox.warning(self, "Materials", "Material is used by a cell zone or a wall.")
+            QMessageBox.warning(self, "Materials", "Material is used by a cell zone, a wall or a "
+                                                   "phase.")
             return
         self.m.materials = [m for m in self.m.materials if m.name != it.text()]
         self.mw.set_dirty()

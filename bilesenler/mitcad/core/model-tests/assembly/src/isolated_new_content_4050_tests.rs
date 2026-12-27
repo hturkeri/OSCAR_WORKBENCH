@@ -74,6 +74,7 @@ fn step_file(doc: &Document<MockKernel>) {
             color: None,
             shape: MockShape::imported("mount", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
 }

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from ..core import fgmlink
 from ..core.fgmtable import FGMTable, pressures_match
-from ..core.model import FGM_SOLVERS, FGM_SOLVER_INFO, FGMModel
+from ..core.model import IGNITION_SOLVERS, FGM_SOLVERS, FGM_SOLVER_INFO, FGMModel
 from ..core.runner import FoamJob
 from .dialogs.fgm_dialogs import (SpeciesModelDialog, DiscretePhaseDialog, InjectionsDialog,
                                   SparkIgnitionDialog,
@@ -253,13 +253,16 @@ class FGMActions:
                 return
             m.models.ignition = dlg.result()
             ig = m.models.ignition
-            if ig.enabled and self.writer().solver != "simpleSprayFGMFOAM":
-                self.console.warn("Spark ignition is applied by simpleSprayFGMFOAM only "
-                                  "(select Steady time / simpleSprayFGMFOAM).")
+            w = self.writer()
+            if ig.enabled and w.solver not in IGNITION_SOLVERS:
+                self.console.warn("Spark ignition is not applied by " + w.solver + ". Single-region cases: "
+                                  "select Steady time / simpleSprayFGMFOAM. Multi-region (fluid + solid) "
+                                  "cases: steady and transient FGM solvers both apply it.")
             if ig.enabled:
                 self.console.write(f"Spark ignition: {ig.shape} kernel, t = {ig.start_time:g} "
                                    f"... {ig.start_time + ig.duration:g} s, c = {ig.progress:g}"
-                                   " (SIMPLE iterations advance the particle time step).")
+                                   + (" (SIMPLE iterations advance the particle time step)."
+                                      if w.steady else "."))
             self.set_dirty()
             self.refresh_all(keep_page=True)
         dlg.accepted.connect(apply)

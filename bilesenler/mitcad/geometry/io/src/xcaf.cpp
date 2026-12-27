@@ -709,12 +709,40 @@ struct Collector {
     return out;
   }
 
+  // The faces of `shape` that the file names: the names of the part
+  // `label`'s face sub-shapes, which the STEP reader takes from the faces'
+  // own names (`ADVANCED_FACE`). Numbered as own_face_colors numbers them.
+  static std::vector<FaceName> own_face_names(const TDF_Label& label, const TopoDS_Shape& shape) {
+    NCollection_Sequence<TDF_Label> subs;
+    if (!XCAFDoc_ShapeTool::GetSubShapes(label, subs) || subs.IsEmpty()) {
+      return {};
+    }
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    std::vector<FaceName> out;
+    for (const TDF_Label& sub : subs) {
+      const TopoDS_Shape face = XCAFDoc_ShapeTool::GetShape(sub);
+      if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
+        continue;
+      }
+      const int index = faces.FindIndex(face);
+      std::optional<std::string> name = index == 0 ? std::nullopt : name_of(sub);
+      // A file without face names has empty ones; some writers put NONE.
+      if (name && !name->empty() && *name != "NONE") {
+        out.push_back(FaceName{static_cast<std::size_t>(index - 1), std::move(*name)});
+      }
+    }
+    std::sort(out.begin(), out.end(), [](const FaceName& a, const FaceName& b) { return a.face < b.face; });
+    return out;
+  }
+
   static void add(std::vector<Body>& out, std::optional<std::string> name, const TopoDS_Shape& shape,
-                  std::optional<Color> color, std::vector<FaceColor> face_colors) {
+                  std::optional<Color> color, std::vector<FaceColor> face_colors,
+                  std::vector<FaceName> face_names) {
     if (!name) {
       name = "Body" + std::to_string(out.size() + 1);
     }
-    out.push_back(Body{*name, shape, color, {}, std::move(face_colors), {}});
+    out.push_back(Body{*name, shape, color, {}, std::move(face_colors), std::move(face_names)});
   }
 
   // A part, an assembly or an instance's referred shape, placed at `location`.
@@ -808,7 +836,8 @@ struct Collector {
       std::optional<Color> color = instance_color ? instance_color
                                    : part_color   ? part_color
                                                   : face_color(shape);
-      add(out, name, shape.Moved(location), color, own_face_colors(label, shape, color));
+      add(out, name, shape.Moved(location), color, own_face_colors(label, shape, color),
+          own_face_names(label, shape));
       return;
     }
     std::vector<TopoDS_Shape> items = solids;
@@ -864,7 +893,8 @@ struct Collector {
       std::optional<Color> color = instance_color ? instance_color
                                    : solid_color  ? solid_color
                                                   : part_color;
-      add(out, solid_name, piece.Moved(location), color, own_face_colors(label, piece, color));
+      add(out, solid_name, piece.Moved(location), color, own_face_colors(label, piece, color),
+          own_face_names(label, piece));
     }
   }
 

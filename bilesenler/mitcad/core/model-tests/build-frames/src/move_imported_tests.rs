@@ -93,6 +93,7 @@ fn body(name: &str, faces: usize) -> ImportBody<MockShape> {
         color: None,
         shape: MockShape::imported(&name.to_lowercase(), faces),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }
 }
 

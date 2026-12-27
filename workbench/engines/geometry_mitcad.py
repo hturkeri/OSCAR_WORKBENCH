@@ -214,7 +214,7 @@ def mitcad_root(settings) -> Path:
 #: G1 derlemesi (adlandırılmış yüzler): bilesenler/mitcad/mitcad_derle.bat'ın kurduğu yerel derleme. Varsa resmi
 #: sürümün önüne geçer (bilesenler/mitcad/*.bat betikleriyle aynı sıra). MITCAD_G1_DIR başka klasör gösterir;
 #: MITCAD_G1=0 kapatır (resmi sürüm kullanılır).
-G1_DEFAULT_DIR = r"C:\dev\src\mitcad\build\dev"
+G1_DEFAULT_DIR = r"C:\dev\src\086\mitcad\build\dev"
 G1_DEP_DIRS = (r"vcpkg_installed\x64-windows\bin", r"C:\dev\Qt\6.12.0\msvc2022_64\bin",
                r"C:\dev\mitcad-render-deps\bin", "app")
 

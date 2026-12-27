@@ -11,6 +11,7 @@ Density-based                rhoCentralFoam
 Energy off                   incompressible solver, kinematic p = p_gauge/rho
 Energy on                    heRhoThermo solver, absolute p = p_op + p_gauge
 Gravity + Energy             buoyant* solver with p_rgh
+Multiphase > VOF             interFoam (liquid + gas), see :mod:`.vof`
 velocity-inlet               surfaceNormalFixedValue / fixedValue
 mass-flow-inlet              flowRateInletVelocity (massFlowRate)
 pressure-inlet               totalPressure + pressureInletOutletVelocity
@@ -29,17 +30,25 @@ from pathlib import Path
 
 from .dictio import Raw, fnum, vec, uniform, write_foam_file, foam_file
 from .model import (CaseModel, BoundaryCondition, Material, FGM_SOLVERS, FGM_SOLVER_INFO,
-                    FGM_CHT_SOLVERS, STOCK_CHT_SOLVERS)
+                    SIMPLE_SPRAY_SOLVERS, FGM_CHT_SOLVERS, IGNITION_SOLVERS,
+                    STOCK_CHT_SOLVERS)
 from . import polymesh
 from . import decomposition
 from . import debugmode
 from . import wallthermal
+from . import emissions
+from . import radiation
+from . import soot
+from . import vof
+from . import wallfilm
 from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
 
-SPRAY_SOLVERS = ("simpleSprayFGMFOAM", "sprayFGMFoam", "chtMultiRegionSimpleSprayFGMFoam")
-STEADY_SOLVERS = ("simpleFoam", "rhoSimpleFoam", "buoyantSimpleFoam", "simpleSprayFGMFOAM",
+#: transient spark ignition: highest estimated speed of the gas leaving the kernel [m/s]
+IGNITION_SPEED_LIMIT = 50.0
+SPRAY_SOLVERS = (*SIMPLE_SPRAY_SOLVERS, "sprayFGMFoam", "chtMultiRegionSimpleSprayFGMFoam")
+STEADY_SOLVERS = ("simpleFoam", "rhoSimpleFoam", "buoyantSimpleFoam", *SIMPLE_SPRAY_SOLVERS,
                   "chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionSimpleFoam")
 TAB_COEFFS = {"solveOscillationEq": "yes", "y0": 0, "yDot0": 0, "Cmu": 10, "Comega": 8,
               "WeCrit": 12, "SMDCalculationMethod": "method2"}
@@ -50,7 +59,38 @@ BREAKUP_COEFFS = {
                   "msLimit": 0.2, "WeberLimit": 6},
     "TAB": TAB_COEFFS,
     "PilchErdman": {"solveOscillationEq": "no", "B1": 0.375, "B2": 0.2274},
+    # Liquid jet in crossflow; values of Lambert et al., ILASS-Europe 2019
+    "Madabhushi": {"C0": 3.44, "CdColumn": 1.48, "CdDisc": 1.2, "ligamentFactor": 0.4,
+                   "B0": 2.44, "B1": 10},
 }
+# Madabhushi is not one of OpenFOAM's breakup models: a cloud function and a drag force of
+# this library (fgm/openfoam/src/madabhushiBreakup) do the work.
+MADABHUSHI = "Madabhushi"
+MADABHUSHI_LIBRARY = "madabhushiBreakup"
+# Published coefficient sets offered in the Discrete Phase dialog: model -> {label: changes
+# from BREAKUP_COEFFS}. Both were compared with the ECN Spray G experiment (gasoline
+# direct injection, 200 bar, 6 bar gas); they are not general defaults.
+BREAKUP_PRESETS = {
+    "ReitzDiwakar": {"Literature, GDI spray (SAE 2018-01-0281)":
+                     {"Cbag": 12, "Cb": 1.0, "Cstrip": 0.5, "Cs": 4.1}},
+    "ReitzKHRT": {"Literature, GDI spray, B1 = 5 (10.3389/fmech.2022.880635)": {"B1": 5}},
+    MADABHUSHI: {"Original model, no ligament factor": {"ligamentFactor": 1}},
+}
+
+
+def breakup_coefficients(model: str, overrides: dict | None = None) -> dict:
+    """Coefficients of a breakup model: the defaults with the user's changes applied."""
+    coeffs = dict(BREAKUP_COEFFS[model])
+    for key, value in (overrides or {}).items():
+        if key not in coeffs or isinstance(coeffs[key], str):
+            raise ValueError(f"Unknown {model} breakup coefficient: {key}")
+        value = float(value)
+        # initial state, not a model constant; B1 = 0 switches the wave shedding off
+        may_be_zero = key in ("y0", "yDot0") or (model, key) == (MADABHUSHI, "B1")
+        if not math.isfinite(value) or value < 0 or (value == 0 and not may_be_zero):
+            raise ValueError(f"{model} breakup coefficient {key} must be a positive number")
+        coeffs[key] = value
+    return coeffs
 OPENFOAM_LIQUIDS = ("C7H16", "C12H26", "C10H22", "C8H18", "IC8H18", "C6H14", "C9H20", "C13H28",
                     "C14H30", "C16H34", "CH3OH", "C2H5OH", "C3H8", "C2H6", "C6H6", "C7H8",
                     "C8H10", "H2O", "NH3", "nC3H8O", "iC3H8O", "C4H10O", "C3H6O", "C2H6O",
@@ -75,6 +115,13 @@ class CaseWriter:
         # Kurulumda liboscarLive varsa çağıran True yapar (inst.has_lib("oscarLive")); yoksa controlDict'e
         # canlı alan fonksiyon objesi yazılmaz.
         self.live_lib = False
+        # libfgmRadiation in the installation: True / False, None = not known
+        self.radiation_lib: bool | None = None
+        # libmadabhushiBreakup, likewise
+        self.madabhushi_lib: bool | None = None
+        # libfgmSoot, likewise
+        self.soot_lib: bool | None = None
+        self.emissions_lib: bool | None = None
         self._table: FGMTable | None = None
         self._table_loaded = False
         self._table_error = ""
@@ -108,6 +155,21 @@ class CaseWriter:
     @property
     def fgm(self) -> bool:
         return self.m.models.fgm_on
+
+    @property
+    def vof_on(self) -> bool:
+        return self.m.models.vof_on and not self.fgm
+
+    @property
+    def radiation_on(self) -> bool:
+        """The solver computes radiation (see radiation.blockers for the other cases)."""
+        return self.m.models.radiation == radiation.WSGG and self.fgm and \
+            not self.multi_region and self.solver in radiation.SOLVERS
+
+    @property
+    def soot_on(self) -> bool:
+        return self.m.models.soot.enabled and self.fgm and not self.multi_region and \
+            self.solver in soot.SOLVERS
 
     def fgm_solver(self) -> str:
         s = self.m.general.fgm_solver
@@ -171,9 +233,14 @@ class CaseWriter:
         ig = self.m.models.ignition
         tracking = self.m.models.dpm.unsteady_tracking
         if tracking is None:
-            tracking = self.solver == "simpleSprayFGMFOAM"
-        return tracking or (ig.enabled and
-                                                       self.solver == "simpleSprayFGMFOAM")
+            tracking = self.solver in SIMPLE_SPRAY_SOLVERS
+        return tracking or (ig.enabled and self.solver in IGNITION_SOLVERS)
+
+    @property
+    def madabhushi(self) -> bool:
+        """The spray breaks up as a liquid jet in crossflow."""
+        dpm = self.m.models.dpm
+        return self.spray and dpm.enabled and bool(dpm.injections) and dpm.breakup == MADABHUSHI
 
     @property
     def liquid(self) -> str:
@@ -195,6 +262,8 @@ class CaseWriter:
         g = self.m.general
         if self.fgm:
             return self.fgm_solver()
+        if self.vof_on:
+            return vof.SOLVER
         if g.solver_type == "density-based":
             return "rhoCentralFoam"
         steady = g.time == "steady"
@@ -222,8 +291,8 @@ class CaseWriter:
 
     @property
     def buoyant(self) -> bool:
-        # OpenFOAM's CHT solvers solve p_rgh in the fluid regions, with or without gravity.
-        return self.solver.startswith("buoyant") or self.solver in STOCK_CHT_SOLVERS
+        # OpenFOAM's CHT solvers and interFoam solve p_rgh, with or without gravity.
+        return self.solver.startswith("buoyant") or self.solver in STOCK_CHT_SOLVERS or self.vof_on
 
     @property
     def steady(self) -> bool:
@@ -256,7 +325,11 @@ class CaseWriter:
             f = ["U", "p", "T", "Zmean", "Zvar", "C", "ha"] + self.turbulence_fields() + ["alphat"]
             if self.spray:
                 f.append("Ydefault.carrier")
+            if self.radiation_on:
+                f.append(radiation.FIELD)
             return f
+        if self.vof_on:
+            return ["U", "p", "p_rgh", vof.ALPHA] + self.turbulence_fields()
         f = ["U", "p"]
         if self.buoyant:
             f.append("p_rgh")
@@ -272,6 +345,8 @@ class CaseWriter:
     # ================================================================== #
     @property
     def mat(self) -> Material:
+        if self.vof_on:
+            return vof.phase(self.m, vof.LIQUID)
         return self.m.fluid
 
     # FGM state of a boundary zone / of the initial field (Fluent inputs)
@@ -308,6 +383,8 @@ class CaseWriter:
             if r is None or not math.isfinite(r) or r <= 0:
                 raise TableError("PDF table density is unavailable or invalid; generate/import a valid PDF table.")
             return r
+        if self.vof_on and bc is not None:
+            return vof.mixture(self.m, vof.fraction(bc))[0]
         mat = self.mat
         if mat.density_method in ("ideal-gas", "incompressible-ideal-gas") or \
                 self.solver == "rhoCentralFoam":
@@ -323,6 +400,9 @@ class CaseWriter:
             if mu is None or rho is None or not math.isfinite(mu) or not math.isfinite(rho) or mu <= 0 or rho <= 0:
                 raise TableError("PDF table viscosity/density is unavailable or invalid; generate/import a valid PDF table.")
             return mu / rho
+        if self.vof_on and bc is not None:
+            rho, mu = vof.mixture(self.m, vof.fraction(bc))
+            return mu / rho
         mat = self.mat
         mu = mat.mu
         if mat.viscosity_method == "sutherland" and mat.sutherland_as > 0:
@@ -334,6 +414,8 @@ class CaseWriter:
         """OpenFOAM pressure value for a Fluent gauge pressure [Pa]."""
         if self.incompressible:
             return gauge / self.mat.density
+        if self.vof_on:
+            return gauge
         return self.m.general.operating_pressure + gauge
 
     def ref_velocity(self, bc: BoundaryCondition | None = None) -> float:
@@ -383,7 +465,7 @@ class CaseWriter:
         """k, epsilon, omega, nuTilda and mixing length for a boundary zone."""
         U = max(abs(self.ref_velocity(bc)), 1e-6)
         I = bc.turb_intensity / 100.0
-        nu = self.nu_ref(bc.temperature, bc if self.fgm else None)
+        nu = self.nu_ref(bc.temperature, bc if self.fgm or self.vof_on else None)
         out = {"I": I, "L": None}
         if bc.turb_spec == "values":
             out.update(k=bc.k_value, epsilon=bc.eps_value, omega=bc.omega_value,
@@ -412,7 +494,7 @@ class CaseWriter:
     # ================================================================== #
     @staticmethod
     def recommended_controls(solver: str, coupling: str = "SIMPLE") -> dict:
-        if solver in ("simpleSprayFGMFOAM", "chtMultiRegionSimpleSprayFGMFoam"):
+        if solver in (*SIMPLE_SPRAY_SOLVERS, "chtMultiRegionSimpleSprayFGMFoam"):
             return dict(urf_pressure=0.3, urf_momentum=0.5, urf_energy=0.5,
                         urf_turbulence=0.5, urf_density=0.7, urf_species=0.5,
                         momentum_predictor=True)
@@ -423,7 +505,7 @@ class CaseWriter:
         if solver == "chtMultiRegionSimpleFoam":
             return dict(urf_pressure=0.3, urf_momentum=0.7, urf_energy=0.9,
                         urf_turbulence=0.7, urf_density=1.0, momentum_predictor=True)
-        if solver == "chtMultiRegionFoam":
+        if solver in ("chtMultiRegionFoam", vof.SOLVER):
             return dict(urf_pressure=1.0, urf_momentum=1.0, urf_energy=1.0,
                         urf_turbulence=1.0, urf_density=1.0, momentum_predictor=True)
         if solver.startswith("buoyant"):
@@ -455,8 +537,11 @@ class CaseWriter:
             msgs.append(("error", "No mesh has been read (File > Import > Mesh)."))
         if m.models.viscous.near_wall == "enhanced" and not self.ewt:
             msgs.append(("error", "Enhanced Wall Treatment requires standard or realizable k-epsilon."))
-        mat = self.mat
-        if mat.density_method in ("ideal-gas", "incompressible-ideal-gas", "boussinesq") \
+        if self.vof_on:
+            msgs += vof.check(self)
+        mat = self.m.fluid
+        if not self.vof_on and \
+                mat.density_method in ("ideal-gas", "incompressible-ideal-gas", "boussinesq") \
                 and not m.models.energy:
             msgs.append(("error", f"Density method '{mat.density_method}' of material "
                                   f"'{mat.name}' requires the Energy equation."))
@@ -470,7 +555,7 @@ class CaseWriter:
         if m.general.time == "steady" and m.methods.p_v_coupling == "PISO":
             msgs.append(("warning", "PISO is a transient scheme; SIMPLE will be used for the "
                                     "steady run."))
-        if m.general.gravity and not m.models.energy:
+        if m.general.gravity and not m.models.energy and not self.vof_on:
             msgs.append(("info", "Gravity without the energy equation has no effect on "
                                  "incompressible flow (hydrostatic pressure is absorbed in p)."))
         if mat.density_method == "boussinesq" and not m.general.gravity:
@@ -488,10 +573,18 @@ class CaseWriter:
             if missing:
                 msgs.append(("warning", "Boundary conditions for zones not in mesh: "
                              + ", ".join(missing)))
-        if m.models.radiation != "off" or m.models.multiphase != "off":
-            msgs.append(("warning", "Radiation / multiphase models are not written "
-                                    "by this version and will be ignored."))
+        if m.models.emissions.enabled:
+            msgs += emissions.check(self)
+        if m.models.radiation == radiation.WSGG:
+            msgs += radiation.check(self)
+        elif m.models.radiation != "off":
+            msgs.append(("warning", f"Unknown radiation model '{m.models.radiation}': radiation "
+                                    "is off."))
+        if m.models.soot.enabled:
+            msgs += soot.check(self)
         if self.fgm:
+            if m.models.vof_on:
+                msgs.append(("error", "VOF cannot be combined with the FGM species model."))
             msgs += self.check_fgm()
         elif m.models.dpm.enabled:
             msgs.append(("error", "The Discrete Phase (spray) model needs the Partially Premixed "
@@ -549,6 +642,33 @@ class CaseWriter:
             errors.append("Matched diffusivity requires standard k-epsilon, standard walls and positive finite Sct.")
         return errors
 
+    def check_madabhushi(self, transient_particles: bool) -> list[tuple[str, str]]:
+        msgs: list[tuple[str, str]] = []
+        if self.madabhushi_lib is False:
+            msgs.append(("error", f"{self.lib_name(MADABHUSHI_LIBRARY)} is not in the MiHAD CFD "
+                                  "installation. Install it or choose another breakup model."))
+        if not transient_particles:
+            msgs.append(("error", "The Madabhushi breakup model needs Unsteady Particle Tracking "
+                                  "(Discrete Phase Model dialog)."))
+        if wallfilm.walls(self):
+            msgs.append(("warning", "Madabhushi breakup with a wall film is not tested: drops that "
+                                    "splash from the unbroken jet still count as jet."))
+        for j in self.m.models.dpm.injections:
+            if j.diameter_dist != "uniform":
+                msgs.append(("error", f"Injection {j.name}: the Madabhushi model starts from the "
+                                      "unbroken jet. Use a uniform diameter equal to the hole "
+                                      "diameter."))
+            else:
+                msgs.append(("info", f"Injection {j.name}: Madabhushi breakup takes the drop "
+                                     f"diameter ({j.diameter * 1e3:.4g} mm) as the diameter of "
+                                     "the injector hole. Keep the cells around the jet smaller "
+                                     "than that; on a coarse mesh the jet bends too early."))
+            if j.inner_angle > 0:
+                msgs.append(("warning", f"Injection {j.name}: the Madabhushi model describes a "
+                                        "round liquid jet in crossflow, not the sheet of a "
+                                        "hollow-cone injector."))
+        return msgs
+
     def check_fgm(self) -> list[tuple[str, str]]:
         msgs: list[tuple[str, str]] = []
         m = self.m
@@ -585,17 +705,22 @@ class CaseWriter:
             for j in inj:
                 d = j.d_mean if j.diameter_dist == "rosin-rammler" else j.diameter
                 drop = 700.0 * math.pi / 6.0 * d ** 3          # ~liquid density 700 kg/m3
-                if transient_p and j.parcels > 0:
+                # A jet is one drop wide: its parcels are parts of a drop, which
+                # libfgmLagrangian injects as well.
+                if transient_p and j.parcels > 0 and not self.madabhushi:
                     per_parcel = j.mass_flow * max(j.duration, 1e-30) / j.parcels
                     if per_parcel < drop:
                         msgs.append(("warning", f"Injection {j.name}: one parcel carries "
                                      f"{per_parcel:.3g} kg, less than one {d * 1e6:.3g} um "
                                      "droplet - OpenFOAM will not inject. Reduce the number "
                                      "of parcels or increase mass flow / duration."))
+            if self.madabhushi:
+                msgs += self.check_madabhushi(transient_p)
             mats = {clean_liquid_name(i.material) for i in inj}
             if len(mats) > 1:
                 msgs.append(("error", "All injections must use the same liquid material "
                                       f"(single-component FGM spray): {', '.join(sorted(mats))}."))
+            msgs += wallfilm.check(self)
             vap = [] if (self.table is not None and self.table_stale) else \
                 self.compatible_vapors()
             clean = {clean_liquid_name(v) for v in vap}
@@ -662,9 +787,18 @@ class CaseWriter:
             msgs.append(("warning", f"{s} supports the standard SIMPLE scheme only: SIMPLE is "
                                     "used instead of SIMPLEC."))
         ig = m.models.ignition
-        if ig.enabled and s != "simpleSprayFGMFOAM":
+        if ig.enabled and s not in IGNITION_SOLVERS:
             msgs.append(("error", "Spark ignition (timed FGM ignition) is available with "
-                                  "simpleSprayFGMFOAM only."))
+                                  f"{', '.join(IGNITION_SOLVERS)} only."))
+        elif ig.enabled and not self.steady:
+            speed = self.ignition_expansion_speed()
+            if ig.ramp_time > ig.duration:
+                msgs.append(("error", "Spark ignition: the rise time is longer than the duration."))
+            elif speed > IGNITION_SPEED_LIMIT:
+                msgs.append(("warning", f"Spark ignition: the kernel heats up in {self.ignition_ramp:g} s and "
+                                        f"pushes gas out at about {speed:.0f} m/s (estimate). The pressure "
+                                        "can leave the range of the table. Use a rise time of at least "
+                                        f"{self.ignition_ramp * speed / IGNITION_SPEED_LIMIT:.2g} s."))
         if m.models.viscous.near_wall == "enhanced" and not (
                 m.models.viscous.model == "k-epsilon" and
                 m.models.viscous.ke_variant in ("standard", "realizable")):
@@ -760,6 +894,9 @@ class CaseWriter:
         for stale in ("fgmProperties", "sprayCloudProperties", "fgmIgnitionProperties"):
             if (c / stale).exists():
                 (c / stale).unlink()
+        if self.vof_on:
+            vof.write_constant(self)
+            return
         if self.incompressible:
             write_foam_file(c / "transportProperties", "transportProperties",
                             body={"transportModel": "Newtonian",
@@ -798,9 +935,17 @@ class CaseWriter:
         write_foam_file(c / "fgmProperties", "fgmProperties",
                         body={"table": Raw('"constant/fgmTable"'), "Sct": fnum(f.sct),
                               "varianceDissipation": fnum(f.variance_dissipation),
-                              **({"coupledProgressSource": "yes"} if f.coupled_progress_source else {})},
+                              **({"coupledProgressSource": "yes"} if f.coupled_progress_source else {}),
+                              **({"progressVariance": "yes"} if f.progress_variance else {}),
+                              **({"mixingRateConstant": fnum(f.mixing_rate_constant)}
+                                 if f.mixing_rate_constant > 0 else {}),
+                              **({"evaporationEnthalpy": fnum(f.evaporation_enthalpy)}
+                                 if self.spray and f.evaporation_enthalpy > 0 else {})},
                         location=loc, version=ver)
-        self.write_radiation_off()
+        if self.radiation_on:
+            radiation.write_constant(self)
+        else:
+            self.write_radiation_off()
         if not self.region:
             self.write_gravity()
         if self.spray:
@@ -809,7 +954,7 @@ class CaseWriter:
         elif (c / "sprayCloudProperties").exists():
             (c / "sprayCloudProperties").unlink()
         ig = c / "fgmIgnitionProperties"
-        if self.solver == "simpleSprayFGMFOAM":
+        if self.solver in IGNITION_SOLVERS:
             write_foam_file(ig, "fgmIgnitionProperties", body=self.ignition_properties(),
                             location=loc, version=ver)
         elif ig.exists():
@@ -879,9 +1024,9 @@ class CaseWriter:
                      "heatTransferModel": "RanzMarshall",
                      "compositionModel": "singlePhaseMixture",
                      "phaseChangeModel": d.evaporation,
-                     "surfaceFilmModel": "none",
+                     **wallfilm.sub_models(self, Raw, fnum),
                      "atomizationModel": "none",
-                     "breakupModel": d.breakup,
+                     "breakupModel": "none" if d.breakup == MADABHUSHI else d.breakup,
                      "stochasticCollisionModel": "none",
                      "radiation": "off",
                      "standardWallInteractionCoeffs": {"type": d.wall_interaction},
@@ -904,6 +1049,8 @@ class CaseWriter:
                 # rotates its velocity.
                 patches.append(f'"{re.escape(boundary.name)}" {{ type none; }}')
                 continue
+            if kind == wallfilm.KEY:
+                kind = "stick"              # the film takes the droplet first
             if kind not in ("escape", "rebound", "stick"):
                 raise ValueError(f"Invalid particle interaction for {boundary.name}: {kind}")
             normal = float(settings.get("normal", 1.0))
@@ -922,14 +1069,21 @@ class CaseWriter:
             sub["patchInteractionModel"] = "localInteraction"
             sub.pop("standardWallInteractionCoeffs")
             sub["localInteractionCoeffs"] = {"patches": Raw("(\n" + "\n".join(patches) + "\n)")}
-        if d.breakup in BREAKUP_COEFFS:
-            sub[f"{d.breakup}Coeffs"] = dict(BREAKUP_COEFFS[d.breakup])
+        functions: dict = {}
+        if d.breakup == MADABHUSHI:
+            values = breakup_coefficients(MADABHUSHI, d.breakup_coeffs.get(MADABHUSHI))
+            sub["particleForces"] = {"madabhushiDrag": {
+                key: values.pop(key) for key in ("CdColumn", "CdDisc")}}
+            functions["madabhushi"] = {"type": "madabhushiBreakup", **values}
+        elif d.breakup in BREAKUP_COEFFS:
+            sub[f"{d.breakup}Coeffs"] = breakup_coefficients(d.breakup,
+                                                             d.breakup_coeffs.get(d.breakup))
             if BREAKUP_COEFFS[d.breakup]["solveOscillationEq"] == "yes":
                 sub["TABCoeffs"] = dict(TAB_COEFFS)
         return {"solution": sol,
                 "constantProperties": {"T0": fnum(t0), "rho0": 1000, "Cp0": 4187,
                                        "constantVolume": "false"},
-                "subModels": sub, "cloudFunctions": {}}
+                "subModels": sub, "cloudFunctions": functions}
 
     def injection_dict(self, j, transient: bool) -> dict:
         n = [float(x) for x in j.direction]
@@ -945,7 +1099,7 @@ class CaseWriter:
         duration = max(j.duration, 1e-12)
         return {"type": "coneInjection", "SOI": fnum(j.start_time),
                 "massFlowRate": f"constant {fnum(j.mass_flow)}",
-                "massTotal": fnum(j.mass_flow if transient and self.solver == "simpleSprayFGMFOAM"
+                "massTotal": fnum(j.mass_flow if transient and self.solver in SIMPLE_SPRAY_SOLVERS
                                   else j.mass_flow * duration),
                 "parcelBasisType": "mass",
                 "positionAxis": Raw(f"(({vec(j.position)} {vec(n)}))"),
@@ -954,6 +1108,25 @@ class CaseWriter:
                 "thetaInner": f"constant {fnum(j.inner_angle)}",
                 "thetaOuter": f"constant {fnum(j.outer_angle)}",
                 "sizeDistribution": size}
+
+    @property
+    def ignition_ramp(self) -> float:
+        """Rise time of the ignition kernel in transient cases [s]."""
+        ig = self.m.models.ignition
+        return ig.ramp_time if ig.ramp_time > 0 else 0.5 * ig.duration
+
+    def ignition_expansion_speed(self) -> float:
+        """Estimated speed of the gas leaving the kernel in a transient case [m/s].
+
+        Burnt gas takes about six times the volume of the fresh gas; the kernel volume over its
+        surface times that ratio must leave within the rise time."""
+        ig = self.m.models.ignition
+        if ig.shape == "box":
+            sides = [abs(b - a) for a, b in zip(ig.box_min, ig.box_max)]
+            size = 0.5 / sum(1 / max(s, 1e-30) for s in sides)
+        else:
+            size = ig.radius / (2 if ig.shape == "cylinder" else 3)
+        return 6 * size / max(self.ignition_ramp, 1e-30)
 
     def ignition_properties(self) -> dict:
         ig = self.m.models.ignition
@@ -968,12 +1141,18 @@ class CaseWriter:
             region = {"type": "sphere", "centre": Raw(vec(ig.centre)), "radius": fnum(ig.radius)}
         energy = {"mode": "adiabatic"} if ig.energy_mode == "adiabatic" else \
             {"mode": "temperature", "value": fnum(ig.temperature)}
+        ramp = {} if self.steady else {"rampTime": fnum(self.ignition_ramp)}
         return {"enabled": "true", "startTime": fnum(ig.start_time),
-                "duration": fnum(ig.duration), "mixtureFraction": fnum(ig.mixture_fraction),
+                "duration": fnum(ig.duration), **ramp, "mixtureFraction": fnum(ig.mixture_fraction),
                 "variance": fnum(ig.variance), "normalizedProgress": fnum(ig.progress),
                 "energy": energy, "region": region}
 
     def turbulence_properties(self) -> dict:
+        body = self._turbulence_model()
+        # Turbulence equations with the mixture density (rhoPhi), as in the VOF validation.
+        return {"density": "variable", **body} if self.vof_on else body
+
+    def _turbulence_model(self) -> dict:
         v = self.m.models.viscous
         if v.near_wall == "enhanced" and v.model == "k-epsilon" and \
                 v.ke_variant in ("standard", "realizable"):
@@ -1105,6 +1284,9 @@ class CaseWriter:
         from dataclasses import asdict
         data = asdict(self.m)
         models = data["models"]
+        models.pop("wsgg")                  # radiationProperties only, no field
+        models.pop("soot")                  # its fields start from zero when they are missing
+        models.pop("emissions")             # controlDict only
         dpm = models.pop("dpm")
         # Injection rate, position, cone, size and timing affect NEW parcels only.
         # A liquid change also changes the meaning of already stored parcels.
@@ -1162,7 +1344,8 @@ class CaseWriter:
         # Carrier fractions are rebuilt from the FGM table (NO_WRITE).
         parts = self.region_writers() or [self]
         # A laminar FGM run reads alphat at the start only and never writes it.
-        skip = {"Ydefault.carrier"}
+        # G may be missing when radiation was switched on later (radiation.missing_in_processors).
+        skip = {"Ydefault.carrier", radiation.FIELD}
         if self.fgm and self.m.models.viscous.model == "laminar":
             skip.add("alphat")
         required = [Path(w.region) / f for w in parts for f in w.field_names()
@@ -1285,6 +1468,8 @@ class CaseWriter:
             body["adjustTimeStep"] = "yes" if run.adaptive else "no"
             body["maxCo"] = fnum(run.max_courant)
             body["maxDeltaT"] = fnum(run.max_delta_t)
+            if self.vof_on:
+                body["maxAlphaCo"] = fnum(self.m.models.vof.max_alpha_courant)
         libs = []
         if self.cht and self.fgm:
             body["nCouplingCorrectors"] = self.cht_iterations
@@ -1293,10 +1478,16 @@ class CaseWriter:
         if self.m.models.viscous.turbulent or self.cht:
             # decomposePar / reconstructPar (Windows derlemesinde genericPatchFields yok) duvar fonksiyonu
             # sınır türlerini (kqRWallFunction ...) ancak türbülans kütüphanesi yüklüyse okuyabilir.
-            libs.append(self.lib_name("incompressibleTurbulenceModels" if self.incompressible
+            libs.append(self.lib_name("incompressibleTurbulenceModels" if self.incompressible or self.vof_on
                                       else "compressibleTurbulenceModels"))
+        if self.vof_on and self.m.models.vof.wall_adhesion:
+            libs.append(self.lib_name("twoPhaseProperties"))      # contact angle patches
         if self.ewt:
             libs.append(self.lib_name("fgmEnhancedWallTreatment"))
+        if self.radiation_on:
+            libs.append(self.lib_name(radiation.LIBRARY))
+        if self.madabhushi:
+            libs.append(self.lib_name(MADABHUSHI_LIBRARY))
         if self.windows and self.m.run.cores > 1 and self.decomposition_method == "scotch":
             # Windows derlemesinde decomposePar scotchDecomp'u kendiliğinden yüklemez ("Unknown decompositionMethod
             # type scotch"); controlDict libs'i decomposePar / redistributePar da okur.
@@ -1376,7 +1567,8 @@ class CaseWriter:
         if self._whole_multi_region:
             from . import cht
             return cht.function_objects(self)
-        fos = self.report_functions()
+        fos = {soot.NAME: soot.function_object(self)} if self.soot_on else {}
+        fos.update(self.report_functions())
         conv = self.convergence_functions()
         conv_end = conv.pop("convergenceEnd", None)
         fos.update(conv)
@@ -1392,6 +1584,7 @@ class CaseWriter:
             fos[fo_type] = {"type": fo_type, "libs": Raw("(fieldFunctionObjects)"),
                             "executeControl": "writeTime", "writeControl": "writeTime",
                             "log": "false"}
+        fos.update(emissions.function_objects(self, Raw))
         fos["foamstudioStop"] = self.stop_function()
         # Fluent always writes the data at the end of a calculation; OpenFOAM
         # only writes on writeInterval multiples -> force a final write.
@@ -1427,14 +1620,14 @@ class CaseWriter:
         f = self.foam_field_for_report(rep.quantity)
         op = rep.operation
         if op == "mass-flow-rate":
-            return "sum", "phi", None
+            return "sum", "rhoPhi" if self.vof_on else "phi", None
         if op == "volume-flow-rate":
             return "sum", "phi", None
         mapping = {"area-weighted-average": "areaAverage", "integral": "areaIntegrate",
                    "max": "max", "min": "min", "sum": "sum", "facet-average": "average",
                    "uniformity-index": "uniformity", "area": "areaIntegrate"}
         if op == "mass-weighted-average":
-            return "weightedAverage", f, "phi"
+            return "weightedAverage", f, "rhoPhi" if self.vof_on else "phi"
         return mapping.get(op, "areaAverage"), f, None
 
     # ------------------------------------------------------------------ #
@@ -1506,9 +1699,11 @@ class CaseWriter:
                                   "div(phi,omega)": self._conv(me.turbulence, "omega"),
                                   "div(phi,nuTilda)": self._conv(me.turbulence, "nuTilda"),
                                   "div(((rho*nuEff)*dev2(T(grad(U)))))": "Gauss linear"}
-        return body
+        return vof.fv_schemes(self, body) if self.vof_on else body
 
     def fv_solution(self) -> dict:
+        if self.vof_on:
+            return vof.fv_solution(self)
         c = self.m.controls
         me = self.m.methods
         pf = self.pressure_field
@@ -1533,6 +1728,8 @@ class CaseWriter:
             '"rho.*"': {"solver": "diagonal"},
             "Phi": {"solver": "GAMG", "smoother": "DIC", "tolerance": "1e-06", "relTol": "0.01"},
         }
+        if self.radiation_on:
+            solvers[radiation.FIELD] = dict(radiation.FV_SOLVER)
         if not self.steady:
             pfin = dict(p_solver)
             pfin["relTol"] = 0
@@ -1701,6 +1898,7 @@ class CaseWriter:
         "U": ("volVectorField", "[0 1 -1 0 0 0 0]"),
         "p": ("volScalarField", None),
         "p_rgh": ("volScalarField", "[1 -1 -2 0 0 0 0]"),
+        vof.ALPHA: ("volScalarField", "[0 0 0 0 0 0 0]"),
         "T": ("volScalarField", "[0 0 0 1 0 0 0]"),
         "k": ("volScalarField", "[0 2 -2 0 0 0 0]"),
         "epsilon": ("volScalarField", "[0 2 -3 0 0 0 0]"),
@@ -1713,6 +1911,7 @@ class CaseWriter:
         "C": ("volScalarField", "[0 0 0 0 0 0 0]"),
         "ha": ("volScalarField", "[0 2 -2 0 0 0 0]"),
         "Ydefault.carrier": ("volScalarField", "[0 0 0 0 0 0 0]"),
+        radiation.FIELD: ("volScalarField", "[1 0 -3 0 0 0 0]"),
     }
 
     # ---- FGM state helpers ------------------------------------------------
@@ -1747,6 +1946,7 @@ class CaseWriter:
             "U": list(i.velocity),
             "p": self.p_value(i.gauge_pressure),
             "p_rgh": self.p_value(i.gauge_pressure),
+            vof.ALPHA: i.volume_fraction,
             "T": i.temperature,
             "k": max(i.k, 1e-12),
             "epsilon": max(i.epsilon, 1e-12),
@@ -1754,6 +1954,7 @@ class CaseWriter:
             "nut": 0.0,
             "nuTilda": max(i.nutilda, 0.0),
             "alphat": 0.0,
+            radiation.FIELD: radiation.incident(i.temperature),
         }[f]
 
     def dimensions(self, f: str) -> str:
@@ -1798,11 +1999,14 @@ class CaseWriter:
         d = self.case / time_dir / self.region
         d.mkdir(parents=True, exist_ok=True)
         wanted = set(self.field_names())
+        if self.radiation_on:
+            radiation.drop_segregation(d)
         for f in self.field_names():
             (d / f).write_text(self.field_text(f), encoding="utf-8", newline="\n")
         # remove stale fields of models that were switched off
         for stale in ("p_rgh", "T", "k", "epsilon", "omega", "nut", "nuTilda", "alphat",
-                      "Zmean", "Zvar", "C", "ha", "Ydefault.carrier"):
+                      "Zmean", "Zvar", "C", "ha", "Ydefault.carrier", vof.ALPHA,
+                      radiation.FIELD, "qr"):
             if stale not in wanted and (d / stale).exists():
                 (d / stale).unlink()
 
@@ -1819,6 +2023,8 @@ class CaseWriter:
         d = self.case / time_dir / self.region
         d.mkdir(parents=True, exist_ok=True)
         changed = []
+        if self.radiation_on:
+            radiation.drop_segregation(d)
         for f in self.field_names():
             path = d / f
             if not path.exists():
@@ -1860,6 +2066,10 @@ class CaseWriter:
         if ztype in ("empty", "cyclic", "wedge", "constraint"):
             return {"type": pt.type}
 
+        if self.vof_on and (entry := vof.boundary_entry(self, f, bc)) is not None:
+            return entry
+        if f == radiation.FIELD:
+            return radiation.boundary_entry(self, bc)
         tv = self.turbulence_values(bc) if (bc.is_inlet or bc.is_outlet) else {}
         T_in = bc.temperature
         if self.fgm and f in ("T", "Zmean", "Zvar", "C", "ha", "Ydefault.carrier"):

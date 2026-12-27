@@ -1945,6 +1945,8 @@ pub trait Kernel: Send {
     /// comes as its structure: each distinct part's bodies once, in the
     /// part's coordinates, and the instances that place parts and
     /// assemblies ([`FileRead::Assembly`](crate::exchange::FileRead)).
+    /// A SpaceClaim document comes as its components, bodies and named
+    /// selections ([`FileRead::Design`](crate::exchange::FileRead)).
     /// Other files, and STEP files
     /// without such an assembly, come as bodies.
     fn read_file_structure(

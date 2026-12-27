@@ -26,8 +26,9 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayou
                                QCompleter, QDoubleSpinBox)
 
 from ...core.model import (FGMModel, DPMModel, Injection, IgnitionModel, FGM_SOLVERS,
-                           FGM_SOLVER_INFO)
-from ...core.casewriter import OPENFOAM_LIQUIDS
+                           FGM_SOLVER_INFO, STRAINED_FLAME, DIFFUSION_FLAME)
+from ...core.casewriter import (OPENFOAM_LIQUIDS, BREAKUP_COEFFS, BREAKUP_PRESETS,
+                                breakup_coefficients)
 from ...fgmengine.liquid_names import clean_liquid_name
 from ...core import fgmlink
 from ..widgets import FluentDialog, NumEdit, VecEdit, combo, set_combo, with_unit, group
@@ -38,13 +39,20 @@ Chemistry: Cantera mechanism (YAML; gri30.yaml is built in), fuel and oxidizer
 stream compositions (mole fractions, SPECIES:value,...) and temperatures. The
 table is generated at the operating pressure (Operating Conditions).
 
-Flamelet: strained premixed laminar flamelets (fresh mixture against its own
-equilibrium products, unity Lewis number) are solved on the mixture fraction
-grid with MiChem, the built-in enthalpy-conserving flame solver: total enthalpy is held
-at its inlet value along every flame. Cantera only supplies thermodynamic,
-transport and reaction-rate data. Every flamelet between pure oxidizer and pure
-fuel is solved; none is interpolated from its neighbours, and the table is not
-written if one fails. Heat
+Flamelet: two flamelet types, both solved with MiChem, the built-in flame
+solver that holds total enthalpy exactly (Cantera only supplies thermodynamic,
+transport and reaction-rate data; unity Lewis number).
+  Premixed: strained premixed flamelets (fresh mixture against its own
+  equilibrium products), one per mixture fraction point. Every flamelet
+  between pure oxidizer and pure fuel is solved; none is interpolated from its
+  neighbours, and the table is not written if one fails.
+  Diffusion: fuel and oxidizer meet by diffusion (flamelet equations in
+  mixture-fraction space). Steady flamelets are solved from the lowest scalar
+  dissipation rate (closest to equilibrium) up to extinction; from there the
+  extinguishing flamelet supplies the partially burnt states down to the
+  unburnt mixture. Use it when fuel and air enter separately (jet and spray
+  flames); premixed flamelets overpredict CO and H2 on the rich side there.
+Heat
 loss / gain levels extend the manifold in normalized enthalpy eta in [-1, 1].
 The progress variable is defined here as C = sum(w_i Y_i).
 "Calculate FGM" runs fgm.py.
@@ -59,8 +67,10 @@ mixture fraction variance dissipation constant (Zvar sink Cvar rho eps/k Zvar).
 MiHAD CFD FGM solvers
   reactingFGMFoam            transient gas (PIMPLE)
   simpleSprayFGMFOAM         steady SIMPLE (+ DPM spray, spark ignition)
+  rhoSimpleSprayFGMFOAM      the same equations, density kept in rhoThermo
   sprayFGMFoam               transient PIMPLE + DPM spray
   chtMultiRegion*FGMFoam     conjugate heat transfer, mesh with fluid + solid regions
+                             (spark ignition)
 "Auto" selects the solver from Time (steady / transient) and Discrete Phase."""
 
 
@@ -179,11 +189,18 @@ class SpeciesModelDialog(FluentDialog):
         self.mech_info.setWordWrap(True)
         self.mech_info.setStyleSheet("color:#555;")
         fl.addRow("", self.mech_info)
-        self.flame_type = QLabel("MiChem (strained premixed flamelets, enthalpy-conserving)")
-        self.flame_type.setToolTip("MiHAD Corrected generates the manifold only with MiChem, its own "
-                                   "laminar flame solver.\nProjects saved with another flamelet "
-                                   "type are generated with MiChem as well.")
-        fl.addRow("Flamelet Solver", self.flame_type)
+        self.flame_type = combo([(STRAINED_FLAME, "Premixed (MiChem strained premixed flamelets)"),
+                                 (DIFFUSION_FLAME, "Diffusion (MiChem diffusion flamelets)")],
+                                f.flame_type)
+        self.flame_type.setToolTip(
+            "Both types are solved with MiChem, the built-in enthalpy-conserving flame solver.\n"
+            "Premixed: fresh mixture against its own equilibrium products, one flame per "
+            "mixture fraction point.\n"
+            "Diffusion: fuel and oxidizer meet by diffusion; steady flamelets up to extinction, "
+            "then the extinguishing flamelet down to the unburnt mixture.\n"
+            "Changing the type changes the table: run Calculate FGM and Calculate PDF Table again.")
+        self.flame_type.currentIndexChanged.connect(self._flame_type_changed)
+        fl.addRow("Flamelet Type", self.flame_type)
         self.table_note = QLabel(fgmlink.existing_table_note(*self.mw.fgm_paths(f)))
         self.table_note.setWordWrap(True)
         self.table_note.setStyleSheet("color:#555;")
@@ -248,12 +265,28 @@ class SpeciesModelDialog(FluentDialog):
         self.strain = NumEdit(f.counterflow_k)
         self.strain.setToolTip("K = -du/dx on the fresh-mixture side (axisymmetric stagnation "
                                "flow).\nThe flame domain is sized by the solver.")
-        fl.addRow("Strain Rate", with_unit(self.strain, "1/s"))
+        fl.addRow("Strain Rate (premixed)", with_unit(self.strain, "1/s"))
+        self.chi_min = NumEdit(f.diffusion_chi_min)
+        self.chi_min.setToolTip("Scalar dissipation rate at Zst of the first steady diffusion "
+                                "flamelet: the state closest to equilibrium, c = 1 of the table.\n"
+                                "Flamelets follow from here up to extinction. If no steady flamelet "
+                                "exists this low, the lowest one found is used and reported in the log.")
+        fl.addRow("Lowest Scalar Dissipation Rate (diffusion)", with_unit(self.chi_min, "1/s"))
+        self.heat_loss = QCheckBox("Slow the reaction down with heat loss (premixed)")
+        self.heat_loss.setChecked(f.heat_loss_source)
+        self.heat_loss.setToolTip(
+            "Off: cooled gas keeps the reaction rate of the adiabatic flame.\n"
+            "On: every flamelet is also solved with more and more heat loss until it goes out, and "
+            "the table takes the rate from there.\nNeeds at least 8 heat loss/gain levels "
+            "(16 recommended). Takes longer. Calculate FGM and Calculate PDF Table again.")
+        fl.addRow(self.heat_loss)
         self.slope = NumEdit(f.slope)
         self.curve = NumEdit(f.curve)
-        fl.addRow("Grid Refinement Slope", self.slope)
-        fl.addRow("Grid Refinement Curvature", self.curve)
+        fl.addRow("Grid Refinement Slope (premixed)", self.slope)
+        fl.addRow("Grid Refinement Curvature (premixed)", self.curve)
         self.tout = NumEdit(f.flame_timeout)
+        self.tout.setToolTip("Premixed: per flamelet. Diffusion: the whole flamelet family may take "
+                             "10 times this limit.")
         fl.addRow("Time Limit per Flamelet", with_unit(self.tout, "s"))
         self.cpu = NumEdit(f.max_cpu, integer=True)
         self.cpu.setToolTip("Flamelets are solved in parallel. Processes beyond the number of "
@@ -277,6 +310,16 @@ class SpeciesModelDialog(FluentDialog):
         v.addLayout(h)
         v.addStretch(1)
         self.tabs.addTab(w, "Flamelet")
+        self._flame_type_changed()
+
+    def _flame_type_changed(self, *_):
+        """Only the parameters of the selected flamelet type can be edited."""
+        if not hasattr(self, "chi_min"):
+            return
+        diffusion = self.flame_type.currentData() == DIFFUSION_FLAME
+        self.chi_min.setEnabled(diffusion)
+        for widget in (self.strain, self.slope, self.curve):
+            widget.setEnabled(not diffusion)
 
     def _build_table(self):
         f = self.f
@@ -337,6 +380,26 @@ class SpeciesModelDialog(FluentDialog):
         f2.addRow(self.coupled_source)
         self.cvar = NumEdit(f.variance_dissipation)
         f2.addRow("Variance Dissipation Constant (Cg)", self.cvar)
+        self.cvariance = QCheckBox("Allow burnt and unburnt gas in one cell (progress variable PDF)")
+        self.cvariance.setChecked(f.progress_variance)
+        self.cvariance.setToolTip(
+            "Off: all gas of a cell is equally burnt.\n"
+            "On: the variance of the progress variable is solved and the reaction rate is averaged over it.\n"
+            "No new table is needed. Cannot be combined with the mixing-limited burning constant.")
+        f2.addRow(self.cvariance)
+        self.cmix = NumEdit(f.mixing_rate_constant)
+        self.cmix.setToolTip(
+            "Upper limit of the burning rate: A*epsilon/k applied to the unburnt remainder. 0 = no limit.\n"
+            "The table assumes that all gas in a cell is equally burnt, so without a limit the fuel "
+            "always burns completely.\nStandard eddy-dissipation value: 4. Needs a solver built "
+            "with this option; older ones ignore it.")
+        f2.addRow("Mixing-Limited Burning Constant (0 = off)", self.cmix)
+        self.levap = NumEdit(f.evaporation_enthalpy)
+        self.levap.setToolTip(
+            "Spray only, for tables with heat-loss dependent reaction. Heat taken from the gas to "
+            "evaporate 1 kg of fuel;\nit is not counted as heat loss when the reaction rate is read. "
+            "Methanol: about 1.17e6 J/kg. 0 = off.")
+        f2.addRow("Heat of Evaporation left out of the Reaction Rate", with_unit(self.levap, "J/kg"))
         self.ptol = NumEdit(f.pressure_tolerance)
         f2.addRow("Relative Pressure Tolerance of the Table", self.ptol)
         self.enforce_ptol = QCheckBox("Stop solver outside table pressure tolerance")
@@ -558,7 +621,10 @@ class SpeciesModelDialog(FluentDialog):
         f.defect_number = int(self.dn.value())
         f.temperature_rise = self.trise.value()
         f.minimum_temperature = self.tmin.value()
+        f.flame_type = self.flame_type.currentData()
         f.counterflow_k = self.strain.value()
+        f.diffusion_chi_min = self.chi_min.value()
+        f.heat_loss_source = self.heat_loss.isChecked()
         f.slope = self.slope.value()
         f.curve = self.curve.value()
         f.flame_timeout = self.tout.value()
@@ -574,6 +640,9 @@ class SpeciesModelDialog(FluentDialog):
         f.pdf_dir = self.pdir.text().strip() or "fgm/pdf"
         f.progress = self.prog.text().replace(" ", "")
         f.sct = self.sct.value()
+        f.progress_variance = self.cvariance.isChecked()
+        f.mixing_rate_constant = self.cmix.value()
+        f.evaporation_enthalpy = self.levap.value()
         f.variance_dissipation = self.cvar.value()
         f.pressure_tolerance = self.ptol.value()
         f.enforce_pressure_tolerance = self.enforce_ptol.isChecked()
@@ -827,12 +896,17 @@ Unsteady Particle Tracking          transient particles; with the steady solver
                                     iteration advances the spray by the particle time step
 Drag                                sphereDrag;  Heat transfer RanzMarshall
 Evaporation                         liquidEvaporation / liquidEvaporationBoil
-Breakup                             ReitzDiwakar, ReitzKHRT, TAB, PilchErdman
+Breakup                             ReitzDiwakar, ReitzKHRT, TAB, PilchErdman,
+                                    Madabhushi (liquid jet in crossflow: the injection
+                                    diameter must be the hole diameter; sets the drag)
+Breakup Coefficients                constants of the chosen model; pick a set or type
+                                    values (Coefficient Set then shows Custom)
 
 Injections...   opens the Injections list (Create / Copy / Delete / Set...).
 Particle boundary conditions are set per zone, as in MSH:
 Boundary Conditions > zone > DPM tab (reflect / trap / escape, reflection
 coefficients). Walls reflect and openings escape by default.
+wall-film (walls only) keeps the liquid as a film that flows and evaporates.
 
 The injected liquid must be compatible with the FGM table: its vapour must lie on
 the fuel/oxidizer line (e.g. a CH3OH-air table for methanol). Liquid properties
@@ -905,19 +979,54 @@ class DiscretePhaseDialog(FluentDialog):
         ml.addRow(self.breakup_on)
         self.breakup = combo([("ReitzDiwakar", "Reitz-Diwakar"),
                               ("ReitzKHRT", "KHRT (Kelvin-Helmholtz / Rayleigh-Taylor)"),
-                              ("TAB", "TAB"), ("PilchErdman", "Pilch-Erdman")],
+                              ("TAB", "TAB"), ("PilchErdman", "Pilch-Erdman"),
+                              ("Madabhushi", "Madabhushi (liquid jet in crossflow)")],
                              self.d.breakup if self.d.breakup != "none" else "TAB")
         ml.addRow("Breakup Model", self.breakup)
         self.evap = combo([("liquidEvaporation", "Evaporation (liquidEvaporation)"),
                            ("liquidEvaporationBoil", "Evaporation + Boiling")], self.d.evaporation)
         ml.addRow("Phase Change", self.evap)
         pv.addWidget(gm)
+        self.coeff_group = group("Breakup Coefficients")
+        self.coeff_set = combo([])
+        self.coeff_group.layout().addRow("Coefficient Set", self.coeff_set)
+        self.coeff_edits = {}
+        self._coeff_model = None
+        self._coeff_values = copy.deepcopy(self.d.breakup_coeffs)
+        pv.addWidget(self.coeff_group)
         note = QLabel("Drag, breakup and phase change apply to all injections (one spray cloud).")
         note.setWordWrap(True)
         note.setStyleSheet("color:#62748a;")
         pv.addWidget(note)
         pv.addStretch(1)
         self.tabs.addTab(pw, "Physical Models")
+        fw = QWidget()
+        fv = QVBoxLayout(fw)
+        gf = group("Wall Film")
+        self.film_splash = QCheckBox("Splashing")
+        self.film_splash.setChecked(self.d.film_splash)
+        gf.layout().addRow(self.film_splash)
+        self.film_damping = QCheckBox("Film Thickness Hinders Splashing")
+        self.film_damping.setChecked(self.d.film_damping)
+        self.film_damping.setToolTip("Off: only the droplet decides (Mundo's K = 57.7). Use it for "
+                                     "high-pressure sprays on nearly dry walls.")
+        gf.layout().addRow(self.film_damping)
+        self.film_max = NumEdit(self.d.film_max_splash)
+        for widget in (self.film_damping, self.film_max):
+            self.film_splash.toggled.connect(widget.setEnabled)
+            widget.setEnabled(self.d.film_splash)
+        gf.layout().addRow("Max. Splashed Fraction", self.film_max)
+        self.film_scale = NumEdit(self.d.film_time_scale)
+        gf.layout().addRow("Film Time Scale (steady)", self.film_scale)
+        fv.addWidget(gf)
+        note = QLabel("Applies to walls with the DPM condition wall-film. A film time scale above 1 "
+                      "brings the film of a steady calculation to its final state in fewer "
+                      "iterations. Transient calculations use 1.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#62748a;")
+        fv.addWidget(note)
+        fv.addStretch(1)
+        self.tabs.addTab(fw, "Wall Film")
         for t in ("UDF", "Numerics", "Parallel"):
             _disabled_tab(self.tabs, t)
 
@@ -933,6 +1042,9 @@ class DiscretePhaseDialog(FluentDialog):
         self.unst.toggled.connect(self._upd)
         self.on.toggled.connect(self._upd)
         self.breakup_on.toggled.connect(self._upd)
+        self.breakup.currentIndexChanged.connect(self._show_breakup_coeffs)
+        self.coeff_set.activated.connect(self._apply_coeff_set)
+        self._show_breakup_coeffs()
         self.finished.connect(self._close_injections)
         self._fill()
         self._upd()
@@ -946,6 +1058,69 @@ class DiscretePhaseDialog(FluentDialog):
         self.pdt.setEnabled(on and self.unst.isChecked() and steady)
         self.mtt.setEnabled(on and not self.unst.isChecked() and steady)
         self.breakup.setEnabled(on and self.breakup_on.isChecked())
+        self.coeff_group.setEnabled(on and self.breakup_on.isChecked())
+
+    # -- breakup coefficients ------------------------------------------ #
+    def _read_breakup_coeffs(self):
+        """Keep the shown values; only those that differ from the defaults are stored."""
+        if self._coeff_model is None:
+            return
+        defaults = BREAKUP_COEFFS[self._coeff_model]
+        changed = {k: e.value() for k, e in self.coeff_edits.items() if e.value() != defaults[k]}
+        if changed:
+            self._coeff_values[self._coeff_model] = changed
+        else:
+            self._coeff_values.pop(self._coeff_model, None)
+
+    def _show_breakup_coeffs(self, *_):
+        self._read_breakup_coeffs()             # values of the model shown until now
+        model = self._coeff_model = self.breakup.currentData()
+        form = self.coeff_group.layout()
+        for e in self.coeff_edits.values():
+            form.removeRow(e)
+        self.coeff_edits = {}
+        values = {**BREAKUP_COEFFS[model], **self._coeff_values.get(model, {})}
+        for key, value in values.items():
+            if isinstance(value, str):          # switches, not numbers
+                continue
+            e = self.coeff_edits[key] = NumEdit(value)
+            e.textChanged.connect(self._match_coeff_set)
+            form.addRow(key, e)
+        self.coeff_set.clear()
+        for label in ("Default", *BREAKUP_PRESETS.get(model, {}), "Custom"):
+            self.coeff_set.addItem(label, label)
+        self._match_coeff_set()
+
+    def _coeff_set_values(self, label) -> dict:
+        changes = BREAKUP_PRESETS.get(self._coeff_model, {}).get(label, {})
+        return {k: float({**BREAKUP_COEFFS[self._coeff_model], **changes}[k])
+                for k in self.coeff_edits}
+
+    def _match_coeff_set(self, *_):
+        shown = {k: e.value() for k, e in self.coeff_edits.items()}
+        labels = ("Default", *BREAKUP_PRESETS.get(self._coeff_model, {}))
+        self.coeff_set.setCurrentIndex(self.coeff_set.findData(
+            next((x for x in labels if self._coeff_set_values(x) == shown), "Custom")))
+
+    def _apply_coeff_set(self, *_):
+        label = self.coeff_set.currentData()
+        if label != "Custom":
+            for k, v in self._coeff_set_values(label).items():
+                self.coeff_edits[k].blockSignals(True)
+                self.coeff_edits[k].setValue(v)
+                self.coeff_edits[k].blockSignals(False)
+        self._match_coeff_set()
+
+    def accept(self):
+        self._read_breakup_coeffs()
+        if self.on.isChecked() and self.breakup_on.isChecked():
+            try:
+                breakup_coefficients(self._coeff_model, self._coeff_values.get(self._coeff_model))
+            except ValueError as exc:
+                self.tabs.setCurrentIndex(1)
+                QMessageBox.warning(self, "Breakup Coefficients", str(exc))
+                return
+        super().accept()
 
     def _fill(self):
         n = len(self.d.injections)
@@ -977,8 +1152,14 @@ class DiscretePhaseDialog(FluentDialog):
         d.particle_time_step = max(self.pdt.value(), 1e-12)
         d.max_track_time = max(self.mtt.value(), 1e-12)
         d.max_courant = max(self.mco.value(), 1e-6)
+        d.film_splash = self.film_splash.isChecked()
+        d.film_damping = self.film_damping.isChecked()
+        d.film_max_splash = min(max(self.film_max.value(), 0.0), 1.0)
+        d.film_time_scale = max(self.film_scale.value(), 1.0)
         d.drag = self.drag.currentData()
         d.breakup = self.breakup.currentData() if self.breakup_on.isChecked() else "none"
+        self._read_breakup_coeffs()
+        d.breakup_coeffs = copy.deepcopy(self._coeff_values)
         d.evaporation = self.evap.currentData()
         return d
 
@@ -1410,14 +1591,20 @@ class InjectionDialog(FluentDialog):
 
 
 # ====================================================================== #
-IGN_HELP = """Spark Ignition (simpleSprayFGMFOAM timed FGM ignition, constant/fgmIgnitionProperties)
+IGN_HELP = """Spark Ignition (timed FGM ignition, constant/fgmIgnitionProperties)
+
+Solvers: simpleSprayFGMFOAM, rhoSimpleSprayFGMFOAM and, for meshes with fluid + solid
+regions, the steady and the transient chtMultiRegion*FGMFoam. In a multi-region case the
+kernel acts in the fluid region only (constant/<region>/fgmIgnitionProperties).
 
 During [start, start + duration) the cells of the kernel are held at a table-consistent
 burnt state: Zmean is raised to at least the given mixture fraction, Zvar and the
 normalized progress variable are imposed, and ha is set to the adiabatic (eta = 0)
 state or to the given temperature. It is an imposed ignition kernel, not an
-energy-deposition spark model. Needs transient particle tracking (the MiHAD CFD
-writer switches it on) and no residual-based stopping."""
+energy-deposition spark model. The steady solvers need transient particle tracking
+(the MiHAD CFD writer switches it on) and no residual-based stopping; there the start
+time and duration count particle time steps, one per iteration. In the transient solver
+they are physical times and the kernel state rises over the rise time."""
 
 
 class SparkIgnitionDialog(FluentDialog):
@@ -1436,6 +1623,10 @@ class SparkIgnitionDialog(FluentDialog):
         f.addRow("Start Time", with_unit(self.t0, "s"))
         self.dt = NumEdit(ig.duration)
         f.addRow("Duration", with_unit(self.dt, "s"))
+        self.ramp = NumEdit(ig.ramp_time)
+        self.ramp.setToolTip("Transient solvers only: time in which the kernel goes from unburnt to the state\n"
+                             "below, so that the heated gas can expand. 0 = half of the duration.")
+        f.addRow("Rise Time (transient, 0 = auto)", with_unit(self.ramp, "s"))
         self.shape = combo([("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")],
                            ig.shape)
         f.addRow("Shape", self.shape)
@@ -1498,6 +1689,10 @@ class SparkIgnitionDialog(FluentDialog):
     def accept(self):
         z, v = self.z.value(), self.v.value()
         if self.on.isChecked():
+            if not 0 <= self.ramp.value() <= max(self.dt.value(), 0):
+                QMessageBox.warning(self, "Spark Ignition",
+                                    "The rise time must be between 0 and the duration.")
+                return
             if self.dt.value() <= 0 or not 0 <= z <= 1 or v < 0 or v > z * (1 - z) or \
                     not 0 <= self.c_n.value() <= 1:
                 QMessageBox.warning(self, "Spark Ignition",
@@ -1511,6 +1706,7 @@ class SparkIgnitionDialog(FluentDialog):
         ig.enabled = self.on.isChecked()
         ig.start_time = self.t0.value()
         ig.duration = self.dt.value()
+        ig.ramp_time = self.ramp.value()
         ig.shape = self.shape.currentData()
         ig.centre = self.c.value()
         ig.radius = self.r.value()

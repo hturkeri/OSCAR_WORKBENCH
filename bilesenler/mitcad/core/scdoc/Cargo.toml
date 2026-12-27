@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "mitcad-scdoc"
+description = "Reader for SpaceClaim documents (.scdoc, .scdocx, .dsco): the parts, components, names, colours and named selections of the package, and its bodies as the neutral B-rep model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "mitcad_scdoc"
+
+[[bin]]
+name = "mitcad-scdoc-inspect"
+path = "src/bin/mitcad-scdoc-inspect.rs"
+
+[dependencies]
+# The bodies of .scdoc files (ACIS SAB) and the neutral B-rep model.
+mitcad-asm = { path = "../asm" }
+# The bodies of .scdocx and .dsco files (XT).
+mitcad-xt = { path = "../xt" }
+# The package is a zip file.
+mitcad-zip = { path = "../zip" }
+# Its document, versions and relationships are XML.
+roxmltree = "0.20.0"

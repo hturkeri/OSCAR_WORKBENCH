@@ -168,6 +168,7 @@ impl<K: Kernel> Document<K> {
             color: None,
             shape: built.shape,
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         };
         Ok((self.base_bodies(&[envelope])?, mounts, built.detail))
     }

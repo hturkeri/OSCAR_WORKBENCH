@@ -82,6 +82,9 @@ mod face_colors;
 pub(crate) use face_colors::{color_key, imported_color_look};
 // Faces of face selection sets written with the sets' names to STEP.
 mod face_names;
+
+// Documents of other CAD programs with named groups (SpaceClaim).
+mod design_import;
 // A sketch's curves in an IGES file as wire geometry (mitcad#3540).
 mod sketch_iges;
 
@@ -89,8 +92,9 @@ mod sketch_iges;
 pub use mitcad_model_base::exchange::{
     BodyKind, BodyPlacement, ExportBody, ExportDefinition, ExportFormat, ExportInstance,
     ExportOptions, ExportTree, FaceColor, FaceLabel, FaceMeshes, FacedTriangleMesh, FileRead,
-    ImportAssembly, ImportBody, ImportInstance, ImportPart, LengthUnit, MeshTolerance, ReadOptions,
-    Refinement, RefinementPreset, StepSchema, TriangleMesh,
+    ImportAssembly, ImportBody, ImportDesign, ImportGroup, ImportInstance, ImportMember,
+    ImportPart, LengthUnit, MeshTolerance, ReadOptions, Refinement, RefinementPreset, StepSchema,
+    TriangleMesh,
 };
 
 /// Where exported bodies are (mitcad#17, mitcad#19).
@@ -240,6 +244,9 @@ pub struct Exported {
     /// 3MF with a slicer's settings (mitcad#2008): geometry only or a
     /// print project.
     pub delivery: Option<crate::print_files::Delivery>,
+    /// STEP: the names written on faces (selection sets that hold faces),
+    /// each with a body and the number of its faces that have it.
+    pub named_faces: Vec<(String, BodyUid, usize)>,
 }
 
 /// A body's mesh in a 3MF file: its triangles and the volume they enclose
@@ -536,9 +543,9 @@ impl<K: Kernel> Document<K> {
             })
         })?;
         // Faces coloured on their own in the file (mitcad#2313): face
-        // appearances, in the same undo step.
+        // appearances, in the same undo step; so are the faces' names.
         let mut painted = vec![Vec::new(); added.len()];
-        let mut any_painted = false;
+        let mut any_faces = false;
         for (((feature, (def, _, _)), base), warnings) in
             added.iter().zip(&defs).zip(&features).zip(&mut painted)
         {
@@ -559,10 +566,18 @@ impl<K: Kernel> Document<K> {
                 .collect();
             if !inputs.is_empty() {
                 *warnings = self.paint_imported_faces(&inputs);
-                any_painted = true;
+                any_faces = true;
+            }
+            // Faces the file names: selection sets of the names.
+            for (i, body) in (0..).zip(&base.bodies) {
+                if !body.face_names.is_empty() {
+                    let uid = def.body_uid(feature.uid, i);
+                    warnings.append(&mut self.name_imported_faces(uid, &body.face_names));
+                    any_faces = true;
+                }
             }
         }
-        if any_painted || looks_made {
+        if any_faces || looks_made {
             self.merge_undo(depth, label);
         }
         // What the bodies' colours could not do (mitcad#2423) first.
@@ -1197,16 +1212,28 @@ impl<K: Kernel> Document<K> {
             .collect();
         // STEP names the faces of face selection sets after the sets, the
         // boundary names of meshers (polyMesher, Gmsh, Fluent Meshing).
+        let mut named_warnings = Vec::new();
         let face_names: Vec<Vec<FaceLabel>> = chosen
             .iter()
             .map(|b| {
                 if format == ExportFormat::Step {
-                    self.face_labels(b.uid)
+                    let (labels, mut warnings) = self.face_labels(b.uid);
+                    named_warnings.append(&mut warnings);
+                    labels
                 } else {
                     Vec::new()
                 }
             })
             .collect();
+        let mut named_faces = Vec::new();
+        for set in self.selection_sets() {
+            for (body, labels) in chosen.iter().zip(&face_names) {
+                let count = labels.iter().filter(|l| l.name == set.name).count();
+                if count > 0 {
+                    named_faces.push((set.name.clone(), body.uid, count));
+                }
+            }
+        }
         let mut out = Vec::with_capacity(chosen.len());
         for (((body, placements), face_colors), face_names) in chosen
             .iter()
@@ -1256,6 +1283,8 @@ impl<K: Kernel> Document<K> {
             if self.write_step_tree(path, &out, &own_products, &paths, frame, options)? {
                 return Ok(Exported {
                     bodies: chosen.iter().map(|b| b.uid).collect(),
+                    warnings: named_warnings,
+                    named_faces,
                     ..Exported::default()
                 });
             }
@@ -1265,6 +1294,8 @@ impl<K: Kernel> Document<K> {
             .map_err(kernel_error)?;
         Ok(Exported {
             bodies: chosen.iter().map(|b| b.uid).collect(),
+            warnings: named_warnings,
+            named_faces,
             ..Exported::default()
         })
     }

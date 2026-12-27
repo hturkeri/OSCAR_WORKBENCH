@@ -93,7 +93,7 @@ class FGMWorkflow(QWidget):
         self.progress_label=QLabel();self.forms['boundary'].addWidget(self.progress_label)
         fields('control',['max_cpu','flame_timeout','width','slope','curve','z_cluster_power'])
         self.forms['control'].addWidget(QLabel('Ağ inceltme kriterleri Cantera alev çözümünde kullanılır.'))
-        fields('flamelet',['z_count','c_count','counterflow_k','defect_number','temperature_rise','minimum_temperature'])
+        fields('flamelet',['z_count','c_count','counterflow_k','diffusion_chi_min','heat_loss_source','defect_number','temperature_rise','minimum_temperature'])
         self.manual_min=QCheckBox('Minimum sıcaklığı elle belirle');self.forms['flamelet'].addWidget(self.manual_min)
         self.manual_min.toggled.connect(self.update_tmin)
         for key in ('fuel_temperature','oxidizer_temperature'):self.form.controls[key].textChanged.connect(self.update_tmin)

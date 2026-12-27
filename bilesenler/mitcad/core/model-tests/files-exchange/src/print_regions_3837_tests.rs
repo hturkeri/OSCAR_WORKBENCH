@@ -44,6 +44,7 @@ fn scan() -> (Document<MockKernel>, BodyUid) {
                 color: None,
                 shape: MockShape::imported("mesh", 1),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         })
         .unwrap();
@@ -155,6 +156,7 @@ fn obj_writes_the_band_s_face_in_its_color() {
                 face: 1,
                 color: RED,
             }],
+            face_names: Vec::new(),
         }],
     );
     let imported = again

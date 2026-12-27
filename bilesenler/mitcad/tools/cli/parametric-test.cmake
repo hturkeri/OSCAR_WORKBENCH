@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: MIT
+# A STEP file's bodies made again as features (`import-parametric`,
+# commands.md "Bodies without history made parametric"): a small
+# reverse-flow combustor made by MitCad and written as STEP; its bodies come
+# back parametric, equal to the file's; the saved design follows its
+# parameters (a hole's diameter and count, a vane count); a file without
+# turned bodies stays as it is, with exit code 1.
+#
+# cmake -DCLI=<mitcad-cli> -DSCRIPTS=<tests> -DWORK=<folder> -P parametric-test.cmake
+
+foreach(var CLI SCRIPTS WORK)
+  if(NOT DEFINED ${var})
+    message(FATAL_ERROR "parametric-test.cmake needs -D${var}=...")
+  endif()
+endforeach()
+
+function(cli status)
+  execute_process(COMMAND "${CLI}" ${ARGN} WORKING_DIRECTORY "${WORK}"
+                  RESULT_VARIABLE got OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT got EQUAL status)
+    message(FATAL_ERROR "mitcad-cli ${ARGN}: ${got}, not ${status}:\n${out}${err}")
+  endif()
+  set(out "${out}${err}" PARENT_SCOPE)
+endfunction()
+
+function(expect what)
+  foreach(pattern ${ARGN})
+    if(NOT out MATCHES "${pattern}")
+      message(FATAL_ERROR "${what}: no '${pattern}' in:\n${out}")
+    endif()
+  endforeach()
+endfunction()
+
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}")
+
+cli(0 run "${SCRIPTS}/parametric_combustor.json")
+cli(0 import-parametric combustor.step --save made.mitcad --report report.json)
+expect("the report"
+  "6 parametric, 0 partly plain, 0 plain"
+  "Liner_Hole1: round hole x24, diameter 5.0000 mm"
+  "Liner_Hole2: round hole x30, diameter 1.8000 mm"
+  "Deflector x4 "
+  "Swirler_Vane1: vane x8"
+  "Swirler_Vane2: vane x10")
+file(READ "${WORK}/report.json" report)
+string(JSON bodies LENGTH "${report}" bodies)
+math(EXPR last "${bodies} - 1")
+foreach(i RANGE ${last})
+  string(JSON result GET "${report}" bodies ${i} result)
+  string(JSON difference GET "${report}" bodies ${i} difference)
+  if(NOT result STREQUAL "parametric" OR difference GREATER 1e-6)
+    message(FATAL_ERROR "body ${i}: ${result}, difference ${difference}")
+  endif()
+endforeach()
+
+# The surfaces of all bodies lie on the file's.
+cli(0 compare-step made.mitcad combustor.step --max-deviation 0.001 --max-relative 1e-6)
+
+# Edited: other holes, and fewer and more vanes than the file has. The
+# second row, up to a cone, is a pattern of bodies the combine follows.
+foreach(edit "6:10:1402.61" "9:10:1464.51" "8:7:1406.6[78]" "8:12:1468.6[78]")
+  string(REPLACE ":" ";" edit "${edit}")
+  list(GET edit 0 first)
+  list(GET edit 1 second)
+  list(GET edit 2 volume)
+  file(WRITE "${WORK}/edit.json" "[
+    {\"cmd\": \"set_parameter\", \"name\": \"Liner_Hole1_D\", \"expression\": \"6 mm\"},
+    {\"cmd\": \"set_parameter\", \"name\": \"Liner_Hole1_N\", \"expression\": \"20\"},
+    {\"cmd\": \"set_parameter\", \"name\": \"Swirler_Vane1_N\", \"expression\": \"${first}\"},
+    {\"cmd\": \"set_parameter\", \"name\": \"Swirler_Vane2_N\", \"expression\": \"${second}\"}]")
+  cli(0 run edit.json --open made.mitcad)
+  expect("${first} and ${second} vanes" "Bodies: 6" "Liner [^\n]*volume 50245.0" "Swirler [^\n]*volume ${volume}")
+endforeach()
+
+# A block has no axis.
+file(WRITE "${WORK}/block.json" [=[
+[{"cmd": "add_feature", "def": {"type": "box", "plane": {"type": "origin", "plane": "xy"}, "corner": [0, 0],
+  "length": 30, "width": 20, "height": 10, "operation": "new_body"}},
+ {"cmd": "export", "path": "block.step"}]
+]=])
+cli(0 run block.json)
+cli(1 import-parametric block.step)
+expect("the block" "0 parametric, 0 partly plain, 1 plain" "volume 6000")

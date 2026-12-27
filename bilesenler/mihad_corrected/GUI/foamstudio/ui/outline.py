@@ -70,9 +70,11 @@ class OutlineView(QWidget):
                                 ("energy", "Energy (Off)", "energy"),
                                 ("viscous", "Viscous (Laminar)", "viscous"),
                                 ("radiation", "Radiation (Off)", "light"),
+                                ("soot", "Soot (Off)", "models"),
                                 ("species", "Species (Off)", "materials"),
                                 ("dpm", "Discrete Phase (Off)", "models"),
-                                ("ignition", "Spark Ignition (Off)", "light")):
+                                ("ignition", "Spark Ignition (Off)", "light"),
+                                ("emissions", "Emissions (Off)", "flame")):
             self._add(models, key, label, ico)
         mats = self._add(setup, "materials", "Materials", "materials", True)
         self._add(mats, "materials-fluid", "Fluid", "materials", True)
@@ -116,14 +118,21 @@ class OutlineView(QWidget):
         e = self.items
         e["energy"].setText(0, f"Energy ({'On' if m.models.energy else 'Off'})")
         e["viscous"].setText(0, f"Viscous ({m.models.viscous.label()})")
-        e["multiphase"].setText(0, "Multiphase (Off)")
-        e["radiation"].setText(0, "Radiation (Off)")
+        e["multiphase"].setText(0, "Multiphase (Volume of Fluid)" if m.models.vof_on
+                                else "Multiphase (Off)")
+        e["radiation"].setText(0, "Radiation (WSGG, P1)" if m.models.radiation_on
+                               else "Radiation (Off)")
+        e["soot"].setText(0, "Soot (Moss-Brookes)" if m.models.soot.enabled else "Soot (Off)")
+        e["soot"].setHidden(not (m.models.fgm_on or m.models.soot.enabled))
         mm = m.models
         e["species"].setText(0, "Species (Partially Premixed - FGM)" if mm.fgm_on
                              else "Species (Off)")
         e["dpm"].setText(0, f"Discrete Phase ({'On' if mm.dpm.enabled else 'Off'})")
         e["ignition"].setText(0, f"Spark Ignition ({'On' if mm.ignition.enabled else 'Off'})")
         e["ignition"].setHidden(not mm.fgm_on)
+        species = [name for on, name in ((mm.emissions.no, "NOx"), (mm.emissions.co, "CO")) if on]
+        e["emissions"].setText(0, f"Emissions ({', '.join(species) or 'Off'})")
+        e["emissions"].setHidden(not mm.fgm_on)
         dpm = e["dpm"]
         dpm.takeChildren()
         e.pop("injections", None)

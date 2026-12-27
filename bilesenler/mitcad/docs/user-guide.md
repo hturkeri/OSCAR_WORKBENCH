@@ -192,6 +192,7 @@ search: type the start of a command's name and press Enter.
   - [Envelope](#envelope)
   - [Form](#form)
   - [Convert Mesh](#convert-mesh)
+  - [Make Parametric](#make-parametric)
   - [Mesh tools for reverse engineering](#mesh-tools-for-reverse-engineering)
   - [Mesh tools: Smooth, Combine, Offset, Align and Plane Cut](#mesh-tools-smooth-combine-offset-align-and-plane-cut)
   - [Sheet metal](#sheet-metal)
@@ -231,6 +232,7 @@ search: type the start of a command's name and press Enter.
   - [DWG import](#dwg-import)
   - [.3dm import](#3dm-import)
   - [.serp import](#serp-import)
+  - [SpaceClaim import](#spaceclaim-import)
   - [Circuit boards (.kicad_pcb)](#circuit-boards-kicad_pcb)
 - [Outputs](#outputs)
   - [3D printing](#3d-printing)
@@ -1637,7 +1639,14 @@ The mouse scheme sets how you pan, orbit and zoom. Choose it in
 Tools › Preferences: a choice applies at once, and the bindings table
 under it shows what each button does. The schemes are:
 
-- Default: the middle mouse button + drag pans. Shift + the middle
+- **Left orbits** (the default on Windows and Linux in this MiHAD copy):
+  a left drag orbits, on the model and on empty space. A left click still
+  selects. Shift or Ctrl + left drag selects with a window. A component its
+  joints can move is still dragged by a left drag on it, and in a sketch the
+  left button stays the sketch's. The middle button pans, Shift + the middle
+  button orbits and the wheel zooms, as in the next scheme.
+- Middle pans (the default before): a left drag selects with a window. The
+  middle mouse button + drag pans. Shift + the middle
   button orbits. The wheel zooms at the cursor. On Windows and Linux a
   two-finger scroll on a touchpad pans, as in the Trackpad scheme, when
   MitCad can tell the touchpad from a mouse wheel: a precision touchpad
@@ -22652,6 +22661,25 @@ Scripts, `mitcad-cli run` and MCP make the same feature
 example `{"type": "mesh_convert", "body": "F3.b0", "mode": "faceted",
 "tolerance": 0.01}`. The `.solidcraft` import makes analytic ones.
 
+### Make Parametric
+
+**Make Parametric** makes imported bodies, such as those of a STEP file,
+again as sketches, features and parameters, so that you can change a hole's
+diameter or a number of vanes. It is made for combustor parts and other
+turned bodies: liners with rows of holes, domes, deflectors, swirlers,
+diffusers and casings. It is in the Modify group of the Solid tab.
+
+1. Import the file (File › Import).
+2. Select the bodies, or none for all of them.
+3. Click Make Parametric. Large bodies can take some minutes.
+
+A report opens. For each body it lists the rows it found and how much the
+volume differs from the imported body. What it does not recognize stays as
+a plain solid and is listed; a body it cannot make again stays as it was
+imported, with the reason. The new values are in Parameters, one group
+for each body, for example `Liner_Hole1_D` for a diameter and
+`Liner_Hole1_N` for how many there are. One Undo takes everything back.
+
 ### Mesh tools for reverse engineering
 
 A scanned part, or a mesh downloaded as an STL, OBJ or 3MF file, can be
@@ -25940,6 +25968,7 @@ file's history.
 | DWG (`.dwg`, R13 to R2018) | Open, Import. 3D solids become bodies, 3D faces and meshes become mesh bodies, blocks become components with their occurrences | A drawing (R2000) | None. A drawing keeps no history |
 | `.3dm` (format versions 5 to 8) | Open, Import. Polysurfaces, surfaces and extrusions become bodies, meshes become mesh bodies, blocks become components with their occurrences | None | SubD objects as editable Forms. Otherwise none: a `.3dm` model keeps no history |
 | `.serp` (format versions 1 to 9) | Open, Import. Solids and surfaces become bodies, meshes become mesh bodies, layers become folders, blocks become components with their occurrences | None | None: a `.serp` file keeps no history MitCad reads |
+| SpaceClaim (`.scdoc`, `.scdocx`, `.dsco`) | Open, Import. Solids and surfaces become bodies, components become components with their occurrences, named selections become selection sets | None | None: a SpaceClaim document keeps no history |
 | STEP (`.step`, `.stp`) | Bodies with their colors as their appearances; faces of another color get appearances in it. An assembly: its parts become components, each placed by an occurrence per instance | Bodies (AP214 or AP242) with their colors and the colors of faces with appearances of their own. Components as an assembly | None |
 | IGES (`.iges`, `.igs`) | Bodies with their colors as their appearances; faces of another color get appearances in it | Bodies with their colors and the colors of faces with appearances of their own | None |
 | BRep (`.brep`, `.brp`) | Bodies | Bodies | None |
@@ -26008,6 +26037,10 @@ Each format is imported in its own way:
   their blocks as components ([.serp import](#serp-import)). When the
   design already has content, MitCad asks **Where to Import**, as for
   STEP.
+- SpaceClaim documents are imported as bodies and components, their named
+  selections as selection sets ([SpaceClaim import](#spaceclaim-import)).
+  When the design already has content, MitCad asks **Where to Import**,
+  as for STEP.
 - DXF is imported into a new sketch on a plane that you select (Insert
   DXF). In sketch mode, MitCad imports it into the sketch that you
   edit. Block references are expanded: an array insert gives its
@@ -27668,6 +27701,30 @@ that names it, and the rest of the file comes in. A file made by a newer
 version of its program than MitCad knows is refused, and the message
 says so: save it again from that program as `.3dm` or STEP, which MitCad
 also opens.
+
+### SpaceClaim import
+
+A SpaceClaim document (`.scdoc`, or `.scdocx` and `.dsco` of newer
+versions) opens as a new design. Use File › Open or Import. SpaceClaim
+does not need to be installed. Into a design that already has content,
+MitCad asks **Where to Import**, as for STEP. The document keeps the
+shapes, not how they were made. Thus everything is imported as bodies:
+
+- Solids and surfaces become bodies with their names, as exact as the
+  document keeps them.
+- A body takes its own color, or its layer's color. Faces with a color of
+  their own keep it.
+- Components become components. One that the document places more than
+  once has an occurrence for each place.
+- A named selection of bodies or faces becomes a selection set with the
+  same name. STEP export writes the names of face sets into the file.
+
+Sketches, curves, beams, dimensions, assembly conditions, materials and
+the hidden state of bodies are not imported: a body that is hidden in
+SpaceClaim comes in shown. A named selection of edges or points only is
+left out. The bodies of a component that the document holds as
+lightweight only are not in the file in full. A warning names what is
+left out.
 
 ### Circuit boards (.kicad_pcb)
 

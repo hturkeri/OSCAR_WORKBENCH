@@ -100,6 +100,11 @@ def _status_waiting(p):  # hollow circle: not started yet
     p.drawEllipse(QRectF(3.5, 3.5, 9, 9))
 
 
+def _status_unused(p):  # short grey dash: optional step that is not used (nothing to do, no fault)
+    p.setPen(_pen(C.blocked, 1.8))
+    p.drawLine(QPointF(4.5, 8), QPointF(11.5, 8))
+
+
 def _status_skipped(p):  # arrow jumping over a bar: stage skipped
     p.setPen(_pen(C.blocked, 1.6))
     p.setBrush(Qt.NoBrush)
@@ -412,7 +417,7 @@ def _help(p):
 _PAINTERS = {
     "done": _status_done, "pending": _status_pending, "running": _status_running, "stale": _status_stale,
     "failed": _status_failed, "blocked": _status_blocked, "none": _status_none,
-    "waiting": _status_waiting, "skipped": _status_skipped,
+    "waiting": _status_waiting, "skipped": _status_skipped, "unused": _status_unused,
     "task_import": _task_import, "task_zones": _task_zones, "task_periodic": _task_periodic, "task_local": _task_local,
     "task_surface": _task_surface, "task_layers": _task_layers, "task_volume": _task_volume,
     "open": _folder, "save": _save, "import": _task_import, "fit": _fit, "iso": _iso,
@@ -433,17 +438,20 @@ _PACK_MAP = {"open": "open", "save": "save", "import": "import", "task_import": 
              "task_surface": "mesh", "surface_mesh": "mesh", "task_local": "refine", "boxzoom": "search",
              "volume_mesh": "task_volume", "help": "shortcuts", "workflow": "flow", "grp_geometry": "geometry",
              "grp_zones": "boundary", "grp_mesh": "mesh"}
+COLOR_PACK = "renkli"
 _RES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 _svg_cache = {}
 
 
 def _pack_renderer(name):
-    """Pack SVG of an icon key: the file named like the key (ribbon icons, see mihad_icons/serit_simgeleri_uret.py),
-    else the pack v1 file the key is mapped to."""
+    """Pack SVG of an icon key. The filled colour pack (mihad_icons/renkli, see renkli_simgeler_uret.py) comes first,
+    then the line pack (serit_simgeleri_uret.py); in each the file named like the key, else the file the key is
+    mapped to."""
     if name not in _svg_cache:
         r = None
-        for pack in (name, _PACK_MAP.get(name)):
-            path = os.path.join(_RES, "mihad_icons", PACK_THEME, pack + ".svg") if pack else ""
+        for theme, pack in ((COLOR_PACK, name), (COLOR_PACK, _PACK_MAP.get(name)), (PACK_THEME, name),
+                            (PACK_THEME, _PACK_MAP.get(name))):
+            path = os.path.join(_RES, "mihad_icons", theme, pack + ".svg") if pack else ""
             if path and os.path.isfile(path):
                 try:
                     from PyQt5.QtSvg import QSvgRenderer

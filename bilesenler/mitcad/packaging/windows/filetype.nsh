@@ -89,6 +89,9 @@
   !insertmacro ${OPERATION} solvecraft
   !insertmacro ${OPERATION} dwg
   !insertmacro ${OPERATION} 3dm
+  !insertmacro ${OPERATION} scdoc
+  !insertmacro ${OPERATION} scdocx
+  !insertmacro ${OPERATION} dsco
   !insertmacro ${OPERATION} glb
   !insertmacro ${OPERATION} gltf
   !insertmacro ${OPERATION} kicad_pcb

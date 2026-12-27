@@ -5436,6 +5436,25 @@ if(BUILD_TESTING)
     SKIP_REGULAR_EXPRESSION "boundary network arcs reported: skipped" TIMEOUT 600)
 endif()
 
+# A STEP file's bodies made again as features (parametric-test.cmake): a
+# small reverse-flow combustor, equal to the file and following its
+# parameters.
+if(BUILD_TESTING)
+  add_test(NAME cli.parametric
+    COMMAND "${CMAKE_COMMAND}" "-DCLI=$<TARGET_FILE:mitcad-cli>"
+            "-DSCRIPTS=${CMAKE_CURRENT_SOURCE_DIR}/tests"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/parametric"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/parametric-test.cmake")
+  set_tests_properties(cli.parametric PROPERTIES TIMEOUT 600)
+  # Names of faces from the design to STEP and back, and a 0.81 design file's
+  # (named-faces-test.cmake).
+  add_test(NAME cli.named_faces
+    COMMAND "${CMAKE_COMMAND}" "-DCLI=$<TARGET_FILE:mitcad-cli>"
+            "-DSCRIPTS=${CMAKE_CURRENT_SOURCE_DIR}/tests"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/named-faces"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/named-faces-test.cmake")
+endif()
+
 if(BUILD_TESTING AND WIN32)
   get_property(mitcad_cli_tests DIRECTORY PROPERTY TESTS)
   set_property(TEST ${mitcad_cli_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION

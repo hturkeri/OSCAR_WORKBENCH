@@ -20,7 +20,13 @@ MitCad'in Seçim Kümeleri (Selection Sets) artık **yüz** de tutar:
   üye "etkin değil" görünür ve geri gelince yeniden çözülür. Tasarım dosyası (`.mitcad`) kümeleri saklar.
 - **STEP dışa aktarımı** her kümedeki yüzlere kümenin adını yazar: `ADVANCED_FACE('inlet', ...)`. Bir yüz birden
   çok kümedeyse ilk kümenin adı yazılır. Yüz kümesi olmayan tasarımın STEP'i eskisiyle aynıdır. IGES ve ağ
-  biçimleri adları yazmaz.
+  biçimleri adları yazmaz. STEP içe aktarımı bu adları seçim kümesi olarak geri okur.
+- **0.81 (G1, *Named Faces*) ile uyum:** eski tasarımlardaki `named_faces` listesi açılışta seçim kümelerine çevrilir
+  ve kaydederken dosyaya yine yazılır; betikler listeyi okuyup düzenleyebilir (dosyada ikisi de varsa `named_faces`
+  geçerlidir). `name_faces`, `rename_named_face`, `delete_named_face`, `clear_named_faces` komutları, `named_faces`
+  sorgusu, `report` ve STEP `export` yanıtlarındaki `named_faces` alanı eskisi gibi çalışır. `name_faces` yüzü öteki
+  kümelerden alır: bir yüzün tek adı olur. Kod: `core/model/src/document/named_faces.rs`,
+  `core/model-api/src/named_faces.rs`. Belge: `commands.md` > *Named faces*.
 
 Kod: `core/model/src/document/selection_sets.rs` (yüz üyesi), `core/model/src/exchange/face_names.rs`
 (dışa aktarımda yüz adı), `geometry/io/src/xcaf.cpp` `add_face_names` + `step.cpp` (`WriteSubshapeNames`),
@@ -42,6 +48,51 @@ MitCad, kaydedilmemiş değişiklik yokken Kaydet'i kapatır ("no unsaved change
 `MITCAD_WORKBENCH_SAVE=1` ortam değişkeniyle açar; bu derlemede Kaydet o zaman da etkindir ve tasarımı dosyasına
 yazar (Workbench dosyayı izler). Kod: `app/files/MainWindowFiles.cpp` (`workbenchSave`, `runs.saveEnabled`).
 Windows derlemesi gerektirir; eski derlemede Workbench yine de açılan tasarımı canlı bağlantıyla alır (aşağıda).
+
+### 4. SpaceClaim belgesi açma (.scdoc, .scdocx, .dsco)
+
+Dosya > Aç / İçe Aktar ve `import_file` komutu SpaceClaim belgesini SpaceClaim kurulu olmadan okur. Gövdeler
+(adları, gövde ve yüz renkleriyle), bileşenler (kopya yerleşimleriyle) ve adlandırılmış seçimler gelir; yüz
+seçimleri MitCad seçim kümesi olur, böylece `inlet`, `outlet` gibi adlar STEP'e de yazılır (1. madde). SpaceClaim
+dosyasında işlem geçmişi yoktur; gövdeler MitCad'de ölçüsüz (temel gövde) gelir. Eskizler, kirişler, ölçüler,
+montaj koşulları, malzemeler ve gizlilik durumu okunmaz; "lightweight" belgelerin gövdeleri dosyada tam olmadığı
+için uyarıyla atlanır.
+
+Kod: `core/scdoc` (paket), `core/xt` (.scdocx gövdeleri), `core/asm` (.scdoc gövdeleri),
+`core/ffi/src/kernel/scdoc.rs`, `core/model/src/exchange/design_import.rs`. Biçim notları: `core/scdoc/README.md`.
+
+### 5. STEP'ten parametrik geometri (Make Parametric)
+
+**Solid › Modify › Make Parametric** (`solid.make_parametric`; komut satırı `mitcad-cli import-parametric dosya.step
+--save tasarim.mitcad --report rapor.json`; model komutları `import_parametric`, `make_parametric`) STEP'ten gelen
+geçmişsiz gövdeleri ölçülü eskiz, özellik ve adlı parametre olarak yeniden kurar. Ters akışlı yanma odası için
+yazıldı: liner ve delik sıraları (radyal, eksenel, eğik), kubbe, deflector, radyal ve eksenel swirler kanatları,
+kanatlı diffuser, gövde, dönüş kanalı; tam halka ya da sektör; kenar yuvarlatmaları.
+
+- Parametre adları `<gövde>_<sıra>_<değer>`: `Liner_Hole1_D` (çap), `Liner_Hole1_N` (adet), `Swirler_Vane1_T` (kanat kalınlığı).
+- Tanınmayan malzeme kaybolmaz: düz katı olarak eklenir ve raporda yazılır; %1'den fazla fark eden gövde içe
+  aktarıldığı gibi kalır, nedeni yazılır. Eksik malzeme düz katı olarak eklenemezse içe aktarılan gövde yanında durur.
+- Her gövde içe aktarılanla hacim farkı üzerinden karşılaştırılır (`difference`).
+- Kod: `core/recognize` (yöntem README'sinde), `core/ffi/src/parametric.rs`, `app/files/MainWindowParametric.cpp`.
+  `combine` özelliğine `tool_features` eklendi: birleştirme bir desenin bütün kopyalarını izler, kanat adedi
+  sonradan değiştirilebilir.
+- Tek başına araç `mitcad-recognize`, aynı işi `mitcad-cli mcp` üzerinden yapar.
+- Sınama: `core.recognize`, `cli.parametric`.
+
+### 6. Sol tuşla sürükleyince görüntü döner
+
+- Görünümde **sol tuş + sürükleme** görüntüyü döndürür (model üstünde de boşlukta da). Sol tık yine seçer;
+  4 pikselden kısa hareket tık sayılır, görüntü oynamaz.
+- Pencereyle seçim: **Shift (ya da Ctrl) + sol sürükleme**. Orta tuş kaydırır, tekerlek yakınlaştırır.
+- Eklemleriyle hareket edebilen bileşen sol sürüklemeyle yine taşınır; hareket edemeyen gövdede sürükleme artık
+  görüntüyü döndürür. Eskizde sol tuş eskizindir (çizim, nokta sürükleme).
+- Windows ve Linux'ta varsayılandır; eski ayarda kayıtlı "Middle pans" bir kez buna geçer. Eski davranış:
+  Tools > Preferences > Navigation > Mouse mapping > *Middle pans, Shift + middle orbits*. Özel tabloda (*Custom*)
+  *Left drag* satırı da artık seçilebilir.
+
+Kod: `app/view/Navigation.hpp` (`LeftOrbit`, `leftOrbitByDefault`), `app/OcctViewer.cpp` (`m_leftNavigation`),
+`app/view/ViewController.cpp`. Test: `app/tests/NavigationTests.hpp`. Upstream UI betikleri düz sol sürüklemeyle
+pencere seçimi yaptığı için `MITCAD_TEST_INPUT` altında varsayılan eskisi gibi kalır.
 
 ## Workbench ve polyMesher
 

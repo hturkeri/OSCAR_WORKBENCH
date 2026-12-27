@@ -21,8 +21,8 @@ except Exception:  # noqa: BLE001
     HAVE_GUI = False
 
 
-def _generator():
-    spec = importlib.util.spec_from_file_location("serit_simgeleri_uret", os.path.join(ICON_DIR, "serit_simgeleri_uret.py"))
+def _generator(name="serit_simgeleri_uret"):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ICON_DIR, name + ".py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -37,6 +37,21 @@ class TestRibbonIconFiles(unittest.TestCase):
                 self.assertTrue(os.path.isfile(path), path)
                 with open(path, encoding="utf-8") as f:
                     self.assertEqual(f.read(), u.svg(a, b, ink, hi), f"{theme}/{name}.svg: üreticiyi yeniden çalıştırın")
+
+    def test_colour_files_match_generator(self):
+        u = _generator("renkli_simgeler_uret")
+        folder = os.path.join(ICON_DIR, "renkli")
+        self.assertEqual(sorted(os.listdir(folder)), sorted(n + ".svg" for n in u.ICONS))
+        for name, body in u.ICONS.items():
+            with open(os.path.join(folder, name + ".svg"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), u.svg(body), f"renkli/{name}.svg: üreticiyi yeniden çalıştırın")
+
+    @unittest.skipUnless(HAVE_GUI, "needs PyQt5")
+    def test_colour_pack_is_used_first(self):
+        folder = os.path.join(ICON_DIR, "renkli")
+        for key in ("open", "save", "task_volume", "surface_mesh", "prefs", "grp_zones"):
+            pack = key if os.path.isfile(os.path.join(folder, key + ".svg")) else icons._PACK_MAP[key]
+            self.assertTrue(os.path.isfile(os.path.join(folder, pack + ".svg")), key)
 
 
 @unittest.skipUnless(HAVE_GUI, "needs PyQt5, vtk and an X display")
@@ -59,12 +74,42 @@ class TestRibbon(unittest.TestCase):
         for p in self.rb.pages:
             self.assertTrue(p.groups, p.name)
         self.assertIsNotNone(self.rb.page("ag").group("Üret"))
-        # Ağ sayfası: gruplar kullanım sırasıyla yan yana (üret, sınır aralıkları, kesit, fare, gösterim, incele)
-        for title in ("Üret", "Sınır Aralıkları", "Kesit Düzlemi", "Fare", "Gösterim", "İncele"):
+        # Ağ sayfası: gruplar kullanım sırasıyla yan yana (üret, kesit, fare, gösterim, incele)
+        for title in ("Üret", "Kesit Düzlemi", "Fare", "Gösterim", "İncele"):
             self.assertIsNotNone(self.rb.page("ag").group(title), title)
         for title in ("Kamera", "Görünürlük", "Pencere"):
             self.assertIsNotNone(self.rb.page("gorunum").group(title), title)
-        self.assertIsNotNone(self.rb.page("proje").group("İş Akışı"))
+        self.assertIsNotNone(self.rb.page("proje").group("Görev"))
+
+    def test_ribbon_is_the_only_command_bar(self):
+        """TabToolbar yapısı: menü çubuğu gösterilmez; menüdeki her komut pencerenin eylemidir (kısayollar çalışır)
+        ve gösterim seçenekleri şeritte eylem düğmesidir."""
+        self.assertTrue(self.w.menuBar().isHidden())
+        own = set(self.w.actions())
+        for m in self.w.menuBar().findChildren(QtWidgets.QMenu):
+            for a in m.actions():
+                if not a.isSeparator() and a.menu() is None and not a.shortcut().isEmpty():
+                    self.assertIn(a, own, a.text())
+        for key, chk in (("edges", self.w.chk_edges), ("wire", self.w.chk_wire), ("transp", self.w.chk_transp),
+                         ("boi", self.w.chk_boi)):
+            b = self.w.ribbon.button(self.w.act[key])
+            self.assertIsNotNone(b, key)
+            self.assertEqual(b.accessibleName(), chk.accessibleName())
+            if not b.isEnabled():  # e.g. mesh edges without a mesh
+                continue
+            before = chk.isChecked()
+            b.click()
+            self.assertEqual(chk.isChecked(), not before, key)
+            b.click()
+
+    def test_unwired_commands_are_not_offered(self):
+        """Henüz bağlanmamış (her zaman gri) komutlar şeritte ve menülerde yer almaz; eylemleri durur."""
+        on_ribbon = set(self.rb.actions())
+        in_menus = {a for m in self.w.menuBar().findChildren(QtWidgets.QMenu) for a in m.actions()}
+        for key in ("check", "quality", "bounds", "undo", "revisions", "report_quality"):
+            self.assertIn(key, self.w.act)
+            self.assertNotIn(self.w.act[key], on_ribbon, key)
+            self.assertNotIn(self.w.act[key], in_menus, key)
 
     def test_first_start_opens_mesh_page(self):
         g.settings().remove("ui/ribbonPage")  # kayıtlı sekme yok: ilk açılış
@@ -87,8 +132,8 @@ class TestRibbon(unittest.TestCase):
 
     def test_main_commands_are_on_the_ribbon(self):
         on_ribbon = set(self.rb.actions())
-        for key in ("new", "open", "save", "saveas", "browse", "import", "surface", "volume", "cancel", "check",
-                    "quality", "bounds", "undo", "revisions", "fit", "iso", "persp", "prefs", "hide", "isolate",
+        for key in ("new", "open", "save", "saveas", "browse", "import", "surface", "volume", "cancel", "report_mesh",
+                    "task_update", "task_revert", "fit", "iso", "persp", "prefs", "hide", "isolate",
                     "showall", "hideface", "isolateface", "showfaces", "select", "box", "shortcuts", "about"):
             self.assertIn(self.w.act[key], on_ribbon, key)
 

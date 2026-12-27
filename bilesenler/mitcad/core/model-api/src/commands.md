@@ -11971,7 +11971,7 @@ constraints.
 
 | Command | Fields | Result |
 |---|---|---|
-| `import_file` | `path` (.step/.stp, .iges/.igs, .brep/.brp, .stl, .obj, .glb/.gltf: [glTF import](#gltf-import), .3mf: [3MF import](#3mf-import)), `name` (of the feature, optional), `unit_mm` (STL and OBJ: mm per file unit, default 1), `structure` (STEP: `components` default, `base`; [STEP assemblies as components](#step-assemblies-as-components-mitcad1274)), `wrap` (into a new component named after the file; default true for STEP, IGES and BRep into a design with content, else false; [Imports into a component of their own](#imports-into-a-component-of-their-own-mitcad1629)) | `uid`, `name`, `bodies`: `uid`, `name`, `kind`; `warnings` when empty bodies were left out; a STEP assembly kept also `structure`, `components`, `occurrences`; wrapped also `component`: `uid`, `name`, `occurrence` |
+| `import_file` | `path` (.step/.stp, .iges/.igs, .brep/.brp, .stl, .obj, .glb/.gltf: [glTF import](#gltf-import), .3mf: [3MF import](#3mf-import), .scdoc/.scdocx/.dsco: [SpaceClaim import](#spaceclaim-import)), `name` (of the feature, optional), `unit_mm` (STL and OBJ: mm per file unit, default 1), `structure` (STEP: `components` default, `base`; [STEP assemblies as components](#step-assemblies-as-components-mitcad1274)), `wrap` (into a new component named after the file; default true for STEP, IGES and BRep into a design with content, else false; [Imports into a component of their own](#imports-into-a-component-of-their-own-mitcad1629)) | `uid`, `name`, `bodies`: `uid`, `name`, `kind`; `warnings` when empty bodies were left out; a STEP assembly kept also `structure`, `components`, `occurrences`; wrapped also `component`: `uid`, `name`, `occurrence` |
 | `export` | `path`, `bodies` (uids or names; all at the marker when left out), `visible` (with no `bodies`: only the bodies the design shows, [Export of the visible bodies](#export-of-the-visible-bodies-mitcad3191)), `format` (by extension when left out: `step`, `iges`, `stl`, `obj`, `brep`, `3mf`, `usdz`, `urdf`: a ROS 2 package, [URDF](#urdf)), `schema` (`ap214` default, `ap242`), `unit` (STEP, IGES, STL, OBJ, 3MF: `mm` default, `cm`, `m`, `in`, `ft`; [Mesh files](#mesh-files-in-a-unit-with-a-longest-edge)), `refinement` (STL, OBJ, 3MF, USDZ: `low`, `medium` default, `high` or `{"deviation": mm, "angle": radians, "face_triangles": n, "max_edge": mm}`; see [Mesh refinement](#mesh-refinement)), `ascii` (STL), `colors` (body uid or name: sRGB in [0, 1]), `coordinates` (`design` default, `component`, or `{"frame": <coordinate system>}`: [Coordinate System](commands-2.md#coordinate-system-mitcad1775)), `occurrence` (a path), `design_folder` (USDZ: the folder relative texture paths are relative to, the design file's), `dialect` (3MF: the slicer whose print settings go with the bodies, [Print profiles](commands-2.md#print-profiles)), `on_bed` (3MF, STL, OBJ: on the print bed faces, [Print bed faces](commands-2.md#print-bed-faces)), `center`, `drop` and `auto_orient` (on the bed, each true by default: [Centered, dropped and oriented on the bed](commands-2.md#centered-dropped-and-oriented-on-the-bed)), `spacing` (on the bed: mm between neighbouring pieces beyond their brims, 5 default; [Spacing beyond the brims](commands-2.md#spacing-beyond-the-brims)), `occurrences` and `whole` (3MF: the placements written and the occurrences sent whole, [Export by occurrences](commands-2.md#export-by-occurrences)), `animation` (USDZ: time-sampled placements, [Animated USDZ](#animated-usdz)), `print_colors` (USDZ: the print colours by height, [Filament changes at print heights](commands-2.md#filament-changes-at-print-heights)) | `path`, `format`, `bodies` (uids); 3MF also `meshes`, `skipped`, and with `dialect` `dialect`, `filaments`, `warnings`, `printed` ([Print profiles](commands-2.md#print-profiles), mitcad#1052), `filament_changes` (the events written, mitcad#1596); USDZ also `materials`, `skipped`, `warnings`, and with `animation` `animation` (`fps`, `start`, `end`, `frames`, `moved`) |
 | `export_sketch` | `sketch` (uid or name; of a shared name the only sketch, [Feature names are not unique](#feature-names-are-not-unique-mitcad1107)), `path` (.dxf, or .igs or .iges for the curves as wire geometry, [IGES](#a-sketchs-curves-in-an-iges-file-mitcad3540)), `version` (`r2000` default, `r12`), `units` (the file's length unit, `mm`, `in`, … as `set_units` reads them; the design's when left out, [DXF units](#the-length-unit-of-dxf-exports-mitcad1408)), `construction` (bool, default false: also the construction curves and center lines, on the layer `construction`; [construction geometry](#construction-geometry-in-a-sketchs-dxf-mitcad1445)), `points` (bool, default true: the free-standing points as POINT entities on the layer `POINTS`; [points](#points-in-a-sketchs-dxf-mitcad1963)) | `path`, `entities`, `units` (the unit written), `construction` (whether construction geometry was written), `points` (whether the points were written); of an IGES file `path`, `format` (`iges`), `curves`, `units`, `construction`, `points` (false) |
 
@@ -14459,6 +14459,28 @@ placed twice; `tools/cli/tests/serp_sample.json`), `cli.import_serp_newer`
 and File › Import), `serp.corpus` (real files under `MITCAD_SERP_CORPUS`,
 each checked by its script; [development.md](../../../docs/development.md#serp-corpus)).
 
+### SpaceClaim import
+
+`{"cmd": "import_file", "path": "duct.scdoc"}` imports a SpaceClaim
+document (`.scdoc`, `.scdocx`, `.dsco`), read by the kernel without
+SpaceClaim ([core/scdoc](../../scdoc/README.md),
+`core/ffi/src/kernel/scdoc.rs`, `core/model/src/exchange/design_import.rs`).
+Units are millimetres (`unit_mm` is not read).
+
+- **Bodies:** the solids and surfaces of a part are one base feature,
+  named after them, with the body's colour, else its layer's, and the
+  colours of faces that have their own.
+- **Components:** a part placed once or more is a component with an
+  occurrence per place, as a STEP assembly's (`structure` too).
+- **Named selections:** each becomes a selection set
+  (`selection_set`) of the bodies and faces it holds, in the first
+  occurrence that has them; a name in use gets a number. Edges, points and
+  beams of a selection are left out (a warning).
+- **Left out:** sketches, curves, beams, dimensions, conditions,
+  materials, the hidden state, and the bodies of lightweight components (a
+  warning).
+- **Wrap** and **Result:** as STEP's; one undo step.
+
 ### 3MF import
 
 `{"cmd": "import_file", "path": "plate.3mf"}` imports a 3MF file
@@ -15158,8 +15180,9 @@ is not in Rail:1`). Each member is kept once, in the order first given.
   found by the member's topological name at the time of the export, as a
   face appearance's are (`faces_found`): after later features the name
   stays on the same face, on every piece of a face a later feature split,
-  on the face most like it where its name changed. A face in several sets
-  gets the first set's name. The name is written on the body's own faces,
+  on the one face most like it where its name changed (none of several
+  equally like it). A face in several sets gets the name of the set that
+  finds it by the face's own name, then the first set's. The name is written on the body's own faces,
   so every placement of the body carries it. IGES and the mesh formats
   leave the names out, and a design without face sets writes the same file
   as before (`ExportBody::face_names`, `mitcad::io::Body::face_names`;
@@ -15171,6 +15194,48 @@ is not in Rail:1`). Each member is kept once, in the order first given.
   a name listed twice is refused.
 - MCP has the four commands (their schemas in
   `core/mcp/src/schemas/document.rs`) and the query.
+
+### Named faces
+
+The faces selection sets hold, as names of faces. The commands are those of
+MitCad 0.81 with named faces, for scripts written for it; they change
+selection sets, each one undo step that recomputes nothing.
+
+| Command | Fields | Effect |
+|---|---|---|
+| `name_faces` | `uid` (the body), `faces` (their topological names), `name` | the set `name` takes the faces (made when there is none) and every other set loses them, so a face has one name; without `name` (or null) the faces only leave their sets; result `name`, `faces` (the set's faces; without a name those taken out) |
+| `rename_named_face` | `name`, `new_name` | as `rename_selection_set`; result `name` |
+| `delete_named_face` | `name` | as `delete_selection_set`; result `name` |
+| `clear_named_faces` | `uid` (the body) | takes the body's faces out of every set, which stay; result `cleared` (the count) |
+
+| Query | Fields | Result |
+|---|---|---|
+| `named_faces` | `body` (only members on it) | `named_faces`: each set with faces, or without any members: `name`, `status`, `faces` (how many faces get the name), `members` (`body`, `body_name`, `face`, `status`, `found`: the faces' names now, `taken_by`, `candidates`) |
+
+- A member's `status`: `ok`; `renamed` (found as the one face most like
+  it); `ambiguous` (several equally like it, `candidates`); `lost`;
+  `no_body` (its body is not at the marker); `conflict` (another set has a
+  face of it, `taken_by`). A set's: `ok`, `renamed`, `partial`, `lost`,
+  `empty`.
+- The `report` query has the same list as `named_faces` when a set holds a
+  face. An `export` to STEP answers `named_faces` (`name`, `body`, `faces`)
+  for the names it wrote and `warnings` for those that reach no face.
+- **The design file** has the sets' faces in `named_faces` too (`name`,
+  `faces`: `body`, `face`), beside `selection_sets`. A file with the list
+  alone (0.81) opens with its names as selection sets; where both are
+  there, `named_faces` decides which faces the sets hold, so a script may
+  edit it.
+- **STEP import** makes selection sets of the file's face names (the name
+  of each `ADVANCED_FACE`; `NONE` is no name), in the import's undo step. A
+  body with more than 200 different names keeps none, with a warning: such
+  files number every face.
+
+Code: `core/model/src/document/named_faces.rs`,
+`core/model/src/exchange/face_names.rs`,
+`core/model-api/src/named_faces.rs`, `geometry/io/src/xcaf.cpp`
+`own_face_names`. Tests: `core.model.assembly` (`named_face_tests.rs`),
+`core.model.files-exchange` (`face_colors_2313_tests.rs`), `geometry.io`
+(`face_names`), `cli.named_faces`.
 
 In the application: the Browser's Selection Sets folder, Create Selection
 Set in the row and view menus (app/COMMANDS.md "Selection Sets"). Code:
@@ -45674,3 +45739,75 @@ takes it back; `link: true` refused. A board inserted with options of its
 own and a joint on its body, replaced by the same `.kicad_pcb` in another
 folder: its options, its name and the joint kept, matched by name, the link
 on the new path and up to date; `link: false` refused).
+
+## Bodies without history made parametric
+
+```json
+{"cmd": "import_parametric", "path": "/work/combustor.step"}
+{"cmd": "make_parametric", "bodies": ["F1.b0", "F1.b3"], "keep_reference": true,
+ "report_path": "/work/report.json"}
+```
+
+A STEP file holds faces, not how they were made. These commands make its
+bodies again as dimensioned sketches, features and named parameters.
+`import_parametric` imports the file as one base feature and converts its
+bodies; `make_parametric` converts bodies already in the design (`bodies`,
+all solids when left out). One undo step either way; a failure leaves the
+design as it was.
+
+- **What is recognized:** a body turned about an axis (a liner, dome,
+  casing, deflector, turning duct); rows of round holes, radial, axial or
+  tilted; vanes and slots with straight or curved walls, radial or axial,
+  their ends on flat or turned faces; openings turned about another axis;
+  bosses; fillets; all of these of a whole ring or of a sector. Equal
+  bodies round the common axis are made once and patterned.
+- **Parameters** are `<body>_<row>_<value>` in a group per body:
+  `Liner_Hole1_D`, `Liner_Hole1_N`, `Swirler_Vane1_Shift`, `Swirler_Fillet1`. A
+  count can be changed as any other value.
+- **Nothing is dropped.** Material no feature was found for is joined or
+  cut as plain solids and listed (`loose`); a body whose features would
+  differ by more than 1 % stays as imported, with the `reason`. The
+  imported bodies are removed unless `keep_reference`; one that stays
+  plain is always kept, and so is one whose missing material could not be
+  added as a plain solid (its new body differs by more than 1e-4).
+- **Checked:** `difference` is the volume that is in only one of the two
+  bodies, over the body's volume.
+
+Result: `text` (the report to read) and `report`, also written to
+`report_path`:
+
+```json
+{"parameters": 53, "bodies": [
+  {"name": "Liner", "source_name": "Liner", "result": "parametric", "reason": "", "copies": 1,
+   "volume": 50358.19, "made_volume": 50358.19, "difference": 9.1e-11,
+   "features": [{"name": "Liner_Hole1", "kind": "round hole", "count": 24, "diameter": 5.0}],
+   "loose": [], "notes": []}]}
+```
+
+`result` is `parametric`, `mixed` (features and plain solids, or a
+difference above 1e-4) or `plain`. `notes` say what was tried and left,
+such as roundings that stay sharp.
+
+Not made: twisted and aerofoil vanes and other free-form walls, bodies
+without a turned base (brackets), and relations between values (a wall
+thickness is two radii). Large bodies with many cut faces take minutes.
+
+A row of vanes whose ends lie on turned faces is a pattern of bodies
+joined by a [combine](#combine); `tool_features` there names features
+whose bodies are all tools, however many they make, so that the combine
+follows the pattern's quantity:
+
+```json
+{"type": "combine", "target": "F2.b0", "tools": ["F6.b0"], "tool_features": ["F8"],
+ "operation": "join"}
+```
+
+They are bodies of the combine's own component; the target and the bodies
+in `tools` are left out; `tools` may be empty. The Combine panel keeps
+`tool_features` as it is and does not show it.
+
+Code: `core/recognize` (its README has the method),
+`core/ffi/src/parametric.rs`, `core/model/src/features/combine.rs`
+(`made_tools`); `mitcad-cli import-parametric`. Tests: `core.recognize`,
+`core/model-tests/features-solid/src/combine_tool_features_tests.rs`,
+`cli.parametric` (`tools/cli/parametric-test.cmake`).

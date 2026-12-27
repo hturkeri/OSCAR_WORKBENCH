@@ -45,6 +45,8 @@ mitcad-import-ifc = { path = "../import-ifc" }
 mitcad-import-rvt = { path = "../import-rvt" }
 # The FreeCAD .FCStd import (mitcad#775).
 mitcad-import-fcstd = { path = "../import-fcstd" }
+# Bodies without history made again as features.
+mitcad-recognize = { path = "../recognize" }
 # Version history (P12b).
 mitcad-vcs = { path = "../vcs" }
 serde.workspace = true
@@ -63,6 +65,8 @@ mitcad-ifc = { path = "../ifc" }
 mitcad-dwg = { path = "../dwg", features = ["solids"] }
 # The .3dm import (mitcad#1715): B-reps, extrusions, meshes and blocks.
 mitcad-3dm = { path = "../3dm" }
+# SpaceClaim documents (.scdoc, .scdocx, .dsco).
+mitcad-scdoc = { path = "../scdoc" }
 # The .serp import's test file with B-reps OCCT wrote (mitcad#1870).
 mitcad-serp = { path = "../serp" }
 # MitCad Cloud projects (mitcad#1957); the fake service serves mitcad-cli's

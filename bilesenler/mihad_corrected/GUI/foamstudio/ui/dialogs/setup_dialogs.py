@@ -544,9 +544,11 @@ Pressures are gauge values relative to the operating pressure (as in MSH)."""
 class BoundaryDialog(FluentDialog):
     def __init__(self, bc: BoundaryCondition, energy: bool, viscous: Viscous, parent=None,
                  fgm: bool = False, table=None, dpm=None, solid: bool = False,
-                 adjacent: str = "", shadow: str = "", solids=None, edit_solid=None):
+                 adjacent: str = "", shadow: str = "", solids=None, edit_solid=None,
+                 vof=None, radiation: bool = False):
         """`adjacent`: cell zone of the boundary; `shadow`: other side of a two-sided wall;
-        `solids()`: {name: Material} for the wall material; `edit_solid(name)` edits one."""
+        `solids()`: {name: Material} for the wall material; `edit_solid(name)` edits one;
+        `vof`: VOFModel when the multiphase model is on; `radiation`: the gas radiates."""
         super().__init__(_title(bc.zone_type), parent, buttons=("Apply", "Close"),
                          help_text=BC_HELP)
         self.bc = copy.deepcopy(bc)
@@ -556,6 +558,8 @@ class BoundaryDialog(FluentDialog):
         self.table = table
         self.dpm = dpm
         self.solid = solid
+        self.vof = None if solid else vof
+        self.radiation = radiation
         self.solids = solids or (lambda: {})
         self.edit_solid = edit_solid
         f = QFormLayout()
@@ -575,11 +579,17 @@ class BoundaryDialog(FluentDialog):
             self.tabs.setCurrentIndex(1)
         tabs = ("Radiation", "Species", "DPM", "Multiphase", "UDS")
         for t in tabs:
+            if t == "Radiation" and self.radiation:
+                self._build_radiation()
+                continue
             if t == "Species" and self.fgm:
                 self._build_species()
                 continue
             if t == "DPM" and not self.solid:
                 self._build_dpm()
+                continue
+            if t == "Multiphase" and self.vof is not None:
+                self._build_multiphase()
                 continue
             w = QLabel("Not available in this version.")
             w.setAlignment(Qt.AlignCenter)
@@ -802,10 +812,11 @@ class BoundaryDialog(FluentDialog):
         for key, label in (("rebound", "reflect"), ("stick", "trap"), ("escape", "escape"),
                            ("wall-jet", "wall-jet"), ("wall-film", "wall-film")):
             self.dpm_type.addItem(label, key)
-            if key in ("wall-jet", "wall-film"):
+            if key == "wall-jet" or key == "wall-film" and not b.is_wall:
                 item = self.dpm_type.model().item(self.dpm_type.count() - 1)
                 item.setEnabled(False)
-                item.setToolTip("Not available in the MiHAD CFD spray cloud.")
+                item.setToolTip("Not available in the MiHAD CFD spray cloud." if key == "wall-jet"
+                                else "Only for walls.")
         set_combo(self.dpm_type, cur["type"])
         f.addRow("Boundary Cond. Type", self.dpm_type)
         v.addWidget(g)
@@ -827,7 +838,9 @@ class BoundaryDialog(FluentDialog):
         v.addWidget(self.dpm_coef_box)
         v.addWidget(QLabel("reflect: normal 0 = stop, 1 = elastic; tangent 0 = stop, 1 = preserve.\n"
                            "trap: the particle stops on the zone and stays there (OpenFOAM stick).\n"
-                           "escape: the particle leaves the domain."))
+                           "escape: the particle leaves the domain.\n"
+                           "wall-film: droplets stick, spread, splash or rebound; the liquid on the\n"
+                           "wall flows and evaporates (options: Models > Discrete Phase > Wall Film)."))
         if self.dpm is None or not self.dpm.enabled:
             note = QLabel("Discrete Phase model is off: these values are used once it is on "
                           "(Models > Discrete Phase).")
@@ -849,6 +862,62 @@ class BoundaryDialog(FluentDialog):
         clip = lambda x: min(max(float(x), 0.0), 1.0)  # noqa: E731
         return {"type": self.dpm_type.currentData(), "normal": clip(self.dpm_normal.value()),
                 "tangent": clip(self.dpm_tangent.value())}
+
+    # ---------------------------------------------------------------- #
+    def _build_multiphase(self):
+        """Liquid volume fraction of an opening, contact angle of a wall (VOF)."""
+        b = self.bc
+        w = QWidget()
+        v = QVBoxLayout(w)
+        f = QFormLayout()
+        f.setLabelAlignment(Qt.AlignLeft)
+        v.addLayout(f)
+        if b.is_inlet or b.is_outlet:
+            self.vfrac = NumEdit(b.volume_fraction if b.is_inlet else b.backflow_volume_fraction)
+            f.addRow(("" if b.is_inlet else "Backflow ") + "Liquid Volume Fraction", self.vfrac)
+            v.addWidget(QLabel(f"1 = only liquid ({self.vof.liquid}), 0 = only gas "
+                               f"({self.vof.gas})."))
+        elif b.zone_type == "wall":
+            self.angle = NumEdit(b.contact_angle)
+            self.angle.setEnabled(self.vof.wall_adhesion)
+            f.addRow("Contact Angle", with_unit(self.angle, "deg"))
+            v.addWidget(QLabel("Measured inside the liquid: below 90 deg the liquid wets the wall."
+                               if self.vof.wall_adhesion else
+                               "Switch on Wall Adhesion in Models > Multiphase to use a contact "
+                               "angle."))
+        else:
+            v.addWidget(QLabel("No multiphase inputs for this boundary type."))
+        v.addStretch(1)
+        self.tabs.addTab(w, "Multiphase")
+
+    # ---------------------------------------------------------------- #
+    def _build_radiation(self):
+        """Emissivity of the zone and the temperature seen through an opening."""
+        b = self.bc
+        w = QWidget()
+        v = QVBoxLayout(w)
+        f = QFormLayout()
+        f.setLabelAlignment(Qt.AlignLeft)
+        v.addLayout(f)
+        if b.is_constraint:
+            v.addWidget(QLabel("No radiation inputs for this boundary type."))
+        else:
+            self.remis = NumEdit(b.internal_emissivity, minimum=0)
+            f.addRow("Internal Emissivity", self.remis)
+            if b.is_wall:
+                text = ("1 = black, 0 = reflects everything. The wall emits at its own "
+                        "temperature; a wall with zero heat flux emits at the temperature of the "
+                        "gas next to it and keeps the net radiation.")
+            else:
+                self.rtemp = NumEdit(b.radiation_temperature, minimum=0)
+                f.addRow("Radiation Temperature (0 = flow)", with_unit(self.rtemp, "K"))
+                text = ("Temperature of the surroundings seen through the opening. 0 uses the "
+                        "temperature of the Thermal tab.")
+            note = QLabel(text)
+            note.setWordWrap(True)
+            v.addWidget(note)
+        v.addStretch(1)
+        self.tabs.addTab(w, "Radiation")
 
     # ---------------------------------------------------------------- #
     def _build_species(self):
@@ -987,6 +1056,18 @@ class BoundaryDialog(FluentDialog):
             b.nutilda_value = self.nv.value()
         if hasattr(self, "tin"):
             b.temperature = self.tin.value()
+        if hasattr(self, "remis"):
+            b.internal_emissivity = min(max(self.remis.value(), 0.0), 1.0)
+        if hasattr(self, "rtemp"):
+            b.radiation_temperature = max(self.rtemp.value(), 0.0)
+        if hasattr(self, "vfrac"):
+            value = min(max(self.vfrac.value(), 0.0), 1.0)
+            if b.is_inlet:
+                b.volume_fraction = value
+            else:
+                b.backflow_volume_fraction = value
+        if hasattr(self, "angle"):
+            b.contact_angle = min(max(self.angle.value(), 0.0), 180.0)
         if hasattr(self, "fmean"):
             b.mixture_fraction = min(max(self.fmean.value(), 0.0), 1.0)
             b.mixture_variance = max(self.fvar.value(), 0.0)

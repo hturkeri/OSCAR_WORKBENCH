@@ -1,0 +1,7 @@
+FGMSprayThermo.C
+fgmSprayCloud.C
+fgmLaw2Evaporation.C
+fgmWallFilm.C
+FgmWallFilmModel.C
+
+LIB = $(FOAM_USER_LIBBIN)/libfgmLagrangian

@@ -113,7 +113,7 @@ def read_fo_header(case: Path, fo: str, fname: str) -> list[str]:
     return []
 
 
-def display_value(rep: dict, vals: list[float], model: dict, incompressible: bool) -> float:
+def display_value(rep: dict, vals: list[float], model: dict, incompressible: bool, vof: bool = False) -> float:
     """FoamStudio mainwindow._report_display_value."""
     density = _density(model)
     if rep.get("kind") == "force":
@@ -127,6 +127,8 @@ def display_value(rep: dict, vals: list[float], model: dict, incompressible: boo
     if rep.get("quantity") == "p" and rep.get("operation") not in ("integral",):
         if incompressible:
             return v * density
+        if vof:                                 # interFoam basıncı zaten göreli (gauge), Pa
+            return v
         return v - float((model.get("general") or {}).get("operating_pressure", 101325.0))
     return v
 
@@ -142,7 +144,8 @@ def _density(model: dict) -> float:
 
 
 def collect_metrics(case: Path, model: dict, solver: str, extract: list | None = None, log=lambda s: None) -> dict:
-    incompressible = solver in ("simpleFoam", "pimpleFoam") or (
+    vof = solver == "interFoam"
+    incompressible = not vof and (solver in ("simpleFoam", "pimpleFoam") or
         not (model.get("models") or {}).get("energy") and (model.get("general") or {}).get("solver_type") != "density-based")
     out: dict = {}
     for rep in model.get("reports", []) or []:
@@ -155,7 +158,7 @@ def collect_metrics(case: Path, model: dict, solver: str, extract: list | None =
             if vals is None:
                 log(f"UYARI: rapor '{rep['name']}' için postProcessing/{fo} verisi yok")
                 continue
-            pieces.append((fo, display_value(rep, vals, model, incompressible)))
+            pieces.append((fo, display_value(rep, vals, model, incompressible, vof)))
         if len(pieces) == 1:
             out[re.sub(r"\W", "_", rep["name"])] = pieces[0][1]
         else:

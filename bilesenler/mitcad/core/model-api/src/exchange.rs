@@ -997,6 +997,16 @@ impl<K: Kernel> ExchangeOps<K> for Document<K> {
         }
         let mut result =
             json!({"path": command.path, "format": format.as_str(), "bodies": exported.bodies});
+        if format == ExportFormat::Step {
+            // The faces named by selection sets, and the names that reach no
+            // face.
+            if !exported.named_faces.is_empty() {
+                result["named_faces"] = super::named_faces::exported_json(&exported.named_faces);
+            }
+            if !exported.warnings.is_empty() {
+                result["warnings"] = json!(exported.warnings);
+            }
+        }
         if format == ExportFormat::ThreeMf {
             // Each body's mesh, and the bodies left out (mitcad#13).
             result["meshes"] = exported

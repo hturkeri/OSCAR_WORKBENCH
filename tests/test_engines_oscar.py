@@ -399,6 +399,9 @@ def test_dat_parsing_and_display(tmp_path):
     assert display_value({"operation": "mass-flow-rate"}, [-0.5], model, True) == pytest.approx(0.6)
     assert display_value({"quantity": "p", "operation": "area-weighted-average"}, [10.0], model, True) == pytest.approx(12.0)
     assert display_value({"quantity": "p", "operation": "area-weighted-average"}, [101000.0], model, False) == pytest.approx(1000.0)
+    # interFoam (VOF): basınç göreli, debi karışım akısından (rhoPhi)
+    assert display_value({"quantity": "p", "operation": "max"}, [8500.0], model, False, vof=True) == 8500.0
+    assert display_value({"operation": "mass-flow-rate"}, [-0.5], model, False, vof=True) == 0.5
     assert display_value({"quantity": "U", "operation": "max"}, [3, 4, 0], model, True) == pytest.approx(5.0)
     assert display_value({"kind": "force", "direction": [0, 2, 0]}, [1, 2, 3], model, True) == pytest.approx(2.0)
     assert fo_names({"name": "a b", "kind": "surface", "surfaces": ["x", "y"]}) == [("a_b__x", "x"), ("a_b__y", "y")]

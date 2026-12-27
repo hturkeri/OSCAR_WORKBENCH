@@ -57,6 +57,7 @@ class ViewerPrefs:
     max_draw_faces: int = MAX_DRAW_FACES  # big meshes: more drawn polygons than this -> decimated static display
 
     GROUP = "viewer"
+    OLD_BG = ("#CCD3E3", "#FFFFFF")  # default background before the light-blue gradient
 
     @classmethod
     def load(cls, qs=None):
@@ -81,6 +82,8 @@ class ViewerPrefs:
                 continue
             setattr(p, f.name, val)
         qs.endGroup()
+        if (p.bg1.upper(), p.bg2.upper()) == cls.OLD_BG:  # saved while this was the default: follow the new default
+            p.bg1, p.bg2 = cls().bg1, cls().bg2
         p.sanitize()
         return p
 

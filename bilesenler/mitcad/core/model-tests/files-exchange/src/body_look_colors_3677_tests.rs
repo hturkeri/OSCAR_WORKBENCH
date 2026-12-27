@@ -37,6 +37,7 @@ fn body(name: &str, color: Option<[f64; 3]>) -> ImportBody<MockShape> {
         color,
         shape: MockShape::imported(name, 6),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }
 }
 

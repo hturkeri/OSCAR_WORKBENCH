@@ -713,6 +713,10 @@ pub const QUERY_PURPOSES: &[(&str, &str)] = &[
         "Lists the selection sets with their members.",
     ),
     (
+        "named_faces",
+        "Lists the names that selection sets give to faces, with whether each finds its faces now.",
+    ),
+    (
         "print_service_check",
         "Tells which bodies may be sent to a print service: a body placed by a library component whose license forbids printing is not printable, and the answer says why.",
     ),

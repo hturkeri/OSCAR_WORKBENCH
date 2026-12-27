@@ -149,6 +149,8 @@ pub mod glued_join;
 pub mod symmetry_check;
 // Vertex chamfers: corners of a solid cut off (mitcad#3943).
 pub mod vertex_chamfer;
+// SpaceClaim documents (.scdoc, .scdocx, .dsco).
+mod scdoc;
 
 use std::sync::Arc;
 
@@ -161,7 +163,8 @@ use mitcad_model::datum::{
     CurveGeometry, PathParameter, PathPoint, SurfaceGeometry, SurfacePoint, Vec3,
 };
 use mitcad_model::exchange::{
-    ExportBody, ExportFormat, ExportOptions, FaceColor, LengthUnit, ReadOptions, StepSchema,
+    ExportBody, ExportFormat, ExportOptions, FaceColor, FaceLabel, LengthUnit, ReadOptions,
+    StepSchema,
 };
 use mitcad_model::topo::FaceBoundaryRef;
 use mitcad_model::{BodyKind, ImportBody};
@@ -641,6 +644,9 @@ impl Kernel for OcctKernel {
         path: &str,
         options: &ReadOptions,
     ) -> Result<Vec<ImportBody<Self::Shape>>, KernelError> {
+        if mitcad_scdoc::is_scdoc_path(path) {
+            return scdoc::read_bodies(self, path);
+        }
         let mut list = shape::ffi::new_shape_list();
         let infos =
             exchange::ffi::read_file(path, options.unit_mm, list.pin_mut()).map_err(failed)?;
@@ -657,6 +663,14 @@ impl Kernel for OcctKernel {
                     .map(|f| FaceColor {
                         face: f.face,
                         color: f.color,
+                    })
+                    .collect(),
+                face_names: info
+                    .face_names
+                    .into_iter()
+                    .map(|f| FaceLabel {
+                        face: f.face,
+                        name: f.name,
                     })
                     .collect(),
             })
@@ -2880,6 +2894,10 @@ impl Kernel for OcctKernel {
         keep_assembly: bool,
     ) -> Result<mitcad_model::exchange::FileRead<Self::Shape>, KernelError> {
         use mitcad_model::exchange::{FileRead, ImportAssembly, ImportInstance, ImportPart};
+        // Every component a SpaceClaim document places, once too.
+        if keep_assembly && mitcad_scdoc::is_scdoc_path(path) {
+            return scdoc::read_design(path).map(FileRead::Design);
+        }
         let step = ExportFormat::of_path(path) == Some(ExportFormat::Step);
         if !step {
             return self.read_file(path, options).map(FileRead::Bodies);
@@ -2902,6 +2920,14 @@ impl Kernel for OcctKernel {
                     .map(|f| FaceColor {
                         face: f.face,
                         color: f.color,
+                    })
+                    .collect(),
+                face_names: info
+                    .face_names
+                    .into_iter()
+                    .map(|f| FaceLabel {
+                        face: f.face,
+                        name: f.name,
                     })
                     .collect(),
             })
