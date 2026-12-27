@@ -225,9 +225,10 @@ impl Recogniser for FreeForms {
         own: &[usize],
         partial: bool,
     ) -> Result<Option<Proposal>, String> {
-        let free = own
-            .iter()
-            .any(|&i| lump.shape.faces[i].surface == Surface::Other);
+        // A sliver is no free-form wall.
+        let free = own.iter().any(|&i| {
+            lump.shape.faces[i].surface == Surface::Other && !crate::turned::sliver(&lump.shape, i)
+        });
         if partial || !free {
             return Ok(None);
         }
