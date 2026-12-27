@@ -249,6 +249,21 @@ pub fn own_axis(shape: &Shape, faces: &[usize]) -> Option<(Axis, f64)> {
     }))
 }
 
+/// The area of the flat faces square to an axis: a plane across the axis
+/// is turned about it as a cylinder along it is (the ends of a ring, the
+/// faces of a plate a turned body stands in).
+pub fn square_to(shape: &Shape, faces: &[usize], axis: &Axis) -> f64 {
+    faces
+        .iter()
+        .map(|&i| &shape.faces[i])
+        .filter(|f| {
+            matches!(f.surface, Surface::Plane { normal, .. }
+                if norm(crate::geom::cross(normal, axis.dir)) < crate::geom::ANGULAR)
+        })
+        .map(|f| f.area)
+        .sum()
+}
+
 /// Of turned faces' axes and areas, the line with the most area about it.
 fn most_turned(faces: impl Iterator<Item = (Axis, f64)>) -> Option<(Axis, f64)> {
     let mut axes: Vec<(Axis, f64)> = Vec::new();
@@ -295,7 +310,8 @@ impl Bench {
             return None;
         }
         let shape = &lump.shape;
-        let (axis, area) = own_axis(shape, own)?;
+        let (axis, round) = own_axis(shape, own)?;
+        let area = round + square_to(shape, own, &axis);
         let all: f64 = own.iter().map(|&i| shape.faces[i].area).sum();
         if axis.same_line(self.frame.axis.origin, self.frame.axis.dir) || area < 0.2 * all {
             crate::convert::trace(&format!(
@@ -816,6 +832,20 @@ mod tests {
         assert!(axis.same_line(swirler.origin, swirler.dir));
         assert_eq!(area, 60.0);
         assert!(most_turned(std::iter::empty()).is_none());
+    }
+
+    #[test]
+    fn a_flat_face_across_an_axis_is_turned_about_it() {
+        // A block 10 x 8 x 1: the two faces across z are 80 each.
+        let shape = crate::plan::base::block([0.0; 3], [10.0, 8.0, 1.0]);
+        let all: Vec<usize> = (0..shape.faces.len()).collect();
+        let z = Axis::new([3.0, 3.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!((square_to(&shape, &all, &z) - 160.0).abs() < 1e-12);
+        let x = Axis::new([0.0; 3], [-1.0, 0.0, 0.0]);
+        assert!((square_to(&shape, &all, &x) - 16.0).abs() < 1e-12);
+        // No face is square to a slanted line.
+        let slanted = Axis::new([0.0; 3], [1.0, 1.0, 0.0]);
+        assert_eq!(square_to(&shape, &all, &slanted), 0.0);
     }
 
     #[test]
