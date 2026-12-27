@@ -338,6 +338,7 @@ fn run() -> Result<(), String> {
         Some(mitcad_recognize::fillet_seconds() as f64)
     };
     let name = out.file_name().unwrap().to_string_lossy().into_owned();
+    options.file = step.file_stem().map(|s| s.to_string_lossy().into_owned());
     let mut server = open(&cli, &folder, &name, limit)?;
     if let Some(plane) = section {
         let v: Vec<f64> = plane

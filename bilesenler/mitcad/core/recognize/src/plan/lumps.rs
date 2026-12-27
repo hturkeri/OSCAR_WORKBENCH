@@ -174,13 +174,31 @@ pub fn difference(
 /// body unexplained than that one. What a lump without a tool leaves
 /// stays: this stage has no tool for it, and one that would fill it
 /// (`fill_lumps`) is no simpler plan.
+/// Likewise once its tools cost as much as that plan's
+/// ([`Lab::only_cheaper`]).
 fn simpler(lab: &Lab, plan: &Plan) -> Result<(), String> {
     match lab.simpler() {
         Some(left) if plan.unrecognised() > left => Err(format!(
             "no simpler plan: {:.4} mm3 would be left",
             plan.unrecognised()
         )),
-        _ => Ok(()),
+        _ => match lab.cheaper() {
+            // Rows that belong together become one in the end
+            // ([`rows::merge`]): what they cost then is what counts.
+            Some(cost) if plan.cost() >= cost => {
+                let mut merged = plan.clone();
+                super::rows::merge(&mut merged);
+                if merged.cost() >= cost {
+                    Err(format!(
+                        "no simpler plan: its tools cost {} already, of {cost}",
+                        merged.cost()
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Ok(()),
+        },
     }
 }
 

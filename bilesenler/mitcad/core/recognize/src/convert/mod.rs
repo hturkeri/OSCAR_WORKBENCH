@@ -48,6 +48,10 @@ pub struct Options {
     pub body_seconds: f64,
     /// Told where the conversion is; may stop it.
     pub progress: Option<Progress>,
+    /// The name of the file the bodies were imported from, without its
+    /// folder and ending: a file of one body that has no name of its own
+    /// names it (`names::body_label`).
+    pub file: Option<String>,
 }
 
 /// Material in only one of two bodies. Bodies whose volumes, areas and
@@ -146,10 +150,13 @@ pub fn convert_planned(
         ..Report::default()
     };
     let start = lab.mark();
-    let all: Vec<BodyInfo> = lab
-        .bodies()?
+    let solids: Vec<BodyInfo> = lab.bodies()?.into_iter().filter(|b| b.solid).collect();
+    if solids.len() == 1 {
+        lab.file = options.file.as_deref().and_then(names::given_name);
+    }
+    let all: Vec<BodyInfo> = solids
         .into_iter()
-        .filter(|b| b.solid && (options.bodies.is_empty() || options.bodies.contains(&b.uid)))
+        .filter(|b| options.bodies.is_empty() || options.bodies.contains(&b.uid))
         .collect();
     if all.is_empty() {
         return Err("the design has no solid bodies to convert".to_owned());
@@ -653,7 +660,21 @@ fn pushed(
         // First with its roundings on, as arcs of the outline; then, where
         // that leaves some of the body, with them off.
         for on in [true, false] {
-            match lab.phase("plan", |lab| plan::plan_along(lab, &info.uid, d, on)) {
+            // A plan that explains the whole body is there: one along
+            // another direction is only taken if it does so with less
+            // ([`Plan::better`]), so its reading ends once it leaves
+            // more or its tools cost as much.
+            let whole = best
+                .as_ref()
+                .filter(|b| b.unrecognised() < 1e-4 * b.volume)
+                .map(|b| (b.unrecognised() + 1e-3 * b.volume, b.cost()));
+            let read = |lab: &mut Lab| match whole {
+                Some((left, cost)) => {
+                    lab.only_cheaper(left, cost, |lab| plan::plan_along(lab, &info.uid, d, on))
+                }
+                None => plan::plan_along(lab, &info.uid, d, on),
+            };
+            match lab.phase("plan", read) {
                 Ok(p) => {
                     trace(&format!(
                         "{}: along {d:?} ({share:.2} of its area): {} areas, {} rows, {} left of {} mm3",
@@ -673,8 +694,11 @@ fn pushed(
                     }
                 }
                 Err(e) => {
-                    trace(&format!("{}: along {d:?}: {e}", info.name));
-                    if best.is_none() {
+                    trace(&format!(
+                        "{}: along {d:?} ({share:.2} of its area): {e}",
+                        info.name
+                    ));
+                    if best.is_none() && e != plan::AS_KEPT {
                         *reason = e;
                     }
                 }
@@ -717,7 +741,9 @@ pub fn body(
             .map_or(true, |p| p.unrecognised() > 1e-4 * p.volume)
             && !lab.out_of_time()
         {
-            let label = names::given_name(&info.name).unwrap_or_else(|| "Tube".to_owned());
+            let label = names::given_name(&info.name)
+                .or_else(|| lab.file.clone())
+                .unwrap_or_else(|| "Tube".to_owned());
             if let Some(uid) = crate::tools::tube::body(lab, names, labels, &label, info, shape, r)
             {
                 return Ok(uid);
@@ -737,7 +763,7 @@ pub fn one(
     engine: Option<&Axis>,
     r: &mut BodyReport,
 ) -> Result<String, String> {
-    let label = body_label(info, plan, engine, labels);
+    let label = body_label(info, plan, engine, labels, lab.file.as_deref());
     labels.push(label.clone());
     r.name = label.clone();
     let rows = row_labels(plan);
