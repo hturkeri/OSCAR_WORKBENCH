@@ -103,8 +103,11 @@ in `RECOGNISERS` is its turn.
 ## Names
 
 Parameters are `<body>_<row>_<value>`: `Liner_Outer_Hole2_D`, `…_N`,
-`…_X`, `…_Angle`. The body's name is the file's; a body without one is
-named after its form (Liner, Swirler, Diffuser, Deflector, …). In a
+`…_X`, `…_Angle`. The body's name is the one it has in the file. A body
+without one (`Solid1`, `Body2`: what systems call bodies on their own)
+that is the file's only body is named after the file where that is a
+name (`Options::file`: `rig_duct.stp` gives `rig_duct`); else it
+is named after its form (Liner, Swirler, Diffuser, Deflector, …). In a
 sketch `…_X1`, `…_R1` and so on are its distances along and off the axis;
 equal ones share a parameter.
 
@@ -130,9 +133,40 @@ are named jets. Nothing but the name follows from it.
   of the body's area that is an end across it or a wall along it); the
   profile is what the walls along the direction enclose, each area kept by
   the share of material a trial extrude of it finds. The best plan over
-  the turned axes and up to three directions wins (`convert::best_plan`).
+  the turned axes and up to three directions wins (`convert::best_plan`):
+  among plans that explain the whole body the one whose tools cost least
+  (`Plan::cost`), so an L bracket is its L with two rows of holes and not
+  a plate with a vane on it. Once one direction has explained the whole
+  body, another is read only as far as it can still win
+  (`Lab::only_cheaper`): its reading ends when it leaves more than that
+  plan or when its tools, with the rows that belong together counted as
+  one (`rows::merge`), cost as much, and no lump is read as a body of
+  its own. A direction is not read a second time with its roundings off
+  when none came off (`plan::AS_KEPT`): it is the body that was read
+  with them on. And faces that could not be taken off a document are not
+  tried again on the same document (`Lab::feature`, by the state of the
+  timeline and the definition; only where no time was set that could
+  have ended the call): the directions across a turned axis try the
+  same arcs of its outline as roundings, 33 s each on a duct with an
+  injector. That part took 204 s with the three directions read in
+  full, 79 s so.
   It builds as a fixed plane, a dimensioned outline and an extrude by
   `<Body>_H`; holes, pockets and pads on it are lumps as on a turned base.
+- **Where a pushed base begins and ends** (`base::stretch`,
+  `base::levels`). A footprint is pushed as far as the body goes, or,
+  where its widest area holds most of the body without being filled
+  from end to end, over a stretch of its own. That stretch was only
+  looked for from one end of the body, as far as the area's share times
+  the length, and taken where it was filled wholly (a plate under its
+  pins). Where neither end gives one, the flat faces across the
+  direction of a tenth of the area or more part the length (the places
+  the body's section changes at), the area's share is measured in each
+  part, and the base goes from the first part that is mostly material
+  to the last, where that stretch is itself mostly material. A square
+  duct that goes on as a narrower pipe and has a wall across it is then
+  the duct from its first end to its last: the pipe and its cone are a
+  turned boss joined on the duct's end, not a ring cut out of a base as
+  long as duct and pipe together, and the wall is taken out of the duct.
 - **A prism's profile.** First from the lump's own faces seen along the
   direction they share, or across the two flat sides of a plate; where
   that makes no tool, from what a plane across a direction cuts of the
@@ -152,7 +186,14 @@ are named jets. Nothing but the name follows from it.
   volume is one lump of the sector, turned about the swirler's axis with
   the vanes missing from it; in the metal it is a ring with a row of
   slots. Such a lump is read as a body: its own axis is the line most
-  of its own turned area is about (not the body's); the meridian curves
+  of its own turned area is about (not the body's), and it is read so
+  where a fifth of its own area is turned about that line, the flat
+  faces square to it counted with the cylinders, cones and tori about
+  it (`refine::square_to`): a plane across an axis is turned about it.
+  Without them the wall between the plenum and the chamber of a test
+  section, a plate with the injector in its middle, was no body of its
+  own for its two large flat faces, its turned tool missed the slots,
+  and the body stayed as imported. The meridian curves
   of its faces about that axis part the plane into areas; each area's
   share is the lump's part of the room the lump can be in (beside the
   base where it adds; where it takes away, the areas of the base's
@@ -190,6 +231,22 @@ are named jets. Nothing but the name follows from it.
   the common volume where a cut fails on a seam), and where none gives
   a number, the largest of the relative differences of volume, area and
   centre.
+- **A tool kept to the areas its lump lies in** (`Profile::part`). A
+  prism between turned walls is pushed past them and kept to the ring
+  of areas the lumps are in (`… ends`). Where that ring is several areas
+  apart (two rows of slots at two places along a group's axis) the tool
+  is first tried kept to those the middles of its lump's faces lie in,
+  so each row's clip is drawn of its own area alone: 5 values where the
+  whole ring had 21.
+- **Slivers** (`turned::sliver`). A face of less than 1e-4 of its
+  lump's area is what a modeller left where two features met a hair
+  apart (a free-form strip two thousandths of a millimetre wide along
+  a slot's wall). It does not tell the direction a lump's faces run
+  along, is no wall of a prism's outline and does not make its lump a
+  free form. Each of twelve such slots was a stored solid before
+  (tier `frozen`), and a section and a loft were tried on the whole
+  wall first. What the tool leaves of the sliver is measured like all
+  else, in the trial and in the check of the whole body.
 - **Equal lumps that are no turn of one another** (mirrored, as the two
   flanges of a half casing) are sorted apart (`refine::kinds`): equal
   volume, area and distance from the axis is not yet a row.
@@ -608,8 +665,9 @@ the n longest with the phases they are in).
   while many times slower), one by one where several fail. Every later
   recompute of the design gains as much, the delete of the imported bodies
   first of all.
-- **A base tried once**: the limits 0.5, 0 and 1 of `plan_inner` often
-  fill the same areas; an attempt that would repeat one is left out.
+- **A base tried once**: the limits 0.5, 0 and 1 of `plan_inner` and of
+  `plan_along_inner` often fill the same areas; an attempt that would
+  repeat one is left out.
 - **Lumps** are grouped by volume, area, place and number of faces before
   their shapes are read; the first of equal ones is read and traced
   (`plan/lumps.rs`, `read`), since only it is asked for its tools. The
@@ -956,6 +1014,18 @@ tier, a note), never a silent loss: the check measures every body.
   meridian area lies between them (a leaned strut between two cones needs
   an extrude up to the walls); a `_Lean` for a direction neither along
   nor square to the axis (such a prism is built on a fixed plane).
+- **A pushed base in pieces**: where a body is read as pushed across
+  its length, a duct with a wall across it is two outlines and so two
+  bodies until the passages through the wall join them; such a plan
+  built as separate bodies and the body stayed as imported. It is no
+  longer taken where the direction along the duct explains the body
+  with tools that cost less, and was not repaired.
+- **The wall of a test section as a plate**: the wall between plenum
+  and chamber is part of the injector's turned group, a disc as wide as
+  the duct's diagonal that the duct itself bounds. Its thickness is the
+  two positions `…_Group<n>_X<i>` it lies between, not a value of its
+  own, and the plenum's and the chamber's lengths follow from them and
+  `<Body>_H`.
 - **Sketches the solver takes no dimensions for** (some turning ducts and
   aerofoil sections; tier `undimensioned`).
 - **Relations the file does not tell**: a wall thickness is two radii

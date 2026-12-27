@@ -374,6 +374,52 @@ pub fn extruded_frame(
     Some((frame, curves, known, (s + t0, s + t1)))
 }
 
+/// Where the flat faces of a body square to a frame's axis stand along
+/// it, those of at least `least` area, in order.
+pub fn levels(shape: &Shape, frame: &Frame, least: f64) -> Vec<f64> {
+    let d = frame.axis.dir;
+    let mut out: Vec<f64> = shape
+        .faces
+        .iter()
+        .filter(|f| f.area >= least)
+        .filter_map(|f| match f.surface {
+            Surface::Plane { origin, normal } if norm(cross(normal, d)) < ANGULAR => {
+                Some(dot(sub(origin, frame.axis.origin), d))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out.dedup_by(|a, b| (*a - *b).abs() < 10.0 * LINEAR);
+    out
+}
+
+/// The stretch of the direction a footprint is pushed along that is the
+/// base's. `cuts` part the body's length (flat faces across the
+/// direction), `filled[k]` is the share of material in the footprint's
+/// widest area between `cuts[k]` and `cuts[k + 1]`. The base goes from
+/// the first part that is mostly material to the last, by the limit an
+/// area across the direction is the base's by, where that is not the
+/// whole length and is itself mostly material: a duct that goes on as a
+/// narrower pipe and has a wall across it is the duct from its first
+/// end to its last, the pipe a feature on its end and the wall one
+/// taken out of it.
+pub fn stretch(cuts: &[f64], filled: &[f64]) -> Option<(f64, f64)> {
+    if cuts.len() != filled.len() + 1 {
+        return None;
+    }
+    let first = filled.iter().position(|f| *f >= 0.5)?;
+    let last = filled.iter().rposition(|f| *f >= 0.5)?;
+    if first == 0 && last + 1 == filled.len() {
+        return None;
+    }
+    let (lo, hi) = (cuts[first], cuts[last + 1]);
+    let material: f64 = (first..=last)
+        .map(|k| filled[k] * (cuts[k + 1] - cuts[k]))
+        .sum();
+    (material >= 0.5 * (hi - lo)).then_some((lo, hi))
+}
+
 /// The shares of material in the areas of a shadow, each pushed along the
 /// frame's axis as far as the body goes.
 pub fn extruded_shares(
@@ -508,6 +554,32 @@ pub(crate) fn block(lo: Vec3, hi: Vec3) -> Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stretch_is_the_base_where_the_footprint_is_material() {
+        // A pipe, a duct, a wall across it, the duct again.
+        let cuts = [-230.0, -150.0, 0.0, 6.0, 90.0];
+        assert_eq!(stretch(&cuts, &[0.1, 1.0, 0.0, 1.0]), Some((-150.0, 90.0)));
+        // A plate under its pins.
+        assert_eq!(stretch(&[0.0, 2.0, 12.0], &[1.0, 0.0]), Some((0.0, 2.0)));
+        // Material all along, or none: no stretch of its own.
+        assert_eq!(stretch(&[0.0, 5.0, 9.0], &[0.9, 0.8]), None);
+        assert_eq!(stretch(&[0.0, 5.0, 9.0], &[0.2, 0.3]), None);
+        // Two thin plates far apart are no base between them.
+        assert_eq!(
+            stretch(&[-5.0, 0.0, 1.0, 100.0, 101.0], &[0.0, 1.0, 0.0, 1.0]),
+            None
+        );
+        assert_eq!(stretch(&[0.0, 1.0], &[1.0, 1.0]), None);
+    }
+
+    #[test]
+    fn levels_are_where_the_large_flat_faces_across_the_axis_stand() {
+        let shape = block([0.0; 3], [10.0, 8.0, 3.0]);
+        let frame = Frame::new(Axis::new([0.0; 3], [0.0, 0.0, 1.0]));
+        assert_eq!(levels(&shape, &frame, 50.0), vec![0.0, 3.0]);
+        assert!(levels(&shape, &frame, 100.0).is_empty());
+    }
 
     #[test]
     fn a_plate_is_pushed_along_any_of_its_sides() {

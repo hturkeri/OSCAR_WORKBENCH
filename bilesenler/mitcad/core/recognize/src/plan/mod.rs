@@ -98,7 +98,13 @@ pub fn plan(lab: &mut Lab, body: &str, axis: Axis, keep: bool) -> Result<Plan, S
     result
 }
 
-/// The plan of a body that is a profile pushed along a direction.
+/// Why a body is not read along a direction with its roundings off: none
+/// came off, so it is the body that was read with them on.
+pub const AS_KEPT: &str = "no rounding came off: the body is as it was read with them on";
+
+/// The plan of a body that is a profile pushed along a direction. With
+/// `keep` first: without it a body that has no rounding to take off is
+/// not read again ([`AS_KEPT`]).
 pub fn plan_along(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Result<Plan, String> {
     let start = lab.mark();
     let result = plan_along_inner(lab, body, d, keep);
@@ -676,9 +682,13 @@ pub fn plan_along_inner(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Resul
     let roundings = if keep {
         Vec::new()
     } else {
-        lab.phase("plan.roundings", |lab| {
+        let off = lab.phase("plan.roundings", |lab| {
             dressup_off::take_off(lab, body, &mut shape, &middle)
-        })?
+        })?;
+        if off.is_empty() {
+            return Err(AS_KEPT.to_owned());
+        }
+        off
     };
     lab.phase("plan.trace", |lab| lab.trace(body, &mut shape, &middle))?;
     let volume = lab.volume(body)?;
@@ -745,13 +755,51 @@ pub fn plan_along_inner(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Resul
                 .unwrap_or(at)
         };
         let thick = shares[widest] * length;
+        let mut spans: Vec<(f64, f64)> = Vec::new();
         for (lo, hi) in [(from, level(from + thick)), (level(to - thick), to)] {
             let filled = lab.phase("plan.shares", |lab| {
                 base::extruded_share(lab, body, &frame, (lo, hi), &arrangement, &known, widest)
             })?;
-            if filled < 1.0 - 1e-4 {
-                continue;
+            if filled >= 1.0 - 1e-4 {
+                spans.push((lo, hi));
+                break;
             }
+        }
+        // Not filled from an end of the body: between the flat faces
+        // across the direction (those of a tenth of the area or more:
+        // where the body's section changes), the stretch from the first
+        // part that is mostly material to the last.
+        if spans.is_empty() {
+            let least = 0.1 * arrangement.areas[widest].area;
+            let mut cuts = vec![from];
+            cuts.extend(
+                base::levels(&shape, &frame, least)
+                    .into_iter()
+                    .filter(|t| *t > from + CLEAR && *t < to - CLEAR),
+            );
+            cuts.push(to);
+            if (3..=9).contains(&cuts.len()) {
+                let mut filled = Vec::new();
+                for w in cuts.windows(2) {
+                    filled.push(lab.phase("plan.shares", |lab| {
+                        base::extruded_share(
+                            lab,
+                            body,
+                            &frame,
+                            (w[0], w[1]),
+                            &arrangement,
+                            &known,
+                            widest,
+                        )
+                    })?);
+                }
+                crate::convert::trace(&format!(
+                    "  along {d:.3?} the widest area is filled {filled:.4?} between {cuts:.3?}"
+                ));
+                spans.extend(base::stretch(&cuts, &filled));
+            }
+        }
+        if let Some((lo, hi)) = spans.first().copied() {
             let mark = lab.mark();
             let attempt = attempt_along(
                 lab,
@@ -783,9 +831,10 @@ pub fn plan_along_inner(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Resul
                     "  pushed along {d:.3?} from {lo:.3} to {hi:.3}: {e}"
                 )),
             }
-            break;
         }
     }
+    // The areas tried as the base: another limit often gives the same.
+    let mut tried: Vec<Vec<usize>> = Vec::new();
     for limit in [0.5, 0.0, 1.0] {
         if limit != 0.5 && !mixed {
             break;
@@ -795,9 +844,10 @@ pub fn plan_along_inner(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Resul
             .copied()
             .filter(|&i| shares[i] >= 1.0 - 1e-5 || shares[i] >= limit)
             .collect();
-        if filled.is_empty() {
+        if filled.is_empty() || tried.contains(&filled) {
             continue;
         }
+        tried.push(filled.clone());
         let mark = lab.mark();
         let attempt = attempt_along(
             lab,

@@ -2412,6 +2412,100 @@ def cross_drilled_tee():
                        "hole D=4 along Y that meets it")
 
 
+# ---------------------------------------------------------- test sections
+
+def _injector_slots(n, x0, x1, r_in, r_out, width, offset, nick=None):
+    """Flat-walled slots through the wall of an injector's tip about X:
+    boxes from x0 to x1, `width` wide, their middle `offset` beside the
+    radial line, from inside r_in to beyond r_out. nick: the radius at
+    which one wall has a nick 0.004 mm long and 0.002 mm deep, drawn as
+    a spline, as two features that met a hair apart leave it: a sliver
+    of a free-form face in every slot."""
+    lo, hi, far = offset - width / 2, offset + width / 2, r_out + 3.0
+    if nick is None:
+        box = cq.Solid.makeBox(x1 - x0, far - r_in, width, V(x0, r_in, lo))
+        return polar(box, n)
+    e = 0.002
+    pts = [V(x0, r_in, lo), V(x0, far, lo), V(x0, far, hi),
+           V(x0, nick + e, hi), V(x0, nick - e, hi), V(x0, r_in, hi)]
+    edges = [cq.Edge.makeLine(pts[i], pts[(i + 1) % 6]) for i in range(6)]
+    edges[3] = cq.Edge.makeSpline([pts[3], V(x0, nick, hi + e), pts[4]])
+    wire = cq.Wire.assembleEdges(edges)
+    return polar(cq.Solid.extrudeLinear(wire, [], V(x1 - x0, 0, 0)), n)
+
+
+def _duct(x0, x1, y, z, at=(0.0, 0.0)):
+    """A rectangular duct along X, y wide and z high, centred on `at`."""
+    return cq.Solid.makeBox(x1 - x0, y, z,
+                            V(x0, at[0] - y / 2, at[1] - z / 2))
+
+
+@case("M")
+def flowvol_test_section():
+    w, n_tip, n_wall = 130.0, 8, 12
+    plenum = cut(_duct(-150, 0, w, w), tube(-2, 0, 0, 22))
+    chamber = cut(_duct(6, 90, w, w), tube(6, 24, 0, 18))
+    inlet = rev([(-230, 0), (-230, 20), (-175, 20), (-150, 40), (-150, 0)])
+    # The injector's passages: a bore that widens into a cavity in the
+    # tip, and an annulus round it that ends in the wall.
+    core = rev([(-2, 0), (-2, 5), (12, 5), (14, 10), (20, 10), (20, 0)])
+    annulus = tube(-2, 9, 12, 15)
+    slots = _injector_slots(n_tip, 15, 19, 8, 18, 2.5, 4.25) + \
+        _injector_slots(n_wall, 6, 9, 13.5, 18, 2.0, 3.0, nick=16.5)
+    s = fuse(plenum, [inlet, chamber, core, annulus] + slots)
+    return dict(bodies=[("Air", s)],
+                params=dict(duct=[w, w], plenum_x=[-150, 0], wall_x=[0, 6],
+                            chamber_x=[6, 90], land=dict(r=22, x=[-2, 0]),
+                            inlet=dict(pipe_d=40, pipe_x=[-230, -175],
+                                       cone_x=[-175, -150], cone_d=80),
+                            tip=dict(r=18, x=[6, 24]), bore_d=10,
+                            cavity=dict(r=10, x=[14, 20]),
+                            annulus_r=[12, 15], n_tip_slots=n_tip,
+                            tip_slot=dict(x=[15, 19], width=2.5, offset=4.25),
+                            n_wall_slots=n_wall,
+                            wall_slot=dict(x=[6, 9], width=2.0, offset=3.0,
+                                           sliver_at_r=16.5)),
+                expect="the flow volume of a test section: a square duct "
+                       "pushed along X from the plenum's start to the "
+                       "chamber's end; the inlet pipe and its cone, a "
+                       "revolve joined on the duct's end; the wall "
+                       "between plenum and chamber with the injector "
+                       "that stands in the chamber, one body turned about "
+                       "X and cut from the duct, from which the slots of "
+                       "the tip (pattern N=8) and of the wall (pattern "
+                       "N=12) are missing: flat-walled, pushed along X. "
+                       "A wall of each of the 12 has a sliver of a "
+                       "free-form face (0.004 mm long), which is no wall "
+                       "of the slot's outline")
+
+
+@case("M")
+def flowvol_test_section_stack():
+    y, z, n, at = 100.0, 70.0, 6, (10.0, 0.0)
+    move = V(0, at[0], at[1])
+    plenum = _duct(-120, 0, y, z)
+    chamber = cut(_duct(5, 100, y, z), tube(5, 20, 0, 14).translate(move))
+    core = rev([(0, 0), (0, 6), (10, 6), (10, 9), (16, 9), (16, 0)])
+    slots = _injector_slots(n, 11, 15, 7, 14, 3.0, 3.5)
+    stack = cyl((60, y / 2 - 1, 0), (0, 1, 0), 24, 41)
+    s = fuse(plenum, [chamber, stack] +
+             [p.translate(move) for p in [core] + slots])
+    return dict(bodies=[("Air", s)],
+                params=dict(duct=[y, z], plenum_x=[-120, 0], wall_x=[0, 5],
+                            chamber_x=[5, 100], injector_at=list(at),
+                            tip=dict(r=14, x=[5, 20]), bore_d=12,
+                            cavity=dict(r=9, x=[10, 16]), n_slots=n,
+                            slot=dict(x=[11, 15], width=3.0, offset=3.5),
+                            stack=dict(d=24, x=60, h=40)),
+                expect="the flow volume of a test section with a stack: a "
+                       "rectangular duct pushed along X; the wall with an "
+                       "injector beside the duct's middle, one body "
+                       "turned about the injector's own axis and cut from "
+                       "the duct, from which 6 flat-walled slots are "
+                       "missing (pattern N=6 about that axis); the stack, "
+                       "a round boss D=24 on the chamber's side along Y")
+
+
 # --------------------------------------------------------- Z. assemblies
 
 def _reverse_flow(sector):

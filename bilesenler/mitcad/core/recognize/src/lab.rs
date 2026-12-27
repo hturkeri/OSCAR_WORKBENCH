@@ -267,6 +267,15 @@ pub struct Lab<'a> {
     pub cad: Meter<'a>,
     /// Commands since the document was handed over, to undo trials.
     depth: usize,
+    /// One number for each of those commands, never given twice: the
+    /// last one tells the state of the document.
+    steps: Vec<u64>,
+    stepped: u64,
+    /// The faces that could not be taken off, by the state of the
+    /// document and the feature's definition, with the kernel's reason:
+    /// the same feature on the same document fails again
+    /// ([`Lab::feature`]).
+    refused: std::collections::HashMap<(u64, String), String>,
     phases: Vec<Phase>,
     /// The phases running now, the outer first.
     stack: Vec<String>,
@@ -293,6 +302,12 @@ pub struct Lab<'a> {
     /// explains the whole body ([`Lab::simpler`]): the volume it may
     /// leave unexplained.
     simpler: Option<f64>,
+    /// The cost that plan has to stay under ([`Lab::only_cheaper`]).
+    cheaper: Option<usize>,
+    /// The name of the file a design of one body came from, where that
+    /// is a name ([`crate::convert::names::given_name`]): the body's,
+    /// where it has none of its own.
+    pub file: Option<String>,
 }
 
 /// Where in the timeline the features that stay are put: before the
@@ -370,6 +385,9 @@ impl<'a> Lab<'a> {
                 pulse: None,
             },
             depth: 0,
+            steps: Vec::new(),
+            stepped: 0,
+            refused: Default::default(),
             phases: Vec::new(),
             stack: Vec::new(),
             run_end: None,
@@ -382,6 +400,8 @@ impl<'a> Lab<'a> {
             part_end: None,
             tracing: std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some(),
             simpler: None,
+            cheaper: None,
+            file: None,
         }
     }
     /// Runs the reading of a plan that is only of use if it is simpler
@@ -395,6 +415,25 @@ impl<'a> Lab<'a> {
         let out = run(self);
         self.simpler = was;
         out
+    }
+    /// As [`Lab::only_simpler`], for a base along another direction than
+    /// the one whose plan explains the whole body: that plan's cost
+    /// ([`crate::plan::Plan::cost`]) is known, so this reading also ends
+    /// once its tools cost as much.
+    pub fn only_cheaper<T>(
+        &mut self,
+        left: f64,
+        cost: usize,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let was = self.cheaper.replace(cost);
+        let out = self.only_simpler(left, run);
+        self.cheaper = was;
+        out
+    }
+    /// The cost the plan being read has to stay under.
+    pub fn cheaper(&self) -> Option<usize> {
+        self.cheaper
     }
     /// The volume the plan being read may leave unexplained, where only
     /// a simpler plan than one there is is looked for.
@@ -648,6 +687,7 @@ impl<'a> Lab<'a> {
                 p.late.pop();
             }
             self.depth -= 1;
+            self.steps.pop();
         }
         Ok(())
     }
@@ -659,6 +699,8 @@ impl<'a> Lab<'a> {
         self.allow();
         let result = self.cad.command(&command)?;
         self.depth += 1;
+        self.stepped += 1;
+        self.steps.push(self.stepped);
         Ok(result)
     }
     /// Adds a feature; one that fails is undone and is an error.
@@ -694,6 +736,23 @@ impl<'a> Lab<'a> {
         def: Value,
         at: Option<usize>,
     ) -> Result<String, String> {
+        // Faces that could not be taken off this very document cannot be
+        // now: a body is read along several directions, and each tries
+        // the faces that are roundings for it, many of them the same.
+        // Only where no time is set that could have ended the call, and
+        // the call was short of the time the kernel itself gives one.
+        let state = (
+            self.steps.last().copied().unwrap_or(0),
+            (def["type"] == "delete_face" && at.is_none()).then(|| def.to_string()),
+        );
+        if let (state, Some(def)) = &state
+            && let Some(e) = self.refused.get(&(*state, def.clone()))
+        {
+            crate::convert::trace("  these faces could not be taken off before");
+            return Err(e.clone());
+        }
+        let unlimited = self.part_end.is_none() && self.time_left().is_none();
+        let began = Instant::now();
         let mut command = json!({"cmd": "add_feature", "def": def});
         if !name.is_empty() {
             command["name"] = json!(name);
@@ -727,6 +786,12 @@ impl<'a> Lab<'a> {
         if let Some(e) = result["error"].as_str() {
             let e = e.to_owned();
             self.back(self.depth - 1)?;
+            if let (state, Some(def)) = state
+                && unlimited
+                && began.elapsed().as_secs_f64() < 0.25 * crate::fillet_seconds() as f64
+            {
+                self.refused.insert((state, def), e.clone());
+            }
             return Err(e);
         }
         Ok(uid)
@@ -1240,6 +1305,48 @@ mod tests {
         // The second beat asked to stop: known when the call is back.
         assert!(lab.cancelled());
         assert_eq!(lab.run(json!({"cmd": "x"})), Err(CANCELLED.to_owned()));
+    }
+
+    /// A document that refuses every feature and counts them.
+    #[derive(Default)]
+    struct Refusing(usize);
+
+    impl Cad for Refusing {
+        fn command(&mut self, command: &Value) -> Result<Value, String> {
+            if command["cmd"] == "add_feature" {
+                self.0 += 1;
+                return Ok(json!({"uid": "F1", "error": "no"}));
+            }
+            Ok(Value::Null)
+        }
+        fn query(&mut self, _: &Value) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn brep(&mut self, _: &str) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn faces_that_did_not_come_off_are_not_tried_again_on_the_same_document() {
+        let mut cad = Refusing::default();
+        {
+            let mut lab = Lab::new(&mut cad);
+            let def = json!({"type": "delete_face", "body": "b", "faces": ["f"]});
+            assert_eq!(lab.feature("", def.clone()), Err("no".to_owned()));
+            assert_eq!(lab.feature("", def.clone()), Err("no".to_owned()));
+            // Another document after a command, the same again once it
+            // is undone; another feature is always tried.
+            let mark = lab.mark();
+            lab.run(json!({"cmd": "x"})).unwrap();
+            assert_eq!(lab.feature("", def.clone()), Err("no".to_owned()));
+            lab.back(mark).unwrap();
+            assert_eq!(lab.feature("", def), Err("no".to_owned()));
+            let other = json!({"type": "fillet"});
+            assert_eq!(lab.feature("", other.clone()), Err("no".to_owned()));
+            assert_eq!(lab.feature("", other), Err("no".to_owned()));
+        }
+        assert_eq!(cad.0, 4);
     }
 
     #[test]

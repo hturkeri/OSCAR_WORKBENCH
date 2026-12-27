@@ -185,6 +185,8 @@ impl Bench {
                         Segment::arc(c, radius, from, from + TAU - gap)
                     });
                 }
+                // A sliver of a free form is no wall of the outline.
+                Surface::Other if crate::turned::sliver(shape, f.index) => {}
                 Surface::Other => {
                     // One of its ends across the direction.
                     let end = f.edges.iter().map(|&e| &shape.edges[e]).find(|e| {
@@ -276,15 +278,34 @@ impl Bench {
             }
         }
         let m = 0.15 * (to - from);
-        let make = |areas: &[usize], a: f64, b: f64, clip: bool| {
+        // The ring's areas the lump lies in, where the ring has others
+        // apart from them (the middles of its faces tell): the tool is
+        // kept to those alone, and its clip is drawn of them alone.
+        let middles: Vec<P2> = shape
+            .faces
+            .iter()
+            .filter_map(|f| {
+                let at = face_samples(shape, f);
+                let n = at.len() as f64;
+                (n > 0.0).then(|| {
+                    let sum = at.iter().fold([0.0; 3], |s, p| crate::geom::add(s, *p));
+                    self.frame.axis.sr(mul(sum, 1.0 / n))
+                })
+            })
+            .collect();
+        let near = self.ring.part(&middles);
+        let make_in = |areas: &[usize], a: f64, b: f64, clip: Option<&Profile>| {
             Tool::Prism(Box::new(Prism {
                 plane,
                 profile: Profile::of(&arrangement, areas, &known),
                 from: tidy(from - a),
                 to: tidy(to + b),
-                clip: clip.then(|| self.ring.clone()),
+                clip: clip.cloned(),
                 along_axis,
             }))
+        };
+        let make = |areas: &[usize], a: f64, b: f64, clip: bool| {
+            make_in(areas, a, b, clip.then_some(&self.ring))
         };
         let ring = !self.ring.inside.is_empty();
         let mut variants = Vec::new();
@@ -292,6 +313,9 @@ impl Bench {
             if open {
                 // Kept to the ring where there is one; else as thick as
                 // the lump is, its open side a little inside the base.
+                if let Some(near) = &near {
+                    variants.push(make_in(areas, m, m, Some(near)));
+                }
                 if ring {
                     variants.push(make(areas, m, m, true));
                     variants.push(make(areas, 0.0, 0.0, true));
@@ -308,6 +332,9 @@ impl Bench {
             ] {
                 if clip && !ring {
                     continue;
+                }
+                if let (true, Some(near)) = (clip, &near) {
+                    variants.push(make_in(areas, a, b, Some(near)));
                 }
                 variants.push(make(areas, a, b, clip));
             }

@@ -907,6 +907,13 @@ pub fn common_direction(shape: &Shape, faces: &[usize], axis: &Axis) -> Option<V
             }
         }
     }
+    // A sliver tells nothing: what a face of next to no area runs along
+    // is not what the others were made along.
+    let faces: Vec<usize> = faces
+        .iter()
+        .copied()
+        .filter(|&i| !sliver(shape, i))
+        .collect();
     candidates
         .into_iter()
         .filter(|d| norm(*d) > 1e-6)
@@ -919,6 +926,17 @@ pub fn common_direction(shape: &Shape, faces: &[usize], axis: &Axis) -> Option<V
             }) && faces.iter().filter(|&&i| along(&shape.faces[i], *d)).count() >= 2.min(faces.len())
                 && faces.iter().any(|&i| along(&shape.faces[i], *d))
         })
+}
+
+/// The share of a shape's area below which one of its faces is a sliver:
+/// a face a modeller left where two features met a hair apart.
+pub const SLIVER: f64 = 1e-4;
+
+/// Whether face `i` of a shape is a sliver: less than [`SLIVER`] of the
+/// area of all its faces.
+pub fn sliver(shape: &Shape, i: usize) -> bool {
+    let all: f64 = shape.faces.iter().map(|f| f.area).sum();
+    shape.faces[i].area < SLIVER * all
 }
 
 /// The direction seen so that it points to the larger coordinates.
@@ -946,6 +964,42 @@ mod tests {
             faces,
             free: None,
         }
+    }
+
+    #[test]
+    fn a_sliver_does_not_tell_the_direction_of_a_slot() {
+        // A slot's two walls along x, and a free-form face of next to no
+        // area where they meet a cone.
+        let wall = |index: usize, y: f64, area: f64| Face {
+            index,
+            name: String::new(),
+            surface: Surface::Plane {
+                origin: [0.0, y, 0.0],
+                normal: [0.0, 1.0, 0.0],
+            },
+            area,
+            min: [0.0; 3],
+            max: [0.0; 3],
+            edges: Vec::new(),
+        };
+        let mut shape = Shape {
+            faces: vec![wall(0, 0.0, 40.0), wall(1, 4.0, 35.0)],
+            edges: Vec::new(),
+        };
+        shape.faces.push(Face {
+            index: 2,
+            surface: Surface::Other,
+            area: 0.005,
+            ..wall(2, 0.0, 0.0)
+        });
+        let axis = Axis::new([0.0; 3], [1.0, 0.0, 0.0]);
+        assert!(sliver(&shape, 2) && !sliver(&shape, 1));
+        let d = common_direction(&shape, &[0, 1, 2], &axis).unwrap();
+        assert!(norm(cross(d, axis.dir)) < 1e-12);
+        // A free-form wall of some area is one the direction must hold.
+        shape.faces[2].area = 5.0;
+        assert!(!sliver(&shape, 2));
+        assert!(common_direction(&shape, &[0, 1, 2], &axis).is_none());
     }
 
     #[test]

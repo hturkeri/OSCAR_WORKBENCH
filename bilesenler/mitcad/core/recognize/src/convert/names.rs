@@ -65,8 +65,18 @@ pub fn given_name(name: &str) -> Option<String> {
     })
 }
 
-pub fn body_label(info: &BodyInfo, plan: &Plan, engine: Option<&Axis>, taken: &[String]) -> String {
-    let label = given_name(&info.name).unwrap_or_else(|| guess(plan, engine).to_owned());
+/// A body's name: its own in the file; else, for the one body of a file,
+/// the file's (`file`); else after its form.
+pub fn body_label(
+    info: &BodyInfo,
+    plan: &Plan,
+    engine: Option<&Axis>,
+    taken: &[String],
+    file: Option<&str>,
+) -> String {
+    let label = given_name(&info.name)
+        .or_else(|| file.map(str::to_owned))
+        .unwrap_or_else(|| guess(plan, engine).to_owned());
     let mut l = label.clone();
     let mut k = 2;
     while taken.contains(&l) {
@@ -261,5 +271,9 @@ mod tests {
         assert_eq!(given_name("Open CASCADE STEP translator 7.8 1"), None);
         assert_eq!(given_name("Dış liner-2").as_deref(), Some("Dis_liner_2"));
         assert_eq!(given_name("SW_Shroud").as_deref(), Some("SW_Shroud"));
+        // A file's name names its one body; a file called after nothing
+        // does not.
+        assert_eq!(given_name("rig_duct").as_deref(), Some("rig_duct"));
+        assert_eq!(given_name("part_3"), None);
     }
 }

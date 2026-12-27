@@ -99,6 +99,29 @@ impl Profile {
             .collect();
         (a, areas)
     }
+    /// The areas of it that hold one of `points`, where those are fewer
+    /// than all it takes: a ring of several areas apart kept to the ones
+    /// a lump lies in. None where it is one area, where every area holds
+    /// a point or none does, and for a profile with free curves.
+    pub fn part(&self, points: &[P2]) -> Option<Self> {
+        if !self.free.is_empty() {
+            return None;
+        }
+        let (all, taken) = self.taken();
+        let kept: Vec<usize> = taken
+            .iter()
+            .copied()
+            .filter(|&i| points.iter().any(|p| all.contains(i, *p)))
+            .collect();
+        if kept.is_empty() || kept.len() == taken.len() {
+            return None;
+        }
+        Some(Self {
+            curves: all.boundary(&kept),
+            free: Vec::new(),
+            inside: kept.iter().map(|&i| all.areas[i].inside).collect(),
+        })
+    }
     /// What of it lies in none of `takes`, profiles in the same plane's
     /// coordinates; all of lines and arcs alone. Its own corners stay
     /// corners: a line of the result that runs on through one is two
@@ -313,6 +336,23 @@ mod tests {
             free: Vec::new(),
             inside: vec![[0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]],
         }
+    }
+
+    #[test]
+    fn a_ring_is_kept_to_the_areas_a_lump_lies_in() {
+        // Two areas apart.
+        let mut ring = rect([0.0, 10.0], [4.0, 20.0]);
+        let far = rect([8.0, 5.0], [12.0, 20.0]);
+        ring.curves.extend(far.curves);
+        ring.inside.extend(far.inside);
+        let near = ring.part(&[[2.0, 12.0], [3.0, 30.0]]).unwrap();
+        assert_eq!(near.curves.len(), 4);
+        assert_eq!(near.inside.len(), 1);
+        assert!(near.curves.iter().all(|c| c.a[0] <= 4.0 && c.b[0] <= 4.0));
+        // In both, in none, and a ring of one area: the ring as it is.
+        assert!(ring.part(&[[2.0, 12.0], [10.0, 6.0]]).is_none());
+        assert!(ring.part(&[[6.0, 12.0]]).is_none());
+        assert!(rect([0.0, 0.0], [1.0, 1.0]).part(&[[0.5, 0.5]]).is_none());
     }
 
     #[test]

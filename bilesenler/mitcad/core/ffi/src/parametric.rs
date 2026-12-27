@@ -275,6 +275,11 @@ impl Document {
                 seconds: options.seconds,
                 body_seconds: options.body_seconds,
                 progress: job.as_ref().map(shown),
+                file: options.path.as_deref().and_then(|p| {
+                    std::path::Path::new(p)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                }),
             };
             let mut here = Here {
                 doc,
