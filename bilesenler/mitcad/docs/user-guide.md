@@ -178,6 +178,7 @@ search: type the start of a command's name and press Enter.
 - [More features](#more-features)
   - [Surface modeling](#surface-modeling)
   - [Shape a surface by its control points](#shape-a-surface-by-its-control-points)
+  - [Make values change along a surface](#make-values-change-along-a-surface)
   - [Patch, Stitch and Thicken](#patch-stitch-and-thicken)
   - [Midsurface](#midsurface)
   - [Reference Geometry and Reference Edges](#reference-geometry-and-reference-edges)
@@ -3793,8 +3794,9 @@ choose what to select without going back to Solid.
 
 - **Create:** Create Sketch; from profiles: Surface Extrude, Surface
   Revolve, Surface Sweep, Surface Loft, Surface Helix; from edges: Patch,
-  Ruled Surface, Boundary Surface, Blend Surface; Offset Surface. Buttons:
-  Create Sketch, Surface Extrude and Patch.
+  Ruled Surface, Boundary Surface, Blend Surface, Section Surface; Offset
+  Surface, Variable Offset. Buttons: Create Sketch, Surface Extrude and
+  Patch.
 - **Modify:** Trim, Untrim, Extend; Stitch, Unstitch, Reverse Normal;
   Match Surface, Fair Surface, Edit Surface, Rebuild Surface; Thicken,
   Boundary Fill. Buttons: Trim and Thicken.
@@ -21211,6 +21213,8 @@ selected faces.
 one of three directions. It goes along the normal of the face beside
 the edges. Or it continues that face. Or it goes at an angle from the
 normal of that face. At corners, the strips meet mitered or rounded.
+The distance and the angle can change along the edges. See
+[Make values change along a surface](#make-values-change-along-a-surface).
 
 **Extend** makes a surface body longer past its open edges by a
 distance along the surface. With Natural, the surface continues. The
@@ -21471,6 +21475,56 @@ place on the new surface.
 
 The details are in
 [commands.md](../core/model-api/src/commands.md#edit-surface-and-rebuild-surface).
+
+### Make values change along a surface
+
+Three commands in Surface › Create take values that change on the way. You
+give the value at positions. A position is a number from 0 (the start) to 1
+(the end), so 0.5 is halfway. With Between set to Linear, the value runs in
+proportion from one position to the next. With Smooth, it is level at each
+position and changes gently between them.
+
+**A strip that gets wider or turns** (Ruled Surface):
+
+1. Select the edges and choose the direction.
+2. Turn on **Distance Changes Along the Edges**. Enter the distance at 0
+   and at 1. Click Add Position for more.
+3. For a strip that also turns, set Direction to Angle and turn on **Angle
+   Changes Along the Edges**.
+4. If the strip starts at the wrong end, turn on **Positions From the
+   Other End**.
+
+Both Sides makes a second strip on the other side of the edges. Along a
+closed loop of edges, the first and the last value must be the same.
+
+**A face at a changing distance** (Variable Offset): select a face and
+enter the distance at its four corners, or choose Along U or Along V and
+enter distances at positions. U and V are the two directions of the face.
+A negative distance goes the other way. The new surface keeps the outline
+and the holes of the face. If a distance is larger than the radius of a
+hollow in the face, the surface would fold, and MitCad refuses it.
+
+**A surface from its sections** (Section Surface): the surface is a line,
+an arc, a conic or a cubic in every plane square to a curve, the spine.
+
+1. Choose the kind of Sections.
+2. Select the **Spine**, then the **Start Guide** and the **End Guide**.
+   Each is a chain of sketch curves or of edges.
+3. For arcs, select a **Middle Guide** that the arcs run through, or enter
+   a **Radius**. Flip bulges them to the other side.
+4. For conics, choose two of three: the **Apex Guide**, where the
+   tangents at both ends meet, the **Shoulder Guide**, which the conics
+   run through, and **Rho**, how full they are. A rho of 0.5 is a
+   parabola. A smaller one is flatter, a larger one sharper.
+5. For cubics, select edges as the guides. The surface leaves the faces
+   beside them without a crease.
+
+Every guide must reach as far as the spine and may go on past its ends. If
+a guide is too short, or the sections would cross each other in a tight
+bend, the message says so.
+
+The details are in
+[commands.md](../core/model-api/src/commands.md#laws-variable-offset-and-section-surface).
 
 ### Patch, Stitch and Thicken
 

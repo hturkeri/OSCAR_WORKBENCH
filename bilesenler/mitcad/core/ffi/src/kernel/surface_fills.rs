@@ -104,6 +104,9 @@ pub mod ffi {
             tolerance: f64,
         ) -> Result<SharedPtr<Shape>>;
     }
+
+    // Section Surface's chains (surface_laws.rs).
+    impl Vec<BoundaryData> {}
 }
 
 use mitcad_model::{BodyEdges, BoundaryCurve, PatchContinuity};

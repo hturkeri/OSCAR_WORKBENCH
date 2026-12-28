@@ -594,6 +594,11 @@ fn turn_fields(
             openings(&mut ruled.openings);
             some(&mut ruled.direction);
         }
+        FeatureDef::SectionSurface(section) => {
+            section
+                .chains_mut()
+                .for_each(|chain| openings(&mut chain.openings));
+        }
         FeatureDef::Patch(patch) => {
             if let Some(boundary) = &mut patch.boundary {
                 boundary.points.iter_mut().for_each(v);

@@ -557,6 +557,8 @@ pub fn slot_unit(slot: &str) -> Unit {
         // Decimate Mesh's share of the triangles to keep, in percent
         // (mitcad#3528).
         || slot == "keep"
+        // A Section Surface's conics.
+        || slot == "rho"
     {
         Unit::NONE
     } else {

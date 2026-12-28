@@ -201,7 +201,7 @@ impl BoundaryCurveRef {
         })
     }
 
-    fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+    pub(super) fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
         self.continuity.up_to_g2("a boundary surface")?;
         let kinds = usize::from(self.sketch.is_some())
             + usize::from(self.body.is_some())
@@ -348,7 +348,7 @@ impl FeatureInfo for BoundarySurfaceDef {
 }
 
 /// A boundary curve with its inputs read.
-enum Read<S> {
+pub(super) enum Read<S> {
     Curves {
         chain: Vec<PathCurve>,
         origin: [f64; 3],
@@ -359,7 +359,7 @@ enum Read<S> {
     Point([f64; 3]),
 }
 
-fn read<K: Kernel>(
+pub(super) fn read<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     curve: &BoundaryCurveRef,
 ) -> Result<Read<K::Shape>, String> {
@@ -664,7 +664,7 @@ fn loop_order<S>(read: Vec<Read<S>>, sketches: &[String]) -> Result<Vec<Read<S>>
 }
 
 /// The openings of each read curve, as the kernel takes them.
-fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
+pub(super) fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
     read.iter()
         .map(|r| match r {
             Read::Edges(chain, _) => chain.opening_edges(),
@@ -673,7 +673,7 @@ fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
         .collect()
 }
 
-fn curves_of<'a, S>(
+pub(super) fn curves_of<'a, S>(
     read: &'a [Read<S>],
     openings: &'a [Vec<OpeningEdges<'a>>],
 ) -> Vec<BoundaryCurve<'a, S>> {

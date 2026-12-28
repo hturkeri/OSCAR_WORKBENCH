@@ -5470,6 +5470,21 @@ if(BUILD_TESTING)
   endforeach()
 endif()
 
+# Laws along ruled surfaces, Variable Offset and Section Surface: known
+# areas and volumes, following their parameters, refused in words, saved and
+# opened again.
+if(BUILD_TESTING)
+  foreach(script law_extension variable_offset section_surface)
+    set(design "${CMAKE_CURRENT_BINARY_DIR}/${script}.mitcad")
+    add_test(NAME cli.${script}
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.json" --save "${design}")
+    set_tests_properties(cli.${script} PROPERTIES FIXTURES_SETUP cli_${script})
+    add_test(NAME cli.${script}_reopened
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}_reopened.json" --open "${design}")
+    set_tests_properties(cli.${script}_reopened PROPERTIES FIXTURES_REQUIRED cli_${script})
+  endforeach()
+endif()
+
 if(BUILD_TESTING AND WIN32)
   get_property(mitcad_cli_tests DIRECTORY PROPERTY TESTS)
   set_property(TEST ${mitcad_cli_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION

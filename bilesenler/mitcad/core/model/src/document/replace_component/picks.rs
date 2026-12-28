@@ -339,6 +339,9 @@ pub(super) fn links_of(def: &FeatureDef) -> Links {
         D::PrintRegions(_) => Links::None,
         // Edit Surface's and Rebuild Surface's body is their component's.
         D::EditSurface(_) | D::RebuildSurface(_) => Links::None,
+        // Variable Offset's body and Section Surface's sketches and bodies
+        // are their component's.
+        D::VariableOffset(_) | D::SectionSurface(_) => Links::None,
     }
 }
 

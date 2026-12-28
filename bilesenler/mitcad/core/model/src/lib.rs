@@ -227,6 +227,8 @@ pub use kernel::Unstitched;
 pub use mitcad_model_base::surface_modelling;
 // Edit Surface and Rebuild Surface: a face's control net.
 pub use mitcad_model_base::surface_poles;
+// Laws along chains and faces, Variable Offset and Section Surface.
+pub use mitcad_model_base::surface_laws;
 pub use surface_modelling::{
     BlendEnd, BlendSpec, BodyEdges, BoundaryCurve, BoundaryCurves, BoundarySpec, ExtendMode,
     Fairing, MatchEdges, OpeningEdges, RuledCorners, RuledMode, RuledSpec, TrimSpec, TrimTool,

@@ -2227,12 +2227,18 @@ ShapePtr offset_surface(const std::string& feature, const Shape& body, const std
 }
 
 ShapePtr ruled_surface(const Shape& body, const RuledSpec& spec) {
-  detail::require_positive("the ruled surface's distance", spec.distance);
+  if (!spec.distance_law) {
+    detail::require_positive("the ruled surface's distance", spec.distance);
+  }
   detail::require_finite("the ruled surface's angle", spec.angle);
   if (spec.mode == RuledMode::Direction && !spec.direction) {
     throw std::invalid_argument("ruled surface: the direction mode needs a direction");
   }
   detail::require_surfaces(body.occt(), "ruled surface");
+  // Laws along the chain, and strips on both sides (law_extension.cpp).
+  if (!spec.plain()) {
+    return detail::law_extension(body, spec);
+  }
   return detail::run("ruled surface", [&] {
     // The strips are built on a copy: BRepFill gives the edges they use
     // curves on the strips.
@@ -2473,6 +2479,11 @@ std::vector<FreeEdgeCurve> opening_curves(const Shape& body, const OpeningEdges&
     }
     return curves;
   });
+}
+
+std::vector<std::vector<std::pair<int, TopoDS_Vertex>>> detail::edge_chains(const Shape& body,
+                                                                            const std::vector<int>& edges) {
+  return chained(body, edges);
 }
 
 } // namespace mitcad::geometry

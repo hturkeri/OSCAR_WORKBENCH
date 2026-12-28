@@ -6459,7 +6459,7 @@ impl Kernel for MockKernel {
             }
         }
         self.specs.borrow_mut().push(format!(
-            "ruled_surface({}: {} edges, {} openings, {}, {:?} angle {} direction {:?} flip {} {:?})",
+            "ruled_surface({}: {} edges, {} openings, {}, {:?} angle {} direction {:?} flip {} {:?}{})",
             spec.feature,
             spec.edges.len(),
             spec.openings.len(),
@@ -6468,7 +6468,8 @@ impl Kernel for MockKernel {
             number(spec.angle),
             spec.direction,
             spec.flip,
-            spec.corners
+            spec.corners,
+            mock_ruled_laws(spec)
         ));
         Ok(MockShape {
             history: format!("ruled_surface({},sheet)", spec.feature),
@@ -9934,6 +9935,79 @@ impl Kernel for MockKernel {
             ],
         })
     }
+
+    // Variable Offset and Section Surface.
+
+    /// A sheet of `<feature>:offset(<face>)`.
+    fn variable_offset(
+        &self,
+        spec: &mitcad_model_base::surface_laws::VariableOffsetSpec<'_, MockShape>,
+    ) -> Result<MockShape, KernelError> {
+        use mitcad_model_base::surface_laws::OffsetDistances;
+        self.call("variable_offset")?;
+        mock_net_face(spec.body, spec.face)?;
+        let face = spec.face.or(spec.body.faces.first());
+        let distances = match spec.distances {
+            OffsetDistances::Corners { distances, between } => format!(
+                "corners {} {}",
+                distances.map(number).join(" "),
+                between.as_str()
+            ),
+            OffsetDistances::Along { law, v } => {
+                format!("along {} {}", if v { "v" } else { "u" }, mock_law(law))
+            }
+        };
+        self.specs.borrow_mut().push(format!(
+            "variable_offset({}: {}, {distances})",
+            spec.feature,
+            spec.face
+                .map_or_else(|| "its face".to_owned(), ToString::to_string),
+        ));
+        let mut sheet = one_face_sheet(spec.feature, "offset");
+        sheet.faces = vec![FaceName::new(
+            spec.feature,
+            "offset",
+            face.map(|f| RoleKey::Face(Box::new(f.clone()))),
+        )];
+        sheet.bounds = spec.body.bounds;
+        Ok(sheet)
+    }
+
+    /// A sheet of `<feature>:section`.
+    fn section_surface(
+        &self,
+        spec: &mitcad_model_base::surface_laws::SectionSpec<'_, MockShape>,
+    ) -> Result<MockShape, KernelError> {
+        use mitcad_model_base::surface_modelling::BoundaryCurve;
+        self.call("section_surface")?;
+        let mut text = format!("section_surface({}: {}", spec.feature, spec.shape.as_str());
+        for (what, curve) in [
+            ("spine", Some(spec.spine)),
+            ("start", Some(spec.start)),
+            ("end", Some(spec.end)),
+            ("middle", spec.middle),
+            ("apex", spec.apex),
+            ("shoulder", spec.shoulder),
+        ] {
+            let Some(curve) = curve else { continue };
+            let curve = match curve {
+                BoundaryCurve::Curves { chain, .. } => {
+                    describe_chains(std::slice::from_ref(&chain.to_vec()))
+                }
+                BoundaryCurve::Edges { edges, .. } => describe_body_edges(edges)?,
+                BoundaryCurve::Point(_) => "a point".to_owned(),
+            };
+            text.push_str(&format!(", {what} {curve}"));
+        }
+        if let Some(radius) = spec.radius {
+            text.push_str(&format!(", radius {} flip {}", number(radius), spec.flip));
+        }
+        if let Some(rho) = spec.rho {
+            text.push_str(&format!(", rho {}", number(rho)));
+        }
+        self.specs.borrow_mut().push(format!("{text})"));
+        Ok(one_face_sheet(spec.feature, "section"))
+    }
 }
 
 /// The mock's corners of dressed edges (mitcad#3952): each three faces of
@@ -11105,4 +11179,34 @@ fn mock_net(
         poles,
         ..Default::default()
     })
+}
+
+/// A law as `0:2 1:5 linear`.
+fn mock_law(law: &mitcad_model_base::surface_laws::Law<f64>) -> String {
+    let points: Vec<String> = law
+        .points
+        .iter()
+        .map(|p| format!("{}:{}", number(p.at), number(p.value)))
+        .collect();
+    format!("{} {}", points.join(" "), law.between.as_str())
+}
+
+/// What a ruled surface's laws add to its description; nothing without.
+fn mock_ruled_laws(
+    spec: &mitcad_model_base::surface_modelling::RuledSpec<'_, MockShape>,
+) -> String {
+    let mut text = String::new();
+    if let Some(law) = spec.distance_law {
+        text.push_str(&format!(" distance law {}", mock_law(law)));
+    }
+    if let Some(law) = spec.angle_law {
+        text.push_str(&format!(" angle law {}", mock_law(law)));
+    }
+    if spec.reverse_laws {
+        text.push_str(" reversed");
+    }
+    if spec.both_sides {
+        text.push_str(" both sides");
+    }
+    text
 }

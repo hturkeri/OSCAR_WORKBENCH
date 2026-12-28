@@ -14,6 +14,7 @@
 // Extend up to a plane (mitcad#3666).
 #include <gp_Pln.hxx>
 
+#include "mitcad/geometry/law.hpp"
 #include "mitcad/geometry/shape.hpp"
 // Curves of free edges (mitcad#2395).
 #include "mitcad/geometry/sketch_ref.hpp"
@@ -57,12 +58,39 @@ struct RuledSpec {
   std::optional<gp_Dir> direction;
   bool flip = false;
   RuledCorners corners = RuledCorners::Mitre;
+  // Laws along each chain, their positions the share of its length: the
+  // width (in place of `distance`) and, in the angle mode, the angle (in
+  // place of `angle`). A chain runs with the face beside it on its left,
+  // seen against the face's normal, a closed one from the start of its
+  // first edge given; the other way round with `reverse_laws`.
+  std::optional<Law> distance_law;
+  std::optional<Law> angle_law;
+  bool reverse_laws = false;
+  // A second strip on the other side of the chain, each of its lines
+  // opposite the first's and as long.
+  bool both_sides = false;
+
+  bool plain() const { return !distance_law && !angle_law && !both_sides; }
 };
 
 // A new surface body: a strip `distance` wide off the chain of the body's
 // edges, a face "<feature>:ruled(<edge>)" per named edge ("ruled(<face>)"
 // for a free edge, after the face it leaves) and
-// "<feature>:corner(<vertex>)" per round corner, sewn into one body.
+// "<feature>:corner(<vertex>)" per round corner, sewn into one body. The
+// second side's faces are "<feature>:opposite(<edge>)" and
+// "<feature>:opposite_corner(<vertex>)".
+//
+// With a law (or both sides) the strip's lines are straight, each from a
+// point of the chain, and as long, measured square to the chain, as the
+// law says at that point's share of the chain's length. At a mitred corner
+// they lean along their edge to meet the next strip's, which keeps that
+// length and the angle; where the faces beside the two edges differ at the
+// corner, both also bend to a common line within twice the width of it.
+// The strip is within 0.0001 mm of that. A strip is split
+// where a law in proportion bends. Refused in words: a width that is not
+// more than 0 somewhere, a closed chain whose law ends differ, a strip
+// that would fold over itself (wider than the chain's curve allows, or
+// past a corner), an angle law in another mode.
 ShapePtr ruled_surface(const Shape& body, const RuledSpec& spec);
 
 // How Extend continues a surface: the surface itself, or leaving the edge
