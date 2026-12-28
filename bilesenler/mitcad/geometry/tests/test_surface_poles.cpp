@@ -61,6 +61,7 @@
 
 #include "check.hpp"
 #include "mitcad/geometry/input_check.hpp"
+#include "mitcad/geometry/query.hpp"
 #include "mitcad/geometry/surface_poles.hpp"
 #include "mitcad/geometry/surfaces.hpp"
 
@@ -187,12 +188,6 @@ bool valid(const g::Shape& body) { return BRepCheck_Analyzer(body.occt()).IsVali
 double area(const TopoDS_Shape& shape) {
   GProp_GProps props;
   BRepGProp::SurfaceProperties(shape, props, 1.0e-6);
-  return props.Mass();
-}
-
-double volume(const TopoDS_Shape& shape) {
-  GProp_GProps props;
-  BRepGProp::VolumeProperties(shape, props, 1.0e-6);
   return props.Mass();
 }
 
@@ -371,7 +366,11 @@ void check_usable(const g::ShapePtr& sheet, const char* what, bool wall = true) 
     const g::ShapePtr solid = g::thicken("F9", *sheet, 0.5, false);
     CHECK(valid(*solid));
     const double skin = area(sheet->occt());
-    CHECK(std::abs(std::abs(volume(solid->occt())) - 0.5 * skin) < 0.05 * 0.5 * skin);
+    // MitCad's volume: OCCT's adaptive one is off by far on an offset face
+    // of many patches (4381 for 1908 mm3 on a tube of 64).
+    const double wall_volume = g::volume(*solid);
+    std::printf("%s thickened: %.3f mm3, its area by the thickness %.3f mm3\n", what, wall_volume, 0.5 * skin);
+    CHECK(std::abs(wall_volume - 0.5 * skin) < 0.05 * 0.5 * skin);
   }
   const g::ShapePtr sewn = g::stitch({sheet.get()}, 0.0);
   CHECK(sewn->face_count() == sheet->face_count());
@@ -764,6 +763,19 @@ void test_analytic_faces_are_refitted_without_weights() {
   const Border kept = border(face_of(*tube), face_of(*round.body), everywhere);
   std::printf("cylinder borders: %.2e mm, %.2e deg\n", kept.gap, kept.angle);
   CHECK(kept.gap <= kGap && kept.angle <= kAngle);
+
+  // The same tube as a net with weights: its arcs run unevenly, so it takes
+  // more patches, and fewer are refused.
+  const g::RebuiltSurface raised = g::rebuild_surface(*tube, "", net_fit(4, 3, 0, 2), BorderHold::Free, {});
+  CHECK(raised.exact);
+  CHECK(throws_with([&] { g::rebuild_surface(*raised.body, "", net_fit(3, 3, 16, 1), BorderHold::G1, {}); },
+                "borders"));
+  const g::RebuiltSurface even = g::rebuild_surface(*raised.body, "", net_fit(3, 3, 64, 1), BorderHold::G1, {});
+  check_deviation("cylinder with weights", *tube, even, 1e-3);
+  const Border uneven = border(face_of(*tube), face_of(*even.body), everywhere);
+  std::printf("its borders: %.2e mm, %.2e deg\n", uneven.gap, uneven.angle);
+  CHECK(uneven.gap <= kGap && uneven.angle <= kAngle);
+  check_usable(even.body, "a refitted tube with weights");
 
   const g::ShapePtr patch =
       sheet_of(new Geom_SphericalSurface(gp_Ax3(), 25.0), 0.1, 1.3, -0.4, 0.8);

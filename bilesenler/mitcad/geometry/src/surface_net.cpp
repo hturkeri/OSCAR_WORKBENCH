@@ -652,7 +652,9 @@ std::optional<Across> across_border(const Geom_Surface& surface, double u, doubl
   return out;
 }
 
-// Throws in words where a side of the fit misses what it is to keep.
+// Throws in words where a side of the fit misses what it is to keep. Each
+// point of the new border is held against the nearest one of the old: a fit
+// that runs along a border at another speed lies on it all the same.
 void check_borders(const FaceNet& face, const Geom_BSplineSurface& net, const BorderHolds& holds) {
   const std::array<bool, 4> points = collapsed_sides(*face.net);
   const double size = net_size(net);
@@ -669,11 +671,34 @@ void check_borders(const FaceNet& face, const Geom_BSplineSurface& net, const Bo
       const double t = static_cast<double>(i) / steps;
       const double u = u_side ? (side == kUStart ? face.u1 : face.u2) : face.u1 + (face.u2 - face.u1) * t;
       const double v = u_side ? face.v1 + (face.v2 - face.v1) * t : (side == kVStart ? face.v1 : face.v2);
-      gap = std::max(gap, face.source->Value(u, v).Distance(net.Value(u, v)));
+      const gp_Pnt p = net.Value(u, v);
+      double along = u_side ? v : u;
+      double nearest = along;
+      double distance = std::numeric_limits<double>::infinity();
+      for (int round = 0; round < 12; ++round) {
+        gp_Pnt was;
+        gp_Vec du, dv;
+        face.source->D1(u_side ? u : along, u_side ? along : v, was, du, dv);
+        const double here = was.Distance(p);
+        const bool better = here < distance * (1.0 - 1.0e-6);
+        if (here < distance) {
+          distance = here;
+          nearest = along;
+        }
+        const gp_Vec slope = u_side ? dv : du;
+        if (!better || slope.SquareMagnitude() <= 0.0) {
+          break;
+        }
+        along += gp_Vec(was, p).Dot(slope) / slope.SquareMagnitude();
+        if (u_side ? !net.IsVPeriodic() : !net.IsUPeriodic()) {
+          along = u_side ? std::clamp(along, face.v1, face.v2) : std::clamp(along, face.u1, face.u2);
+        }
+      }
+      gap = std::max(gap, distance);
       if (holds[side] == BorderHold::G0) {
         continue;
       }
-      const std::optional<Across> was = across_border(*face.source, u, v, u_side);
+      const std::optional<Across> was = across_border(*face.source, u_side ? u : nearest, u_side ? nearest : v, u_side);
       const std::optional<Across> is = across_border(net, u, v, u_side);
       if (!was || !is) {
         continue;
