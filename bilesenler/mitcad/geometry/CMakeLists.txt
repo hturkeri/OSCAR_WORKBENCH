@@ -894,3 +894,16 @@ target_sources(mitcad_geometry PRIVATE
   src/surface_net.hpp
   src/surface_poles.cpp
   include/mitcad/geometry/surface_poles.hpp)
+
+# Values that change along something, and the surfaces made with them:
+# Ruled Surface's laws, Variable Offset and Section Surface.
+target_sources(mitcad_geometry PRIVATE
+  src/law.cpp
+  include/mitcad/geometry/law.hpp
+  src/surface_fit.cpp
+  src/surface_fit.hpp
+  src/law_extension.cpp
+  src/variable_offset.cpp
+  include/mitcad/geometry/variable_offset.hpp
+  src/section_surface.cpp
+  include/mitcad/geometry/section_surface.hpp)
