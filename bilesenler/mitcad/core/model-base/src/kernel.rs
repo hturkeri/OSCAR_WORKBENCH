@@ -1552,18 +1552,21 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("boundary surfaces"))
     }
 
-    /// The surface body with its face (its only face when none is named;
-    /// one bounded by its surface's parameter range alone) rebuilt: the
-    /// side of the face nearest the chain of the target's edges moved onto
-    /// that chain, meeting the target's face beside it with `continuity`,
-    /// the opposite side kept. The face keeps its name; the body's faces
-    /// are sewn again.
+    /// The surface body with its face (its only face when none is named)
+    /// rebuilt: the chain of the face's edges `edges` names (none: the side
+    /// of the face nearest the chain of the target's edges) moved onto that
+    /// chain, meeting the target's face beside it with `continuity`; the
+    /// opposite side, or on a trimmed face the outer edges that do not
+    /// touch the chain and those shared with other faces, kept. The trims
+    /// keep their place in the face's parameters. The face keeps its name;
+    /// the body's faces are sewn again. What cannot be met is refused.
     fn match_surface(
         &self,
         _body: &Self::Shape,
         _face: Option<&FaceName>,
         _target: &crate::surface_modelling::BodyEdges<'_, Self::Shape>,
         _continuity: crate::surfaces::PatchContinuity,
+        _edges: &crate::surface_modelling::MatchEdges<'_>,
     ) -> Result<Self::Shape, KernelError> {
         Err(KernelError::Unsupported("matched surfaces"))
     }
@@ -5015,13 +5018,16 @@ pub struct SheetFaceEdge {
 /// tolerances of the classes: the gap (mm), the angle between the normals
 /// (radians) and the curvature difference as a share of the larger
 /// curvature (0.02: 2 %; of 1 / the body's size where both faces are
-/// flatter).
+/// flatter). With `rate`, the difference of how fast the curvatures change
+/// across the edge as a share of the larger rate (of 1 / the body's size
+/// squared where both are less), G3 is told apart from G2.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContinuitySpec {
     pub samples: usize,
     pub gap: f64,
     pub angle: f64,
     pub curvature: f64,
+    pub rate: Option<f64>,
 }
 
 /// What is between the faces at an edge.
@@ -5047,18 +5053,23 @@ pub enum ContinuityClass {
     G1,
     /// And curvature continuous.
     G2,
+    /// And the curvature changes across the edge alike (told apart only
+    /// with [`ContinuitySpec::rate`]).
+    G3,
     /// Nothing to compare: a free edge, or no sample measured.
     Unmeasured,
 }
 
 impl ContinuityClass {
-    /// The class's word in the api: `none`, `g0`, `g1`, `g2`, `unmeasured`.
+    /// The class's word in the api: `none`, `g0`, `g1`, `g2`, `g3`,
+    /// `unmeasured`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::G0 => "g0",
             Self::G1 => "g1",
             Self::G2 => "g2",
+            Self::G3 => "g3",
             Self::Unmeasured => "unmeasured",
         }
     }
@@ -5080,6 +5091,12 @@ pub struct EdgeContinuity {
     pub angle: f64,
     pub curvature: f64,
     pub curvature_share: f64,
+    /// The difference of the curvatures' rates of change across the edge
+    /// (1/mm^2), its share and where it is; none where no sample keeps the
+    /// curvature's tolerance.
+    pub rate: Option<f64>,
+    pub rate_share: f64,
+    pub rate_at: [f64; 3],
     pub gap_at: [f64; 3],
     pub angle_at: [f64; 3],
     pub curvature_at: [f64; 3],

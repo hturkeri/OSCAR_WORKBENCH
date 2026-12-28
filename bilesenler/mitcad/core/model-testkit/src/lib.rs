@@ -6749,6 +6749,7 @@ impl Kernel for MockKernel {
         face: Option<&FaceName>,
         target: &mitcad_model_base::surface_modelling::BodyEdges<'_, MockShape>,
         continuity: mitcad_model_base::surfaces::PatchContinuity,
+        edges: &mitcad_model_base::surface_modelling::MatchEdges<'_>,
     ) -> Result<MockShape, KernelError> {
         self.call("match_surface")?;
         match face {
@@ -6763,8 +6764,25 @@ impl Kernel for MockKernel {
             }
             _ => {}
         }
+        // What is asked of the face's own edges, where anything is.
+        let mut part = String::new();
+        if !edges.edges.is_empty() || !edges.openings.is_empty() {
+            let own = describe_body_edges(&mitcad_model_base::surface_modelling::BodyEdges {
+                body,
+                edges: edges.edges,
+                openings: edges.openings,
+                face: None,
+            })?;
+            part.push_str(&format!(" by {own}"));
+        }
+        if let Some([from, to]) = edges.range {
+            part.push_str(&format!(" from {} to {}", number(from), number(to)));
+        }
+        if let Some([from, to]) = edges.target_range {
+            part.push_str(&format!(" on {} to {}", number(from), number(to)));
+        }
         self.specs.borrow_mut().push(format!(
-            "match_surface({} to {}, {})",
+            "match_surface({}{part} to {}, {})",
             face.map_or_else(|| "its face".to_owned(), ToString::to_string),
             describe_body_edges(target)?,
             continuity.as_str()

@@ -2421,6 +2421,7 @@ impl Kernel for OcctKernel {
         face: Option<&FaceName>,
         target: &mitcad_model::BodyEdges<'_, Self::Shape>,
         continuity: mitcad_model::PatchContinuity,
+        edges: &mitcad_model::MatchEdges<'_>,
     ) -> Result<Self::Shape, KernelError> {
         let list = shape_list(&[target.body])?;
         surface_fills::ffi::match_surface(
@@ -2429,6 +2430,7 @@ impl Kernel for OcctKernel {
             &list,
             &surface_fills::chain(target, 0),
             surface_fills::continuity(continuity),
+            &surface_fills::match_edges(edges),
         )
         .map_err(failed)
     }
@@ -3730,6 +3732,7 @@ impl Kernel for OcctKernel {
             gap: spec.gap,
             angle: spec.angle,
             curvature: spec.curvature,
+            rate: spec.rate.unwrap_or(-1.0),
         };
         let found = edge_continuity::ffi::edge_continuity(
             occt(shape)?,
@@ -3752,6 +3755,7 @@ impl Kernel for OcctKernel {
                     1 => ContinuityClass::G0,
                     2 => ContinuityClass::G1,
                     3 => ContinuityClass::G2,
+                    5 => ContinuityClass::G3,
                     _ => ContinuityClass::Unmeasured,
                 },
                 samples: edge.samples as usize,
@@ -3759,6 +3763,9 @@ impl Kernel for OcctKernel {
                 angle: edge.angle,
                 curvature: edge.curvature,
                 curvature_share: edge.curvature_share,
+                rate: edge.rate_measured.then_some(edge.rate),
+                rate_share: edge.rate_share,
+                rate_at: edge.rate_at,
                 gap_at: edge.gap_at,
                 angle_at: edge.angle_at,
                 curvature_at: edge.curvature_at,
