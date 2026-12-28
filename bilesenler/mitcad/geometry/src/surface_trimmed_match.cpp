@@ -763,6 +763,7 @@ public:
     occ::handle<Geom_BSplineSurface> surface;
     std::optional<std::string> spoilt;
     double rough = 0.0;
+    bool stepped = false;
     const auto good = [&] { return best && best->share <= 0.4 && !spoilt && rough <= kRough; };
     // Whether a surface is better than the best so far: one that is in
     // shape, then one that meets the target, then one without bumps.
@@ -820,6 +821,7 @@ public:
         if (better(miss, bad.has_value(), m_rough)) {
           best = miss;
           rough = m_rough;
+          stepped = m_stepped;
           surface = made;
           spoilt = bad;
         }
@@ -839,8 +841,13 @@ public:
     if (best->share > 0.95) {
       refuse(*best);
     }
+    m_stepped = stepped;
     return retrimmed(m_body.face(m_f), surface, "match surface");
   }
+
+  // Whether the target's own curvature rate steps along the chain, so that
+  // the face made only comes to it beside those steps.
+  bool passes_steps() const { return m_stepped; }
 
 private:
   // A stretch of an edge that stays where it is.
@@ -1535,6 +1542,7 @@ private:
     const occ::handle<Geom_BSplineSurface> held = occ::down_cast<Geom_BSplineSurface>(surface.Copy());
     const GeomAdaptor_Surface made(held);
     BorderMiss worst;
+    m_stepped = false;
     const int count = std::clamp(static_cast<int>(1000.0 * m_source.length / m_feature), 1000, 3000) + 1;
     for (int i = 0; i <= count; ++i) {
       const double share = m_pairing.from + (m_pairing.to - m_pairing.from) * i / count;
@@ -1559,6 +1567,9 @@ private:
       if (m_order > 0 && here.regular() && here.first(inward).Dot(station.out) <= 0.0) {
         miss.share = 1.0e6;
         miss.worst = "back";
+      }
+      if (m_order == 3 && miss.share <= 1.0 && border_miss(here, station, m_continuity, m_size).share > 1.0) {
+        m_stepped = true;
       }
       worst.include(miss);
     }
@@ -1685,6 +1696,7 @@ private:
   std::optional<gp_Pnt2d> m_corner;
   Guide m_way;
   double m_guide_turns = 0.0; // most_turned() of the last guide that was solved
+  bool m_stepped = false;     // passes_steps() of the last surface measured
   double m_rough = 0.0;       // and of the field, as a share of it
   std::optional<SplineField> m_guide;
   std::vector<std::pair<gp_Vec, double>> m_rates; // at even shares of the target's chain, with the normal there
@@ -1698,8 +1710,14 @@ private:
 } // namespace
 
 TopoDS_Face matched_trimmed_face(const Shape& body, int f, const EdgeChain& target, Continuity continuity,
-                                 const MatchEdges& edges) {
-  return TrimmedMatch(body, f, target, continuity, edges).face();
+                                 const MatchEdges& edges, std::string& told) {
+  TrimmedMatch match(body, f, target, continuity, edges);
+  const TopoDS_Face face = match.face();
+  if (match.passes_steps()) {
+    told = "the change of the target's curvature (G3) jumps at places along its edges; the matched face passes over "
+           "each jump smoothly, within 2 % of the edges' length to either side, and is G2 there";
+  }
+  return face;
 }
 
 BorderMiss matched_side_miss(const TopoDS_Face& face, const EdgeChain& target, Continuity continuity, double size) {

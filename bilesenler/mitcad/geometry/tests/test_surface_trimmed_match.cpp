@@ -901,7 +901,7 @@ void test_plain_shapes_meet_g3() {
     g::ShapePtr face;
     g::ShapePtr target;
     gp_Pnt rim;
-    Continuity most; // the turning face's own rate jumps at its knots
+    Continuity most;
   };
   for (const Case& one : std::vector<Case>{{"a plane to a sphere patch", flat, zone, ball->Value(0.0, 1.2), Continuity::G3},
                                            {"a free-form face to a sphere patch", free, zone, ball->Value(0.0, 1.2),
@@ -915,8 +915,33 @@ void test_plain_shapes_meet_g3() {
       const g::ShapePtr made = g::match_surface(*one.face, "", chain(one.target, {one.rim}), c);
       check_border((std::string(one.name) + " " + named(c)).c_str(),
                    across(*made, free_edge(*made, one.rim), *one.target, {free_edge(*one.target, one.rim)}), c);
+      CHECK(made->infos().empty());
     }
   }
+}
+
+// A cubic target's own curvature rate steps where its edge crosses its knots
+// at a slant, and no smooth face can meet that: G2 there, and told.
+void test_a_target_whose_rate_steps_is_told() {
+  const Place slanted = [](double u, double v) {
+    return gp_Pnt(48 + 30 * u + 2 * std::sin(2 * v), 3 + 27 * v, 4 + 2 * std::cos(3 * v) + 5 * u * u);
+  };
+  NCollection_Array2<gp_Pnt> points(1, 9, 1, 9);
+  for (int i = 1; i <= 9; ++i) {
+    for (int j = 1; j <= 9; ++j) {
+      points(i, j) = slanted((i - 1) / 8.0, (j - 1) / 8.0);
+    }
+  }
+  GeomAPI_PointsToBSplineSurface through;
+  through.Interpolate(points);
+  const g::ShapePtr target = whole("F2:free", through.Surface());
+  const g::ShapePtr face = whole("F1:free", spline(wavy, 9, 9));
+  const gp_Pnt rim = slanted(0, 0.5);
+  const g::ShapePtr made =
+      g::match_surface(*face, "", chain(target, {rim}), Continuity::G3, moved(face, {wavy(1, 0.5)}));
+  check_border("a free-form face to a target whose rate steps, asked G3",
+               across(*made, free_edge(*made, rim), *target, {free_edge(*target, rim)}), Continuity::G2);
+  CHECK(made->infos().size() == 1 && made->infos().front().find("jumps") != std::string::npos);
 }
 
 // A hole's rim onto a sphere's circle that lies off its middle, G3.
@@ -1164,6 +1189,7 @@ MITCAD_BUNDLED_TEST(surface_trimmed_match) {
   test::guarded("knots", test::test_a_faces_knots_hardly_matter);
   test::guarded("rim_off_middle", test::test_a_rim_off_its_middle_meets_g3);
   test::guarded("plain_shapes", test::test_plain_shapes_meet_g3);
+  test::guarded("rate_steps", test::test_a_target_whose_rate_steps_is_told);
   // No operation changed its inputs.
   CHECK(mitcad::geometry::input_changes().empty());
   if (test::failures == 0) {

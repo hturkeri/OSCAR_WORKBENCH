@@ -1651,7 +1651,8 @@ ShapePtr match_whole_side(const Shape& body, int f, const EdgeChain& target, con
     }
   }
   try {
-    ShapePtr bent = replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges)}});
+    std::string told; // of G3 alone
+    ShapePtr bent = replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges, told)}});
     if (joined_edges(*bent) >= joined) {
       return bent;
     }
@@ -1742,9 +1743,13 @@ ShapePtr match_surface(const Shape& body, const std::string& face, const EdgeCha
     if (edges.whole() && continuity != Continuity::G3 && !closed(chain) && natural(body.face(f))) {
       return match_whole_side(body, f, target, chain, continuity, edges);
     }
-    const ShapePtr bent = replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges)}});
+    std::string told;
+    const ShapePtr bent = replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges, told)}});
     if (joined_edges(*bent) < joined_edges(body)) {
       throw std::invalid_argument(kApart);
+    }
+    if (!told.empty()) {
+      bent->add_info(told);
     }
     return bent;
   });

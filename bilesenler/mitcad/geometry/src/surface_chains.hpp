@@ -146,7 +146,7 @@ TopoDS_Face retrimmed(const TopoDS_Face& face, const occ::handle<Geom_Surface>& 
 // chain and G3 (surface_trimmed_match.cpp): the face `f` of the body on its
 // new surface.
 TopoDS_Face matched_trimmed_face(const Shape& body, int f, const EdgeChain& target, Continuity continuity,
-                                 const MatchEdges& edges);
+                                 const MatchEdges& edges, std::string& told);
 
 // How closely a face made on parameters 0 to 1 both ways, its side v = 0 on
 // the target's open chain, meets the target there; `size` is the design's.
