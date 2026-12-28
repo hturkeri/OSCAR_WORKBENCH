@@ -584,6 +584,9 @@ fn turn_fields(
         }
         FeatureDef::ExtendSurface(extend) => openings(&mut extend.openings),
         FeatureDef::MatchSurface(surface) => openings(&mut surface.openings),
+        FeatureDef::EditSurface(surface) => {
+            surface.moves.iter_mut().for_each(|m| v(&mut m.offset));
+        }
         FeatureDef::RuledSurface(ruled) => {
             openings(&mut ruled.openings);
             some(&mut ruled.direction);

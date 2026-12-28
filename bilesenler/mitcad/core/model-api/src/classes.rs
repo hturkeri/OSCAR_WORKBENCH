@@ -1228,6 +1228,8 @@ const QUERIES: &[(&str, ApiClass)] = &[
     ("link_part_rows", FileIo),
     // A body's own timeline (mitcad#3834).
     ("body_timeline", Model),
+    // A face's control net, as Edit Surface moves it.
+    ("surface_poles", Model),
 ];
 
 fn class_in(table: &[(&str, ApiClass)], name: &str) -> Option<ApiClass> {

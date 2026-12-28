@@ -3101,6 +3101,47 @@ pub trait Kernel: Send {
             "setback distances of chamfer corners",
         ))
     }
+
+    // Edit Surface and Rebuild Surface (`crate::surface_poles`).
+
+    /// The control net of the body's face (its only face when none is
+    /// named) with the edit's rebuild, locks and moves
+    /// ([`crate::surface_poles::SurfaceEdit`]; its net's size is checked
+    /// only when it has moves). The body is not changed.
+    fn surface_poles(
+        &self,
+        _body: &Self::Shape,
+        _face: Option<&FaceName>,
+        _edit: &crate::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<crate::surface_poles::SurfacePoles, KernelError> {
+        Err(KernelError::Unsupported("control points of surfaces"))
+    }
+
+    /// The surface body with the control points of its face moved: the
+    /// face keeps its name and its trims, its joined edges must stay.
+    fn edit_surface(
+        &self,
+        _body: &Self::Shape,
+        _face: Option<&FaceName>,
+        _edit: &crate::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("edited surfaces"))
+    }
+
+    /// The surface body with its face refitted with chosen degrees and
+    /// patch counts, its borders kept as `borders` asks; refused with the
+    /// deviation reached when it lies farther than `tolerance` (mm) from
+    /// the face. The face keeps its name and its trims.
+    fn rebuild_surface(
+        &self,
+        _body: &Self::Shape,
+        _face: Option<&FaceName>,
+        _fit: crate::surface_poles::NetFit,
+        _borders: crate::surface_poles::BorderHold,
+        _tolerance: Option<f64>,
+    ) -> Result<crate::surface_poles::RebuiltSurface<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("rebuilt surfaces"))
+    }
 }
 
 /// A corner's setback (mitcad#3952): the vertex and how far from it the

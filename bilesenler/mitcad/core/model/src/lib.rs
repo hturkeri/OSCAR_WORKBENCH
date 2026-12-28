@@ -225,6 +225,8 @@ mod surface_tests;
 // Surface modelling: surface bodies and their features (mitcad#455).
 pub use kernel::Unstitched;
 pub use mitcad_model_base::surface_modelling;
+// Edit Surface and Rebuild Surface: a face's control net.
+pub use mitcad_model_base::surface_poles;
 pub use surface_modelling::{
     BlendEnd, BlendSpec, BodyEdges, BoundaryCurve, BoundaryCurves, BoundarySpec, ExtendMode,
     Fairing, OpeningEdges, RuledCorners, RuledMode, RuledSpec, TrimSpec, TrimTool,

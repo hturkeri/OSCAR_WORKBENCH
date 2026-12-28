@@ -380,6 +380,8 @@ mod drawing_local_depth;
 // Clone Body: the clone_body command and the body_timeline query
 // (mitcad#3834).
 mod body_clone;
+// Edit Surface: a face's control net, the surface_poles query.
+mod surface_poles;
 // Section Analysis worked out without the document, off the UI thread
 // (mitcad#438).
 pub use analysis::{PreparedClips, PreparedQuery};
@@ -2148,6 +2150,9 @@ named_enum! {
         // The steps of one body's history, for the timeline's filter
         // (mitcad#3834, `body_clone.rs`).
         "body_timeline" => BodyTimeline(body_clone::BodyTimelineQuery),
+        // A face's control net, as Edit Surface moves it
+        // (`surface_poles.rs`).
+        "surface_poles" => SurfacePoles(Box<surface_poles::PolesQuery>),
     }
 }
 
@@ -3261,6 +3266,8 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             }
             // A body's own timeline (mitcad#3834).
             Query::BodyTimeline(query) => body_clone::timeline(self, &query)?,
+            // A face's control net.
+            Query::SurfacePoles(query) => surface_poles::query(self, &query)?,
         };
         // A result with `warnings` lists them as `notices` too (mitcad#1040).
         notice::add_notices(&mut result);
