@@ -45979,7 +45979,15 @@ of it or a part.
   bodies) and its change (5 %, or 0.001 / the size squared). A match that
   misses one of them, moves an edge that stays, folds over itself or back
   over the target is refused in words, with the values measured in the
-  detail; the design keeps the face as it was.
+  detail; the design keeps the face as it was. Sides of untrimmed faces up
+  to `g2` are measured alike (`measured` of
+  [match_surface](commands-2.md#match_surface)). A face that would swing far
+  from where it was is refused too.
+- **G3 onto a target whose own rate jumps** (a cubic spline face where its
+  edge crosses the face's knots at a slant): no smooth face can follow a
+  jump. The face made keeps between the target's least and largest rate
+  within 2 % of the chain's length to either side; there it is G2, and the
+  feature's information says so.
 
 [fair_surface](commands-2.md#fair_surface) smooths trimmed B-spline faces:
 every control point that shapes the surface along one of the face's edges

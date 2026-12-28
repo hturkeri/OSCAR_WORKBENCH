@@ -8949,12 +8949,16 @@ the opposite side stays where it was. A face bounded by its surface's
 parameter range alone (four sides, no holes) that meets an open chain up
 to `g2` is resampled with the changes fading across it (quintic blends, no
 change at the opposite side) and fitted again, its slopes across held at
-both sides. Trimmed faces, chosen edges (`face_edges`, `face_openings`),
+both sides; where that misses the target it is bent as a trimmed face is.
+Trimmed faces, chosen edges (`face_edges`, `face_openings`),
 closed chains, a part of a chain (`range`, `target_range`) and `g3`:
 [Match and fair trimmed faces](commands.md#match-and-fair-trimmed-faces-mitcad455).
 The body keeps its id and the face its name; its faces are
-sewn again within 0.001 mm (neighbours along the moved sides come
-apart). A solid is refused.
+sewn again within 0.001 mm. A match that misses its limits, or by which
+faces of the body would come apart, is refused in words. `measured` is a
+version flag that adding or editing a match sets: matches saved without it
+(designs made before the result was measured) keep such a face, with a
+warning on the feature, until they are edited. A solid is refused.
 
 ### fair_surface
 

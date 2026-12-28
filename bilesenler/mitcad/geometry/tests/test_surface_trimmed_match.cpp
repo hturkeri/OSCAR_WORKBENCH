@@ -920,6 +920,23 @@ void test_plain_shapes_meet_g3() {
   }
 }
 
+// The panel says from which end a part counts: 0 is where the edges start
+// that have the face on their left, seen from its front.
+void test_a_part_counts_from_the_end_it_says() {
+  const occ::handle<Geom_Surface> up = new Geom_Plane(gp_Ax3(gp_Pnt(0, 0, 3), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)));
+  const g::ShapePtr face = patch("F1:flat", up, 6, 46, 0, 30);
+  const g::ShapePtr target = upright_cylinder();
+  // Seen from above, the side at x = 6 runs from y = 30 to y = 0.
+  g::MatchEdges first = moved(face, {gp_Pnt(6, 15, 3)});
+  first.range = std::array<double, 2>{0.0, 0.3};
+  const g::ShapePtr made = g::match_surface(*face, "", chain(target, {gp_Pnt(0, 15, 0)}), Continuity::G1, first);
+  const auto off = [&](const gp_Pnt& p) {
+    return BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(p).Vertex(), made->occt()).Value();
+  };
+  CHECK(off(gp_Pnt(0, 30, 0)) < 1.0e-3 && off(gp_Pnt(0, 22, 0)) < 1.0e-3);
+  CHECK(off(gp_Pnt(0, 1, 0)) > 1.0 && off(gp_Pnt(6, 0, 3)) < 1.0e-3);
+}
+
 // A cubic target's own curvature rate steps where its edge crosses its knots
 // at a slant, and no smooth face can meet that: G2 there, and told.
 void test_a_target_whose_rate_steps_is_told() {
@@ -1189,6 +1206,7 @@ MITCAD_BUNDLED_TEST(surface_trimmed_match) {
   test::guarded("knots", test::test_a_faces_knots_hardly_matter);
   test::guarded("rim_off_middle", test::test_a_rim_off_its_middle_meets_g3);
   test::guarded("plain_shapes", test::test_plain_shapes_meet_g3);
+  test::guarded("part_ends", test::test_a_part_counts_from_the_end_it_says);
   test::guarded("rate_steps", test::test_a_target_whose_rate_steps_is_told);
   // No operation changed its inputs.
   CHECK(mitcad::geometry::input_changes().empty());
