@@ -210,7 +210,10 @@ fn a_networks_continuity_is_refused_in_words_where_it_does_not_fit() {
         (
             network(
                 &[s.edge(0, json!({})), s.edge(2, json!({}))],
-                &[s.curve(0, json!({"continuity": "g2"})), s.curve(1, json!({}))],
+                &[
+                    s.curve(0, json!({"continuity": "g2"})),
+                    s.curve(1, json!({})),
+                ],
             ),
             "a curvature only beside a body's edges",
         ),
@@ -280,7 +283,10 @@ fn a_lofts_tangent_and_smooth_ends_continue_the_faces_beside_edge_sections() {
     // the file.
     let uid = add(
         &mut s.b.doc,
-        loft(&[chain(&s, 0, json!({})), chain(&s, 2, json!({}))], json!({})),
+        loft(
+            &[chain(&s, 0, json!({})), chain(&s, 2, json!({}))],
+            json!({}),
+        ),
     );
     let spec = last_spec(&s.b.doc, "loft");
     assert!(!spec.contains("beside"), "{spec}");

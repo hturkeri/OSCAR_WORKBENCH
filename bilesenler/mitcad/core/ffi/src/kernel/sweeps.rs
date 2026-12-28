@@ -560,33 +560,34 @@ pub fn loft(spec: &LoftSpec<'_, SharedPtr<Shape>>) -> Result<SharedPtr<Shape>, K
     };
     let (start_has_face, start_face_body, start_face) = end_face(spec.start_face.as_ref())?;
     let (end_has_face, end_face_body, end_face) = end_face(spec.end_face.as_ref())?;
-    let mut end_chain = |edges: Option<&BodyEdges<'_, SharedPtr<Shape>>>| -> Result<_, KernelError> {
-        let Some(edges) = edges else {
-            return Ok(ffi::LoftEndChain {
-                body: 0,
-                edges: Vec::new(),
-                openings: Vec::new(),
-                face: String::new(),
-            });
+    let mut end_chain =
+        |edges: Option<&BodyEdges<'_, SharedPtr<Shape>>>| -> Result<_, KernelError> {
+            let Some(edges) = edges else {
+                return Ok(ffi::LoftEndChain {
+                    body: 0,
+                    edges: Vec::new(),
+                    openings: Vec::new(),
+                    face: String::new(),
+                });
+            };
+            occt(edges.body)?;
+            bodies.push(edges.body.clone());
+            let chain = super::surface_fills::chain(edges, bodies.len() - 1);
+            Ok(ffi::LoftEndChain {
+                body: chain.body,
+                edges: chain.edges,
+                openings: chain
+                    .openings
+                    .into_iter()
+                    .map(|o| ffi::LoftEndOpening {
+                        index: o.index,
+                        faces: o.faces,
+                        at: o.at,
+                    })
+                    .collect(),
+                face: chain.face,
+            })
         };
-        occt(edges.body)?;
-        bodies.push(edges.body.clone());
-        let chain = super::surface_fills::chain(edges, bodies.len() - 1);
-        Ok(ffi::LoftEndChain {
-            body: chain.body,
-            edges: chain.edges,
-            openings: chain
-                .openings
-                .into_iter()
-                .map(|o| ffi::LoftEndOpening {
-                    index: o.index,
-                    faces: o.faces,
-                    at: o.at,
-                })
-                .collect(),
-            face: chain.face,
-        })
-    };
     let start_chain = end_chain(spec.start_edges.as_ref())?;
     let end_chain = end_chain(spec.end_edges.as_ref())?;
     let input = ffi::LoftInput {
