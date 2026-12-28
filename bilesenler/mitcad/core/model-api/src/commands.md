@@ -46082,7 +46082,7 @@ solid.
 
 ```json
 {"type": "rebuild_surface", "body": "F2.b0", "face": "F2:offset(F1:side0)", "u_degree": 3, "u_patches": 16,
- "v_degree": 1, "v_patches": 1, "borders": "g1", "tolerance": 0.01}
+ "v_degree": 3, "v_patches": 1, "borders": "g1", "tolerance": 0.01}
 ```
 
 - `u_degree`, `v_degree`: 1 to 9; `u_patches`, `v_patches`: 1 to 100; each
@@ -46092,10 +46092,16 @@ solid.
   split the face's own patches, the longest first. Anything else (a lower
   degree, fewer patches, other patches round a cylinder or where the net
   has creases) is a least-squares fit without weights, smooth across its
-  even patches. A closed direction stays closed.
+  even patches. A closed direction stays closed. The fit keeps the face's
+  own parameters: a round face that is already a net with weights (an exact
+  Edit Surface or a raised degree before) runs unevenly between its arcs
+  and needs about 48 patches of degree 3 round it where the cylinder itself
+  needs 16. Rebuild such a face first, then edit it.
 - `borders`: what every side keeps: `free` (the default), `g0`, `g1` or
-  `g2`. Refused when the fit misses it: 0.001 mm, 0.05 degrees, 1 % of the
-  curvature (or 1e-4 over the size of the net).
+  `g2`, which take 1, 2 and 3 rows of control points at each open side.
+  Refused when the net has too few rows for that, or when the fit misses
+  it: 0.001 mm, 0.05 degrees, 1 % of the curvature (or 1e-4 over the size
+  of the net), each point against the nearest one of the old border.
 - `tolerance` (a parameter, mm; left out: any distance): refused, with the
   distance reached, when the rebuilt face lies farther than it from the
   face.

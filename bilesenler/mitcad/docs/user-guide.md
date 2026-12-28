@@ -21458,11 +21458,13 @@ move the points again.
 
 **Rebuild Surface** replaces a face by one with the degrees and patches you
 enter. 0 keeps the face's own number. A higher degree alone does not change
-the surface, and neither do more patches on most free-form faces. Other numbers fit a new surface as close as they allow. The
-timeline tells how far it lies from the old one. With Limit the Deviation, MitCad
-refuses a face that lies farther away than the tolerance. Edges Keep says
-what stays along the edges. If a rebuild is refused, enter more patches or
-a higher degree.
+the surface, and neither do more patches on most free-form faces. Other
+numbers fit a new surface as close as they allow. The timeline tells how far
+it lies from the old one. With Limit the Deviation, MitCad refuses a face
+that lies farther away than the tolerance. Edges Keep says what stays along
+the edges. If a rebuild is refused, enter more patches or a higher degree.
+Rebuild a round face before you edit its points: afterwards it needs about
+three times as many patches.
 
 A trimmed face keeps its trims in both commands: they lie at the same
 place on the new surface.
