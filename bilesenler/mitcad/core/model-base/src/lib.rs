@@ -102,3 +102,7 @@ pub mod surface_quality;
 pub mod surface_poles;
 // Laws along chains and faces, Variable Offset and Section Surface.
 pub mod surface_laws;
+// Face Blend (a ball rolled between two faces) and Deform Body (a body
+// carried through a deformation of space).
+pub mod deform_body;
+pub mod face_blend;

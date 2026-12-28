@@ -179,6 +179,8 @@ search: type the start of a command's name and press Enter.
   - [Surface modeling](#surface-modeling)
   - [Shape a surface by its control points](#shape-a-surface-by-its-control-points)
   - [Make values change along a surface](#make-values-change-along-a-surface)
+  - [Blend faces with a rolling ball](#blend-faces-with-a-rolling-ball)
+  - [Deform a whole body](#deform-a-whole-body)
   - [Patch, Stitch and Thicken](#patch-stitch-and-thicken)
   - [Midsurface](#midsurface)
   - [Reference Geometry and Reference Edges](#reference-geometry-and-reference-edges)
@@ -3794,11 +3796,12 @@ choose what to select without going back to Solid.
 
 - **Create:** Create Sketch; from profiles: Surface Extrude, Surface
   Revolve, Surface Sweep, Surface Loft, Surface Helix; from edges: Patch,
-  Ruled Surface, Boundary Surface, Blend Surface, Section Surface; Offset
-  Surface, Variable Offset. Buttons: Create Sketch, Surface Extrude and
-  Patch.
+  Ruled Surface, Boundary Surface, Blend Surface, Face Blend, Section
+  Surface; Offset Surface, Variable Offset. Buttons: Create Sketch, Surface
+  Extrude and Patch.
 - **Modify:** Trim, Untrim, Extend; Stitch, Unstitch, Reverse Normal;
-  Match Surface, Fair Surface, Edit Surface, Rebuild Surface; Thicken,
+  Match Surface, Fair Surface, Edit Surface, Rebuild Surface, Deform Body;
+  Thicken,
   Boundary Fill. Buttons: Trim and Thicken.
 - **Curves:** the curves that go with surfaces: Curve on Face,
   Isoparametric Curve; Blend Curve (a bridge between the ends of curves or
@@ -21525,6 +21528,66 @@ bend, the message says so.
 
 The details are in
 [commands.md](../core/model-api/src/commands.md#laws-variable-offset-and-section-surface).
+
+### Blend faces with a rolling ball
+
+A fillet needs an edge. **Face Blend** (Surface › Create) needs none: a
+ball rolls between two faces and touches both, and its trace becomes a
+smooth surface between them.
+
+1. Select the First Faces. You can select several faces that lie beside
+   each other and go smoothly into each other.
+2. Select the Second Faces, on the same body or on another one.
+3. Enter the Radius.
+4. Click OK.
+
+With **Trim Faces**, MitCad cuts the faces along the blend and removes
+what lies past it. With **Stitch**, the faces and the blend become one
+body. Both are on at first. For faces of a solid, turn Trim Faces off.
+
+If the ball rolls on the wrong side of a face, set First Side or Second
+Side to Front or Back.
+
+To change the radius along the blend, set Radius Type to **Law**. Each row
+gives a radius at a position: 0 is the start of the blend and 1 its end.
+Smooth makes the change soft. If the blend goes all the way round, the
+first and the last radius must be the same.
+
+With Section set to **Conic**, the sections are flatter or sharper than an
+arc. A small Rho makes them flat, a large one sharp.
+
+If the ball is too large to fit between the faces, or too small to reach
+both, Face Blend says so. Enter another radius.
+
+### Deform a whole body
+
+**Deform Body** (Surface › Modify) changes the shape of a surface body or
+a solid as if it were soft. The body keeps its faces and their names, so
+later features still find them.
+
+1. Select the Body.
+2. Choose the Deformation:
+   - **Pull Points** moves points you select. What lies within the Radius
+     follows, less the farther it is.
+   - **Bend** turns the body along the Axis into an arc, toward the
+     direction you select.
+   - **Twist** turns it about the Axis.
+   - **Taper** makes it narrower or wider toward the end of the Axis.
+   - **Stretch** makes it longer or shorter along the Axis.
+3. Enter the values and click OK.
+
+**Limit the Range** deforms only a part along the axis. What lies behind
+it moves along but keeps its shape. If a twist, taper or stretch starts or
+ends inside the body, turn on **Smooth**, or it would make a crease there.
+
+**Kept Boxes** hold places that must not move, such as a flange with bolt
+holes. The deformation starts softly around each box.
+
+MitCad refuses a deformation that would fold the body, for example a bend
+that is too tight. Use a smaller angle, a longer range or a larger radius.
+
+The details are in
+[commands.md](../core/model-api/src/commands.md#face-blend-and-deform-body).
 
 ### Patch, Stitch and Thicken
 

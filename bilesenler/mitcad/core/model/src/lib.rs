@@ -229,6 +229,8 @@ pub use mitcad_model_base::surface_modelling;
 pub use mitcad_model_base::surface_poles;
 // Laws along chains and faces, Variable Offset and Section Surface.
 pub use mitcad_model_base::surface_laws;
+// Face Blend and Deform Body.
+pub use mitcad_model_base::{deform_body, face_blend};
 pub use surface_modelling::{
     BlendEnd, BlendSpec, BodyEdges, BoundaryCurve, BoundaryCurves, BoundarySpec, ExtendMode,
     Fairing, MatchEdges, OpeningEdges, RuledCorners, RuledMode, RuledSpec, TrimSpec, TrimTool,

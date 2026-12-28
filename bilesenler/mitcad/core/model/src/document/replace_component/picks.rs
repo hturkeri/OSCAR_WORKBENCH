@@ -342,6 +342,8 @@ pub(super) fn links_of(def: &FeatureDef) -> Links {
         // Variable Offset's body and Section Surface's sketches and bodies
         // are their component's.
         D::VariableOffset(_) | D::SectionSurface(_) => Links::None,
+        // So are Face Blend's and Deform Body's.
+        D::FaceBlend(_) | D::DeformBody(_) => Links::None,
     }
 }
 

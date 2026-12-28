@@ -907,3 +907,12 @@ target_sources(mitcad_geometry PRIVATE
   include/mitcad/geometry/variable_offset.hpp
   src/section_surface.cpp
   include/mitcad/geometry/section_surface.hpp)
+# Surface modelling: Deform Body and Face Blend, and the splines through
+# points known one by one that both are made of.
+target_sources(mitcad_geometry PRIVATE
+  src/smooth_fit.cpp
+  src/smooth_fit.hpp
+  src/deform_body.cpp
+  include/mitcad/geometry/deform_body.hpp
+  src/face_blend.cpp
+  include/mitcad/geometry/face_blend.hpp)

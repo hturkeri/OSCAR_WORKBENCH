@@ -145,6 +145,11 @@ void registerSurfacePoleCommands(CommandRegistry& registry, const CommandContext
 // app/COMMANDS.md "Laws, Variable Offset and Section Surface"), in the
 // SURFACE tab's CREATE group.
 void registerSurfaceLawCommands(CommandRegistry& registry, const CommandContext& context);
+// Face Blend (FaceBlendCommands.cpp), after Blend Surface in the SURFACE
+// tab's CREATE group, and Deform Body (DeformBodyCommands.cpp), after
+// Rebuild Surface in its MODIFY group (app/COMMANDS.md the same).
+void registerFaceBlendCommands(CommandRegistry& registry, const CommandContext& context);
+void registerDeformBodyCommands(CommandRegistry& registry, const CommandContext& context);
 
 // Redefine Sketch Plane (mitcad#787, SketchPlaneCommands.cpp): a sketch
 // moved to another plane or face and placed there, from the sketch's

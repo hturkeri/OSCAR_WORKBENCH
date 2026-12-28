@@ -590,6 +590,22 @@ fn turn_fields(
         FeatureDef::EditSurface(surface) => {
             surface.moves.iter_mut().for_each(|m| v(&mut m.offset));
         }
+        FeatureDef::DeformBody(deform) => {
+            if let crate::features::deform_body::DeformShape::Pull { points } = &mut deform.shape {
+                points.iter_mut().for_each(|p| v(&mut p.offset));
+            }
+            // A quarter turn takes a box along the axes to one again, its
+            // lower corner to another.
+            for keep in &mut deform.keep {
+                v(&mut keep.low);
+                v(&mut keep.high);
+                for (low, high) in keep.low.iter_mut().zip(&mut keep.high) {
+                    if low > high {
+                        std::mem::swap(low, high);
+                    }
+                }
+            }
+        }
         FeatureDef::RuledSurface(ruled) => {
             openings(&mut ruled.openings);
             some(&mut ruled.direction);

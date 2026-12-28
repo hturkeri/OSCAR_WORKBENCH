@@ -153,6 +153,10 @@ pub mod vertex_chamfer;
 pub mod surface_poles;
 // Variable Offset and Section Surface.
 pub mod surface_laws;
+// Face Blend and Deform Body: a ball rolled between faces, a body bent,
+// twisted, tapered, stretched or pulled.
+pub mod deform_body;
+pub mod face_blend;
 // SpaceClaim documents (.scdoc, .scdocx, .dsco).
 mod scdoc;
 
@@ -4479,6 +4483,45 @@ impl Kernel for OcctKernel {
         let list = shape_list(&bodies)?;
         surface_laws::ffi::section_surface(&spec.feature.to_string(), &list, &pieces, &section)
             .map_err(failed)
+    // Face Blend (face_blend.rs) and Deform Body (deform_body.rs).
+
+    fn face_blend(
+        &self,
+        spec: &mitcad_model::face_blend::FaceBlendSpec<'_, Self::Shape>,
+    ) -> Result<mitcad_model::face_blend::FaceBlendShapes<Self::Shape>, KernelError> {
+        // (The geometry knows one body by its address.)
+        let first = occt(spec.first.body)?;
+        let second = if spec.one_body {
+            first
+        } else {
+            occt(spec.second.body)?
+        };
+        let mut made = [SharedPtr::null(), SharedPtr::null(), SharedPtr::null()];
+        let [blend, cut, other] = &mut made;
+        face_blend::ffi::face_blend(
+            &spec.feature.to_string(),
+            first,
+            second,
+            &face_blend::data(spec),
+            blend,
+            cut,
+            other,
+        )
+        .map_err(failed)?;
+        let [blend, first, second] = made.map(|shape| (!shape.is_null()).then_some(shape));
+        Ok(mitcad_model::face_blend::FaceBlendShapes {
+            blend,
+            first,
+            second,
+        })
+    }
+
+    fn deform_body(
+        &self,
+        body: &Self::Shape,
+        spec: &mitcad_model::deform_body::DeformSpec,
+    ) -> Result<Self::Shape, KernelError> {
+        deform_body::ffi::deform_body(occt(body)?, &deform_body::data(spec)).map_err(failed)
     }
 }
 

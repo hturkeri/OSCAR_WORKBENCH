@@ -5475,6 +5475,12 @@ endif()
 # opened again.
 if(BUILD_TESTING)
   foreach(script law_extension variable_offset section_surface)
+# Face Blend and Deform Body: a ball rolled round a tube on a plate, in a
+# corner and round a tube through a free-form strip; bodies bent, twisted,
+# stretched, tapered and pulled, into known volumes, areas and extents,
+# following their parameters, refused in words, saved and opened again.
+if(BUILD_TESTING)
+  foreach(script face_blend deform_body)
     set(design "${CMAKE_CURRENT_BINARY_DIR}/${script}.mitcad")
     add_test(NAME cli.${script}
       COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.json" --save "${design}")
