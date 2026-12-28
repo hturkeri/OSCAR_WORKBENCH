@@ -83,7 +83,8 @@ double eased(double t) {
 }
 
 [[noreturn]] void refuse(const std::string& words, const std::string& detail, const std::vector<ErrorPlace>& places) {
-  throw std::invalid_argument(placed_error(words, detail, places));
+  // Agents read the detail alone: it says the words too.
+  throw std::invalid_argument(placed_error(words, words + " (" + detail + ")", places));
 }
 
 // The position, derivatives and unit normal of a face's surface at a point,
@@ -2310,7 +2311,7 @@ private:
     if (!BRepCheck_Analyzer(result).IsValid()) {
       const std::optional<detail::CheckFinding> finding = detail::check_finding(result);
       throw std::runtime_error(placed_error(what + " did not come out as valid surfaces; use another radius",
-                                            what + " fails the checker" + (finding ? finding->text : std::string()), {}));
+                                            what + " did not come out as valid surfaces; use another radius" + (finding ? finding->text : std::string()), {}));
     }
     detail::FaceNamer namer(result);
     for (const Cut::Piece& piece : pieces) {

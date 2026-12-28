@@ -69,6 +69,12 @@ std::string number(double value) {
   return text;
 }
 
+// An error with its places; its detail, which agents read alone, says the
+// words too.
+std::string worded(const std::string& words, const std::string& detail, const std::vector<ErrorPlace>& places) {
+  return placed_error(words, words + " (" + detail + ")", places);
+}
+
 // 0 to 1 with no slope and no curvature at both ends.
 double eased(double t) {
   t = std::clamp(t, 0.0, 1.0);
@@ -178,7 +184,7 @@ public:
     if ((m_start_inside || m_end_inside) && !m_is.smooth && m_is.kind != Kind::Bend) {
       const std::string kind = kind_name(m_is.kind);
       throw std::invalid_argument(
-          placed_error("the range " + std::string(m_start_inside ? "starts" : "ends") + " inside the body, where an even " +
+          worded("the range " + std::string(m_start_inside ? "starts" : "ends") + " inside the body, where an even " +
                            kind + " would crease the faces; make the " + kind +
                            " smooth, or let the range reach past the body",
                        "the body runs from " + number(box.low[2]) + " to " + number(box.high[2]) +
@@ -508,8 +514,9 @@ private:
 };
 
 [[noreturn]] void refuse_fold(const SpaceMap& map, const gp_Pnt& at) {
-  throw std::invalid_argument(placed_error(
-      map.fold_words(), "a small volume there becomes " + number(map.volume_ratio(at)) + " times itself", {point_place(at)}));
+  throw std::invalid_argument(worded(map.fold_words(),
+                                     "a small volume there becomes " + number(map.volume_ratio(at)) + " times itself",
+                                     {point_place(at)}));
 }
 
 occ::handle<Geom_Surface> placed_surface(const TopoDS_Face& face) {
@@ -562,7 +569,7 @@ public:
       const std::optional<detail::CheckFinding> finding = detail::check_finding(result);
       throw std::invalid_argument(placed_error(
           "the deformed body is not valid: its faces cross each other or themselves; use a smaller deformation",
-          "the deformed shape fails the checker" + (finding ? finding->text : std::string()), {}));
+          "the deformed body is not valid" + (finding ? finding->text : std::string()), {}));
     }
     for (TopExp_Explorer it(result, TopAbs_SOLID); it.More(); it.Next()) {
       GProp_GProps volume;
@@ -609,7 +616,7 @@ private:
   // The refusal of a face or an edge the fit cannot follow.
   [[noreturn]] void refuse_fit(double deviation, const ErrorPlace& place) const {
     throw std::invalid_argument(
-        placed_error("the deformation is too sharp for this face or edge to follow within " + number(kDeformTolerance) +
+        worded("the deformation is too sharp for this face or edge to follow within " + number(kDeformTolerance) +
                          " mm; use a smaller amount, a larger radius, or a longer range",
                      "the image is " + number(deviation) + " mm off with " + std::to_string(kMostPatches) + " patches",
                      {place}));
