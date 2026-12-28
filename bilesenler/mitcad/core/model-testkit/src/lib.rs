@@ -3921,9 +3921,19 @@ impl Kernel for MockKernel {
             let rails: Vec<String> = spec.rails.iter().map(|r| names(r)).collect();
             text += &format!(" rails {}", rails.join("; "));
         }
-        for (which, end, face) in [
-            ("start", spec.start, spec.start_face.as_ref()),
-            ("end", spec.end, spec.end_face.as_ref()),
+        for (which, end, face, edges) in [
+            (
+                "start",
+                spec.start,
+                spec.start_face.as_ref(),
+                spec.start_edges.as_ref(),
+            ),
+            (
+                "end",
+                spec.end,
+                spec.end_face.as_ref(),
+                spec.end_edges.as_ref(),
+            ),
         ] {
             if !matches!(end.kind, LoftEndKind::Free | LoftEndKind::PointSharp) {
                 text += &format!(
@@ -3938,6 +3948,10 @@ impl Kernel for MockKernel {
             // A Perpendicular end's face (mitcad#2345).
             if let Some(face) = face {
                 text += &format!(" face {}", face.face);
+            }
+            // The chain whose faces a Tangent or Smooth end continues.
+            if let Some(edges) = edges {
+                text += &format!(" beside {}", describe_body_edges(edges)?);
             }
         }
         // A frame along the centre line (mitcad#543).

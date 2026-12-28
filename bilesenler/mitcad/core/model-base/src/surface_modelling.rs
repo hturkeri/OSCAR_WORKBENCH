@@ -215,7 +215,10 @@ pub enum BoundaryCurves<'a, S> {
     },
     /// Curves one way (`u`, two or more, lofted through in order) and
     /// curves crossing them (`v`, none or two or more): a Coons patch of
-    /// two each way, a Gordon surface through more.
+    /// two each way, a Gordon surface through more. The first and the last
+    /// curve of `u` and of `v` (with both) may have a continuity: the
+    /// surface meets the face beside those edges with it (a sketch's plane
+    /// tangent only) and still runs through every curve.
     Network {
         u: &'a [BoundaryCurve<'a, S>],
         v: &'a [BoundaryCurve<'a, S>],

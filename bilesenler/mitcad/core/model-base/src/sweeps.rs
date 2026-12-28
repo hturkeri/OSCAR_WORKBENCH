@@ -229,7 +229,8 @@ pub enum LoftEndKind {
 /// a positive angle, the distance between the sections'
 /// centres; `Tangent` and `Smooth` (a face) continuing each face next to
 /// the section across its edge, G1 or G2, the distance between the
-/// sections' corresponding vertices; `PointTangent` (a point) a rounded
+/// sections' corresponding vertices, or (a chain of a body's edges) the one
+/// face beside each edge, away from that face; `PointTangent` (a point) a rounded
 /// tip whose tangent plane is at right angles to the line to the next
 /// section's centre, each point's distance from that line.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -302,6 +303,12 @@ pub struct LoftSpec<'a, S> {
     /// a body's face each; `None`: the section's own face or plane.
     pub start_face: Option<LoftFace<'a, S>>,
     pub end_face: Option<LoftFace<'a, S>>,
+    /// The chains of a body's edges that `Tangent` and `Smooth` ends at
+    /// [`LoftSection::Chain`] sections continue the faces beside: the
+    /// edges the section's curves are of, `face` where an edge lies between
+    /// two faces.
+    pub start_edges: Option<crate::surface_modelling::BodyEdges<'a, S>>,
+    pub end_edges: Option<crate::surface_modelling::BodyEdges<'a, S>>,
 }
 
 /// A face of a body that a loft's Perpendicular end leaves at right angles
