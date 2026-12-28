@@ -75,10 +75,13 @@ private:
     occ::handle<Geom2d_Curve> pcurve;
     bool edge_reversed = false; // in the face, the face's orientation applied
     bool face_reversed = false;
+    bool closed = false; // its two ends are one point
     std::vector<std::pair<double, gp_Pnt>> samples;
   };
   // The parameter of the piece's point nearest to p, and its distance.
   static std::pair<double, double> nearest(const Piece& piece, const gp_Pnt& p);
+  // The same between the neighbours of a sample.
+  static std::pair<double, double> nearest_from(const Piece& piece, const gp_Pnt& p, std::size_t sample);
   static Local local_at(const Piece& piece, double t);
 
   std::vector<Piece> m_pieces;

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <BRepCheck_Analyzer.hxx>
+#include <GeomAPI_PointsToBSplineSurface.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_SphericalSurface.hxx>
@@ -295,6 +296,145 @@ void test_a_border_along_a_trim() {
   CHECK(g::stitch({made.get(), below.get(), o.above.get()}, 1.0e-3)->face_count() == 3);
 }
 
+// Waves as high as an eighth of their length, twisted and bent sideways:
+// the curvature across the borders changes its sign along them, and beside
+// a corner of two G2 borders nothing is symmetric.
+Net steeply_waved() {
+  constexpr int kPoints = 13;
+  NCollection_Array2<gp_Pnt> points(1, kPoints, 1, kPoints);
+  for (int i = 0; i < kPoints; ++i) {
+    for (int j = 0; j < kPoints; ++j) {
+      const double x = -50.0 + 100.0 * i / (kPoints - 1);
+      const double y = -50.0 + 100.0 * j / (kPoints - 1);
+      points(i + 1, j + 1) = gp_Pnt(x + 0.0008 * y * y, y - 0.001 * x * x,
+                                    6.0 * std::sin(x / 14.0) * std::cos(y / 17.0) + 0.004 * x * y + 0.003 * y * y);
+    }
+  }
+  GeomAPI_PointsToBSplineSurface through_points;
+  through_points.Interpolate(points);
+  return through_points.Surface();
+}
+
+void test_corners_of_continuous_borders_on_steep_waves() {
+  const Net net = steeply_waved();
+  double a = 0, b = 0, c = 0, d = 0;
+  net->Bounds(a, b, c, d);
+  const auto u_at = [&](double t) { return a + (b - a) * t; };
+  const auto v_at = [&](double t) { return c + (d - c) * t; };
+  const double u0 = u_at(0.27), u1 = u_at(0.71), v0 = v_at(0.31), v1 = v_at(0.76);
+  const std::vector<g::ShapePtr> beside{sheet_of({part_of(net, u0, u1, v_at(0.03), v0)}, {"F1:below"}),
+                                        sheet_of({part_of(net, u0, u1, v1, v_at(0.98))}, {"F2:above"}),
+                                        sheet_of({part_of(net, u_at(0.02), u0, v0, v1)}, {"F3:left"}),
+                                        sheet_of({part_of(net, u1, u_at(0.97), v0, v1)}, {"F4:right"})};
+  const std::vector<gp_Pnt> at{net->Value((u0 + u1) / 2, v0), net->Value((u0 + u1) / 2, v1),
+                               net->Value(u0, (v0 + v1) / 2), net->Value(u1, (v0 + v1) / 2)};
+  const g::Continuity g0 = g::Continuity::G0, g1 = g::Continuity::G1, g2 = g::Continuity::G2;
+  const char* const names[] = {"below", "above", "left", "right"};
+  for (const std::vector<g::Continuity>& wanted : std::vector<std::vector<g::Continuity>>{{g2, g2, g2, g2},
+                                                                                          {g2, g0, g2, g0},
+                                                                                          {g0, g2, g0, g2},
+                                                                                          {g2, g2, g1, g1},
+                                                                                          {g1, g1, g2, g2},
+                                                                                          {g2, g1, g0, g2}}) {
+    std::vector<g::BoundaryCurve> curves;
+    std::string kind;
+    for (std::size_t i = 0; i < 4; ++i) {
+      curves.push_back(edges(beside[i], {at[i]}, wanted[i]));
+      kind += wanted[i] == g0 ? " G0" : wanted[i] == g1 ? " G1" : " G2";
+    }
+    const g::ShapePtr made = g::boundary_network("F9", {curves[0], curves[1]}, {curves[2], curves[3]});
+    CHECK(valid(*made));
+    for (std::size_t i = 0; i < 4; ++i) {
+      if (wanted[i] != g0) {
+        check_border((std::string("steep") + kind + ", " + names[i]).c_str(), *made, *beside[i],
+                     edge_near(beside[i]->occt(), at[i]), wanted[i] == g2);
+      }
+    }
+  }
+}
+
+// The whole opening of the body at the height z.
+g::BoundaryCurve rim_at(const g::ShapePtr& body, double z, g::Continuity continuity) {
+  g::BoundaryCurve one = edges(body, {}, continuity);
+  const std::vector<g::OpenBoundary> open = g::open_boundaries(*body);
+  for (std::size_t i = 0; i < open.size(); ++i) {
+    if (std::abs(open[i].points.front().Z() - z) < 1.0) {
+      one.edges.openings.front().index = static_cast<int>(i);
+    }
+  }
+  return one;
+}
+
+void test_closed_borders_wherever_their_seams_lie() {
+  // Rims whose edges end a rounding error before or after the full turn, as
+  // a file gives them back, with crossing curves that begin at the edges'
+  // seam and off it, on one axis and on two.
+  struct Pair {
+    double low, high, aside, turned;
+  };
+  for (const double whole : {2 * kPi, 6.28318530717959}) {
+    for (const Pair& pair :
+         {Pair{20, 30, 0, 0}, Pair{20, 30, 0, 0.4}, Pair{20, 30, 5, kPi / 4}, Pair{40, 25, 0, 1.9}}) {
+      const gp_Vec aside(pair.aside, 0, 0);
+      const occ::handle<Geom_CylindricalSurface> first = new Geom_CylindricalSurface(gp_Ax3(), pair.low);
+      const occ::handle<Geom_CylindricalSurface> second =
+          new Geom_CylindricalSurface(gp_Ax3().Translated(aside), pair.high);
+      const g::ShapePtr low = sheet_of({part_of(first, 0, whole, -20, 0)}, {"F1:low"});
+      const g::ShapePtr high = sheet_of({part_of(second, 0, whole, 40, 60)}, {"F2:high"});
+      std::vector<g::BoundaryCurve> v;
+      for (int k = 0; k < 4; ++k) {
+        const double angle = pair.turned + kPi / 2 * k;
+        const gp_Vec out(std::cos(angle), std::sin(angle), 0);
+        NCollection_Array1<gp_Pnt> poles(1, 6);
+        for (int i = 0; i < 6; ++i) {
+          poles(i + 1) = gp_Pnt(0, 0, 8.0 * i).Translated(i < 3 ? out * pair.low : out * pair.high + aside);
+        }
+        NCollection_Array1<double> knots(1, 2);
+        knots(1) = 0.0;
+        knots(2) = 1.0;
+        NCollection_Array1<int> mults(1, 2);
+        mults.Init(6);
+        v.push_back(sketch("c" + std::to_string(k + 1), new Geom_BSplineCurve(poles, knots, mults, 5)));
+      }
+      const g::Continuity g2 = g::Continuity::G2;
+      const g::ShapePtr made = g::boundary_network("F9", {rim_at(low, 0, g2), rim_at(high, 40, g2)}, v);
+      CHECK(valid(*made));
+      char what[128];
+      std::snprintf(what, sizeof what, "rims %g and %g, %g aside, turned %.2f", pair.low, pair.high, pair.aside,
+                    pair.turned);
+      check_border((std::string(what) + ", low").c_str(), *made, *low, edge_near(low->occt(), gp_Pnt(-pair.low, 0, 0)),
+                   true);
+      check_border((std::string(what) + ", high").c_str(), *made, *high,
+                   edge_near(high->occt(), gp_Pnt(pair.aside - pair.high, 0, 40)), true);
+      // The seam between the borders.
+      const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(made->face(0));
+      double u0 = 0, u1 = 0, v0 = 0, v1 = 0;
+      surface->Bounds(u0, u1, v0, v1);
+      double crease = 0.0;
+      for (int side = 0; side < 2; ++side) {
+        for (int i = 1; i < 40; ++i) {
+          gp_Pnt p;
+          gp_Vec du, dv, eu, ev;
+          const double x = i / 40.0;
+          if (side == 0) {
+            surface->D1(u0 + 1.0e-9 * (u1 - u0), v0 + (v1 - v0) * x, p, du, dv);
+            surface->D1(u1 - 1.0e-9 * (u1 - u0), v0 + (v1 - v0) * x, p, eu, ev);
+          } else {
+            surface->D1(u0 + (u1 - u0) * x, v0 + 1.0e-9 * (v1 - v0), p, du, dv);
+            surface->D1(u0 + (u1 - u0) * x, v1 - 1.0e-9 * (v1 - v0), p, eu, ev);
+          }
+          if (surface->Value(u0, (v0 + v1) / 2).Distance(surface->Value(u1, (v0 + v1) / 2)) < 1.0e-3 ? side == 0
+                                                                                                     : side == 1) {
+            crease = std::max(crease, du.Crossed(dv).Angle(eu.Crossed(ev)) * 180.0 / kPi);
+          }
+        }
+      }
+      std::printf("  across its seam: %.3g deg\n", crease);
+      CHECK(crease <= 0.05);
+    }
+  }
+}
+
 void test_a_closed_border() {
   // Two cylinders on one axis, 40 apart, of radii 20 and 30: a network of
   // their rims and four curves between them, tangent and curved as the
@@ -319,18 +459,8 @@ void test_a_closed_border() {
     mults.Init(6);
     v.push_back(sketch("c" + std::to_string(k + 1), new Geom_BSplineCurve(poles, knots, mults, 5)));
   }
-  // The whole opening of the cylinder at the height z.
-  const auto rim = [](const g::ShapePtr& body, double z) {
-    g::BoundaryCurve one = edges(body, {}, g::Continuity::G2);
-    const std::vector<g::OpenBoundary> open = g::open_boundaries(*body);
-    for (std::size_t i = 0; i < open.size(); ++i) {
-      if (std::abs(open[i].points.front().Z() - z) < 1.0) {
-        one.edges.openings.front().index = static_cast<int>(i);
-      }
-    }
-    return one;
-  };
-  const g::ShapePtr made = g::boundary_network("F9", {rim(low, 0), rim(high, 40)}, v);
+  const g::Continuity g2 = g::Continuity::G2;
+  const g::ShapePtr made = g::boundary_network("F9", {rim_at(low, 0, g2), rim_at(high, 40, g2)}, v);
   CHECK(valid(*made));
   check_border("closed low", *made, *low, edge_near(low->occt(), gp_Pnt(-20, 0, 0)), true);
   check_border("closed high", *made, *high, edge_near(high->occt(), gp_Pnt(-30, 0, 40)), true);
@@ -438,6 +568,19 @@ void test_what_cannot_be_met_is_refused() {
                             {edges(left, {gp_Pnt(0, 15, 0)}, g1), sketch("c2", far)});
       },
       "meet at a corner where the two faces bend differently"));
+  // A face that is not beside a free edge (which has no name of its own).
+  const g::ShapePtr further = sheet_of({part_of(o.net, 40, 80, -30, 0)}, {"F5:further"});
+  const g::ShapePtr pair = g::stitch({o.below.get(), further.get()}, 1.0e-4);
+  g::BoundaryCurve elsewhere = edges(pair, {o.at(20, 0)}, g1);
+  elsewhere.edges.face = "F5:further";
+  std::string said;
+  try {
+    g::boundary_network("F9", {elsewhere, top}, {tilted(0, 0), tilted(40, 0)});
+  } catch (const std::exception& error) {
+    said = error.what();
+  }
+  std::printf("  refused: %s\n", said.c_str());
+  CHECK(said.find("is not beside the free edge near (") != std::string::npos);
 }
 
 } // namespace
@@ -451,6 +594,9 @@ MITCAD_BUNDLED_TEST(network_borders) {
   test::guarded("test_an_opening_in_a_sphere", test::test_an_opening_in_a_sphere);
   test::guarded("test_a_border_along_two_faces", test::test_a_border_along_two_faces);
   test::guarded("test_a_border_along_a_trim", test::test_a_border_along_a_trim);
+  test::guarded("test_corners_of_continuous_borders_on_steep_waves",
+                test::test_corners_of_continuous_borders_on_steep_waves);
+  test::guarded("test_closed_borders_wherever_their_seams_lie", test::test_closed_borders_wherever_their_seams_lie);
   test::guarded("test_a_closed_border", test::test_a_closed_border);
   test::guarded("test_sketch_curves_tangent_to_their_plane", test::test_sketch_curves_tangent_to_their_plane);
   test::guarded("test_what_cannot_be_met_is_refused", test::test_what_cannot_be_met_is_refused);

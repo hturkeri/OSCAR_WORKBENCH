@@ -39,9 +39,12 @@ struct NetworkCurve {
 // the corrections are zero, since such a curve must itself leave the
 // border in the face's tangent plane (G2: with the face's curvature); so
 // every curve of the network stays on the surface. The borders of constant
-// V come first, then those of constant U against that surface: where the
-// faces of two borders agree at their corner, the second correction is
-// zero there to the order that the first border needs.
+// V come first, then those of constant U against that surface: these begin
+// and end with no slope (and beside a G2 border no second derivative)
+// along their border, so the first borders stay met exactly. The faces of
+// two borders that agree at their corner ask for no more; what is left of
+// a difference in their curvatures' course runs out within the limits just
+// beside the corner.
 //
 // Refused in words (placed_error): a crossing curve that leaves a border
 // out of the face's tangent plane, back over the face, or with another

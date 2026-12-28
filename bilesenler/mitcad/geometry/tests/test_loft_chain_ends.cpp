@@ -139,6 +139,45 @@ void test_two_rims() {
   }
 }
 
+void test_rims_of_many_places_and_sizes() {
+  // Every point of the last or first span round a rim is as near to one end
+  // of its edge as to the other but for rounding errors, which differ with
+  // the place and the size.
+  constexpr int kPairs = 16;
+  for (int i = 0; i < kPairs; ++i) {
+    const double low_radius = 3.0 + std::fmod(17.39 * i + 20.59, 57.0);
+    const double high_radius = 3.0 + std::fmod(23.17 * i + 9.46, 57.0);
+    const gp_Pnt low_center(std::fmod(31.7 * i + 48.25, 80.0) - 40.0, std::fmod(19.3 * i + 0.27, 80.0) - 40.0, 0);
+    const gp_Pnt high_center = low_center.Translated(
+        gp_Vec(std::fmod(5.3 * i + 2.62, 18.0) - 9.0, std::fmod(7.9 * i + 1.17, 18.0) - 9.0, 41.1));
+    const double whole = i % 2 == 0 ? 2 * kPi : 6.28318530717959;
+    const occ::handle<Geom_CylindricalSurface> first =
+        new Geom_CylindricalSurface(gp_Ax3(low_center, gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)), low_radius);
+    const occ::handle<Geom_CylindricalSurface> second =
+        new Geom_CylindricalSurface(gp_Ax3(high_center, gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)), high_radius);
+    const g::ShapePtr low = sheet_of({part_of(first, 0, whole, -20, 0)}, {"F1:low"});
+    const g::ShapePtr high = sheet_of({part_of(second, 0, whole, 0, 25)}, {"F2:high"});
+    g::PathCurve a = arc("a", low_radius, 0, 0, 2 * kPi);
+    g::PathCurve b = arc("b", high_radius, 0, 0, 2 * kPi);
+    a.curve.center = low_center;
+    b.curve.center = high_center;
+    g::LoftSpec spec;
+    spec.feature = "F3";
+    spec.solid = false;
+    spec.sections = {chain({a}), chain({b})};
+    spec.start = end_at(Kind::Smooth, low, {}, opening_at(*low, 0));
+    spec.end = end_at(Kind::Smooth, high, {}, opening_at(*high, 41.1));
+    const g::ShapePtr made = g::loft(spec);
+    CHECK(valid(*made));
+    char what[96];
+    std::snprintf(what, sizeof what, "rims %.4g and %.4g", low_radius, high_radius);
+    check_end((std::string(what) + ", low").c_str(), *made, *low,
+              edge_near(low->occt(), low_center.Translated(gp_Vec(-low_radius, 0, 0))), true);
+    check_end((std::string(what) + ", high").c_str(), *made, *high,
+              edge_near(high->occt(), high_center.Translated(gp_Vec(-high_radius, 0, 0))), true);
+  }
+}
+
 void test_two_edges_of_waved_surfaces() {
   const Net net = waved(-40, 80, -30, 60);
   const g::ShapePtr below = sheet_of({part_of(net, 0, 40, -30, 0)}, {"F1:below"});
@@ -348,6 +387,7 @@ void test_a_crease_across_the_chain_is_refused() {
 MITCAD_BUNDLED_TEST(loft_chain_ends) {
   mitcad::geometry::enable_input_checks(true);
   test::guarded("test_two_rims", test::test_two_rims);
+  test::guarded("test_rims_of_many_places_and_sizes", test::test_rims_of_many_places_and_sizes);
   test::guarded("test_two_edges_of_waved_surfaces", test::test_two_edges_of_waved_surfaces);
   test::guarded("test_a_chain_along_two_faces_and_three_sections",
                 test::test_a_chain_along_two_faces_and_three_sections);

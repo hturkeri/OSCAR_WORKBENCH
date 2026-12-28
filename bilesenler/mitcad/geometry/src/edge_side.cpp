@@ -38,6 +38,15 @@ std::pair<double, double> in_plane(const gp_Vec& v, const gp_Vec& x, const gp_Ve
   return {(r * g - s * f) / det, (s * e - r * f) / det};
 }
 
+// The middle of an edge, for an error's detail.
+std::string middle_text(const TopoDS_Edge& edge) {
+  const BRepAdaptor_Curve curve(edge);
+  const gp_Pnt p = curve.Value(0.5 * (curve.FirstParameter() + curve.LastParameter()));
+  char text[128];
+  std::snprintf(text, sizeof text, "(%.6g, %.6g, %.6g)", p.X(), p.Y(), p.Z());
+  return text;
+}
+
 } // namespace
 
 std::map<int, int> faces_beside(const Shape& body, const std::vector<int>& edges, const std::string& face_name,
@@ -58,10 +67,17 @@ std::map<int, int> faces_beside(const Shape& body, const std::vector<int>& edges
     int f = -1;
     if (face >= 0) {
       if (std::find(beside.begin(), beside.end(), face) == beside.end()) {
-        throw std::invalid_argument(
-            placed_error(std::string(what) + ": the face is not beside an edge of the chain",
-                         std::string(what) + ": face " + face_name + " is not beside edge " + body.edge_name(e),
-                         {face_place(face_name), edge_place(body.edge_name(e))}));
+        const std::string edge_name = body.edge_name(e);
+        // A free edge has no name of its own.
+        std::vector<ErrorPlace> places{face_place(face_name)};
+        if (!edge_name.empty()) {
+          places.push_back(edge_place(edge_name));
+        }
+        throw std::invalid_argument(placed_error(
+            std::string(what) + ": the face is not beside an edge of the chain",
+            std::string(what) + ": face " + face_name + " is not beside " +
+                (edge_name.empty() ? "the free edge near " + middle_text(body.edge(e)) : "edge " + edge_name),
+            places));
       }
       f = face;
     } else if (beside.size() == 1) {
@@ -112,6 +128,7 @@ void EdgeSide::add(const TopoDS_Edge& edge, const TopoDS_Face& face) {
     const double t = a + (b - a) * i / count;
     piece.samples.emplace_back(t, piece.curve.Value(t));
   }
+  piece.closed = piece.samples.front().second.Distance(piece.samples.back().second) <= 1.0e-6;
   m_pieces.push_back(std::move(piece));
 }
 
@@ -125,10 +142,22 @@ std::pair<double, double> EdgeSide::nearest(const Piece& piece, const gp_Pnt& p)
       best = i;
     }
   }
+  const std::size_t last = piece.samples.size() - 1;
+  const std::pair<double, double> found = nearest_from(piece, p, best);
+  if (!piece.closed || (best != 0 && best != last)) {
+    return found;
+  }
+  // The seam of a closed edge is the first sample and the last: the nearest
+  // point may lie to either side of it.
+  const std::pair<double, double> other = nearest_from(piece, p, last - best);
+  return other.second < found.second ? other : found;
+}
+
+std::pair<double, double> EdgeSide::nearest_from(const Piece& piece, const gp_Pnt& p, std::size_t sample) {
   // Newton between the neighbouring samples, halving where it leaves them.
-  double low = piece.samples[best == 0 ? 0 : best - 1].first;
-  double high = piece.samples[std::min(best + 1, piece.samples.size() - 1)].first;
-  double t = piece.samples[best].first;
+  double low = piece.samples[sample == 0 ? 0 : sample - 1].first;
+  double high = piece.samples[std::min(sample + 1, piece.samples.size() - 1)].first;
+  double t = piece.samples[sample].first;
   const double close = 1.0e-15 * std::max({1.0, std::abs(low), std::abs(high)});
   for (int i = 0; i < 60; ++i) {
     gp_Pnt q;

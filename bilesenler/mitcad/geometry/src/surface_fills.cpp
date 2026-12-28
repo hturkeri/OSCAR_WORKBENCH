@@ -999,6 +999,22 @@ bool begin_alike(NCollection_Array1<occ::handle<Geom_Curve>>& curves, const std:
   return true;
 }
 
+// Whether some closed curve of a way begins between the curves crossing it.
+bool begins_between(const NCollection_Array1<occ::handle<Geom_Curve>>& curves,
+                    const std::vector<std::vector<double>>& at) {
+  for (std::size_t i = 0; i < at.size(); ++i) {
+    const occ::handle<Geom_Curve>& curve = curves(static_cast<int>(i) + 1);
+    const double first = curve->FirstParameter();
+    const double last = curve->LastParameter();
+    const double near = 1.0e-6 * (last - first);
+    if (curve->IsClosed() &&
+        std::none_of(at[i].begin(), at[i].end(), [&](double t) { return t <= first + near || t >= last - near; })) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The surface through the curves one way and the crossing curves (each a
 // B-spline, `u` and `v` the boundaries they are of, for the messages):
 // each curve cut back to its first and last crossing, then
@@ -1088,9 +1104,33 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
     }
     guides(static_cast<int>(j) + 1) = part;
   }
+  const auto continuous = [](const BoundaryCurve& curve) { return curve.continuity != Continuity::G0; };
+  const bool continues = std::any_of(u.begin(), u.end(), continuous) || std::any_of(v.begin(), v.end(), continuous);
   GeomFill_Gordon gordon;
-  gordon.Init(profiles, guides, kNetwork);
-  gordon.Perform();
+  if (continues) {
+    // Closed curves that are to continue a face begin at a crossing curve:
+    // the seam's own course is then given.
+    NCollection_Array1<occ::handle<Geom_Curve>> way_parts = profiles;
+    NCollection_Array1<occ::handle<Geom_Curve>> across_parts = guides;
+    std::vector<std::vector<double>> way_at = way_steps;
+    std::vector<std::vector<double>> across_at = across_steps;
+    run_alike(way_parts, way_at);
+    run_alike(across_parts, across_at);
+    const bool ways_moved = begins_between(way_parts, way_at) && begin_alike(way_parts, way_at);
+    const bool across_moved = begins_between(across_parts, across_at) && begin_alike(across_parts, across_at);
+    if (ways_moved || across_moved) {
+      gordon.Init(way_parts, across_parts, kNetwork);
+      gordon.Perform();
+      if (gordon.IsDone()) {
+        profiles = way_parts;
+        guides = across_parts;
+      }
+    }
+  }
+  if (!gordon.IsDone()) {
+    gordon.Init(profiles, guides, kNetwork);
+    gordon.Perform();
+  }
   const GeomFill_Gordon::ResultStatus first_try = gordon.Report().Status;
   if (first_try == GeomFill_Gordon::ResultStatus::OrderingFailed ||
       first_try == GeomFill_Gordon::ResultStatus::PeriodicityFailed) {
@@ -1114,8 +1154,7 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
     throw cannot("the surface fit leaves the curves by up to " + mm_text(off));
   }
   // Borders that continue the faces beside them.
-  const auto continuous = [](const BoundaryCurve& curve) { return curve.continuity != Continuity::G0; };
-  if (std::none_of(u.begin(), u.end(), continuous) && std::none_of(v.begin(), v.end(), continuous)) {
+  if (!continues) {
     return gordon.Surface();
   }
   const auto curves_of = [&](bool one_way) {
