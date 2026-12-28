@@ -916,3 +916,13 @@ target_sources(mitcad_geometry PRIVATE
   include/mitcad/geometry/deform_body.hpp
   src/face_blend.cpp
   include/mitcad/geometry/face_blend.hpp)
+
+# Surface Deviation: the signed distance from one body's faces to another
+# body, on the nearest point search over exact faces.
+target_sources(mitcad_geometry PRIVATE
+  src/meshed_faces.cpp
+  src/meshed_faces.hpp
+  src/nearest_on_faces.cpp
+  src/nearest_on_faces.hpp
+  src/surface_deviation.cpp
+  include/mitcad/geometry/surface_deviation.hpp)
