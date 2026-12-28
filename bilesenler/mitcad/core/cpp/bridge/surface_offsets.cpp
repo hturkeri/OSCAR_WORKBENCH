@@ -55,6 +55,21 @@ std::shared_ptr<geometry::Shape> offset_surface(rust::Str feature, const geometr
   return geometry::offset_surface(std::string(feature), body, strings(faces), distance, chain);
 }
 
+std::optional<geometry::Law> law_of(const LawData& data) {
+  if (data.at.empty()) {
+    return std::nullopt;
+  }
+  if (data.at.size() != data.values.size()) {
+    throw std::invalid_argument("a law has a value for each position");
+  }
+  geometry::Law law;
+  for (std::size_t i = 0; i < data.at.size(); ++i) {
+    law.points.push_back({data.at[i], data.values[i]});
+  }
+  law.smooth = data.smooth;
+  return law;
+}
+
 std::shared_ptr<geometry::Shape> ruled_surface(rust::Str feature, const geometry::Shape& body,
                                                const RuledData& spec) {
   geometry::RuledSpec ruled;
@@ -87,6 +102,10 @@ std::shared_ptr<geometry::Shape> ruled_surface(rust::Str feature, const geometry
   }
   ruled.flip = spec.flip;
   ruled.corners = spec.corners == 1 ? geometry::RuledCorners::Round : geometry::RuledCorners::Mitre;
+  ruled.distance_law = law_of(spec.distance_law);
+  ruled.angle_law = law_of(spec.angle_law);
+  ruled.reverse_laws = spec.reverse_laws;
+  ruled.both_sides = spec.both_sides;
   return geometry::ruled_surface(body, ruled);
 }
 

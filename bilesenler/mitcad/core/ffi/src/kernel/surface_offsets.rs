@@ -13,6 +13,14 @@ pub mod ffi {
         at: Vec<f64>,
     }
 
+    /// A value along something: at each position (0 to 1) its value,
+    /// `smooth` between them; no positions for none.
+    struct LawData {
+        at: Vec<f64>,
+        values: Vec<f64>,
+        smooth: bool,
+    }
+
     /// A ruled strip's input: `mode` 0 normal, 1 tangent, 2 angle, 3
     /// direction; `corners` 0 mitre, 1 round; `face` empty for none;
     /// `direction` used when `has_direction`.
@@ -27,6 +35,10 @@ pub mod ffi {
         direction: [f64; 3],
         flip: bool,
         corners: u8,
+        distance_law: LawData,
+        angle_law: LawData,
+        reverse_laws: bool,
+        both_sides: bool,
     }
 
     unsafe extern "C++" {
@@ -103,6 +115,17 @@ pub(crate) fn openings(openings: &[OpeningEdges<'_>]) -> Vec<ffi::OpeningData> {
         .collect()
 }
 
+/// The bridge's form of a law.
+pub(crate) fn law(law: Option<&mitcad_model::surface_laws::Law<f64>>) -> ffi::LawData {
+    use mitcad_model::surface_laws::LawBetween;
+    let points = || law.iter().flat_map(|l| &l.points);
+    ffi::LawData {
+        at: points().map(|p| p.at).collect(),
+        values: points().map(|p| p.value).collect(),
+        smooth: law.is_some_and(|l| l.between == LawBetween::Smooth),
+    }
+}
+
 /// The bridge's form of a ruled strip's input.
 pub(crate) fn ruled<S>(spec: &RuledSpec<'_, S>) -> ffi::RuledData {
     ffi::RuledData {
@@ -124,6 +147,10 @@ pub(crate) fn ruled<S>(spec: &RuledSpec<'_, S>) -> ffi::RuledData {
             RuledCorners::Mitre => 0,
             RuledCorners::Round => 1,
         },
+        distance_law: law(spec.distance_law),
+        angle_law: law(spec.angle_law),
+        reverse_laws: spec.reverse_laws,
+        both_sides: spec.both_sides,
     }
 }
 

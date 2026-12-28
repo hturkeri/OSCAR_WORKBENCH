@@ -53,3 +53,5 @@ mod continued_borders_tests;
 mod trimmed_match_tests;
 // Edit Surface and Rebuild Surface: a face's control net moved and refitted.
 mod surface_poles_tests;
+// Laws along a ruled surface's edges, Variable Offset and Section Surface.
+mod surface_laws_tests;

@@ -151,6 +151,8 @@ pub mod symmetry_check;
 pub mod vertex_chamfer;
 // Edit Surface and Rebuild Surface: a face's control net.
 pub mod surface_poles;
+// Variable Offset and Section Surface.
+pub mod surface_laws;
 // SpaceClaim documents (.scdoc, .scdocx, .dsco).
 mod scdoc;
 
@@ -4450,6 +4452,33 @@ impl Kernel for OcctKernel {
             exact: measured.exact,
             net: [measured.u_count, measured.v_count],
         })
+    }
+
+    // Variable Offset and Section Surface (surface_laws.rs).
+
+    fn variable_offset(
+        &self,
+        spec: &mitcad_model::surface_laws::VariableOffsetSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        surface_laws::ffi::variable_offset(
+            &spec.feature.to_string(),
+            occt(spec.body)?,
+            &spec.face.map(ToString::to_string).unwrap_or_default(),
+            &surface_laws::distances(&spec.distances),
+        )
+        .map_err(failed)
+    }
+
+    fn section_surface(
+        &self,
+        spec: &mitcad_model::surface_laws::SectionSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        let mut bodies: Vec<&Self::Shape> = Vec::new();
+        let mut pieces = Vec::new();
+        let section = surface_laws::section(spec, &mut bodies, &mut pieces);
+        let list = shape_list(&bodies)?;
+        surface_laws::ffi::section_surface(&spec.feature.to_string(), &list, &pieces, &section)
+            .map_err(failed)
     }
 }
 

@@ -3145,6 +3145,27 @@ pub trait Kernel: Send {
     ) -> Result<crate::surface_poles::RebuiltSurface<Self::Shape>, KernelError> {
         Err(KernelError::Unsupported("rebuilt surfaces"))
     }
+
+    // Variable Offset and Section Surface (`crate::surface_laws`).
+
+    /// A new surface body: a face moved along its normals by a distance
+    /// that changes over it, its trims kept, a face
+    /// `<feature>:offset(<face>)`. The body is not changed.
+    fn variable_offset(
+        &self,
+        _spec: &crate::surface_laws::VariableOffsetSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("variable offsets of surfaces"))
+    }
+
+    /// A new surface body `<feature>:section` whose sections square to a
+    /// spine run between guides. The bodies are not changed.
+    fn section_surface(
+        &self,
+        _spec: &crate::surface_laws::SectionSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("section surfaces"))
+    }
 }
 
 /// A corner's setback (mitcad#3952): the vertex and how far from it the

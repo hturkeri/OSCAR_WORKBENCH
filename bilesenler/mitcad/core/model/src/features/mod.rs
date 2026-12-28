@@ -491,6 +491,13 @@ pub use edit_surface::EditSurfaceDef;
 pub mod rebuild_surface;
 pub use rebuild_surface::RebuildSurfaceDef;
 
+// Variable Offset and Section Surface: a face offset by a distance that
+// changes over it, a surface by its sections along a spine.
+pub mod variable_offset;
+pub use variable_offset::{CornerDistances, OffsetAlong, VariableOffsetDef};
+pub mod section_surface;
+pub use section_surface::SectionSurfaceDef;
+
 // Chamfer's vertex form: corners cut off (mitcad#3943).
 pub use chamfer::{ChamferEdgeDistanceDef, ChamferVertexDef, ChamferVertexSizeDef};
 
@@ -748,6 +755,8 @@ feature_types! {
     PrintRegions(PrintRegionsDef),
     // Edit Surface and Rebuild Surface.
     EditSurface(EditSurfaceDef), RebuildSurface(RebuildSurfaceDef),
+    // Variable Offset and Section Surface.
+    VariableOffset(VariableOffsetDef), SectionSurface(SectionSurfaceDef),
 }
 
 /// Brings a feature definition in an earlier form up to date before it is

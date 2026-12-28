@@ -87,6 +87,16 @@ pub struct RuledSpec<'a, S> {
     /// The other way.
     pub flip: bool,
     pub corners: RuledCorners,
+    /// The width (mm) and the angle (radians) along each chain, in place
+    /// of `distance` and `angle`: positions are shares of the chain's
+    /// length, the chain running with the face beside it on its left seen
+    /// against the face's normal, or the other way (`reverse_laws`).
+    pub distance_law: Option<&'a crate::surface_laws::Law<f64>>,
+    pub angle_law: Option<&'a crate::surface_laws::Law<f64>>,
+    pub reverse_laws: bool,
+    /// A second strip opposite the first, its faces
+    /// `<feature>:opposite(<edge>)`.
+    pub both_sides: bool,
 }
 
 /// How Extend continues a surface past its edges.

@@ -100,3 +100,5 @@ pub mod flex_drape;
 pub mod surface_quality;
 // Edit Surface and Rebuild Surface: a face's control net moved or refitted.
 pub mod surface_poles;
+// Laws along chains and faces, Variable Offset and Section Surface.
+pub mod surface_laws;

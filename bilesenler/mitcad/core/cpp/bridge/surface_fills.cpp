@@ -111,6 +111,11 @@ std::vector<geometry::BoundaryCurve> curves_of(rust::Slice<const BoundaryData> i
 
 } // namespace
 
+std::vector<geometry::BoundaryCurve> boundary_curves(rust::Slice<const BoundaryData> input, const ShapeList& bodies,
+                                                     rust::Slice<const SweepCurve> curves) {
+  return curves_of(input, bodies, curves);
+}
+
 std::shared_ptr<geometry::Shape> blend_surface(rust::Str feature, const ShapeList& bodies, const BlendEndData& from,
                                                const BlendEndData& to, bool reverse_pairing) {
   return geometry::blend_surface(std::string(feature), end_of(from, bodies), end_of(to, bodies), reverse_pairing);
