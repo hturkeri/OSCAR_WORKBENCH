@@ -21447,7 +21447,9 @@ face, lock it: MitCad refuses a move that would open the joint.
 
 A flat face or a cylinder has few control points. For more, turn on
 **Rebuild First** and enter degrees and patches. A degree of 3 and 2 or 3
-patches each way is a good start.
+patches each way is a good start. Around a full cylinder, use degree 3 and
+16 patches. Without them, the face gets a crease where you move a single
+point.
 
 The moves stay with the feature. When you change the face earlier in the
 timeline, MitCad applies them to its new net. If the change gives the net
@@ -21456,7 +21458,7 @@ move the points again.
 
 **Rebuild Surface** replaces a face by one with the degrees and patches you
 enter. 0 keeps the face's own number. A higher degree alone does not change
-the surface. Other numbers fit a new surface as close as they allow. The
+the surface, and neither do more patches on most free-form faces. Other numbers fit a new surface as close as they allow. The
 timeline tells how far it lies from the old one. With Limit the Deviation, MitCad
 refuses a face that lies farther away than the tolerance. Edges Keep says
 what stays along the edges. If a rebuild is refused, enter more patches or

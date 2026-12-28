@@ -46065,7 +46065,10 @@ Control points are numbered from 0, `u` first.
   its tangent planes), three for `g2` (also its curvature across). Points
   that follow a move skip locked ones.
 
-On a rational net a control point's move changes the surface by the
+The exact net of a round face is only tangent between its arcs by where
+its control points lie: a single one moved creases the face there. A
+`rebuild` with patches round it (degree 3, 16 patches) is smooth. On a
+rational net a control point's move changes the surface by the
 offset times its share there, w N / sum(w N): the weights stay. A side
 collapsed to a point (a sphere's pole) moves as one point.
 
@@ -46078,17 +46081,18 @@ solid.
 ### rebuild_surface
 
 ```json
-{"type": "rebuild_surface", "body": "F2.b0", "face": "F2:offset(F1:side0)", "u_degree": 3, "u_patches": 12,
+{"type": "rebuild_surface", "body": "F2.b0", "face": "F2:offset(F1:side0)", "u_degree": 3, "u_patches": 16,
  "v_degree": 1, "v_patches": 1, "borders": "g1", "tolerance": 0.01}
 ```
 
 - `u_degree`, `v_degree`: 1 to 9; `u_patches`, `v_patches`: 1 to 100; each
   left out keeps the face's own.
-- Raising degrees, and splitting patches so that every knot of the face
-  stays one, keeps the surface exactly, with its weights. Anything else is
-  a least-squares fit without weights: smooth across its patches (one
-  short of its degree), even patches where their count changes. A closed
-  direction stays closed.
+- Raising degrees keeps the surface exactly, with its weights. So do more
+  patches where the net is one smooth spline without weights that way: they
+  split the face's own patches, the longest first. Anything else (a lower
+  degree, fewer patches, other patches round a cylinder or where the net
+  has creases) is a least-squares fit without weights, smooth across its
+  even patches. A closed direction stays closed.
 - `borders`: what every side keeps: `free` (the default), `g0`, `g1` or
   `g2`. Refused when the fit misses it: 0.001 mm, 0.05 degrees, 1 % of the
   curvature (or 1e-4 over the size of the net).
@@ -46097,7 +46101,8 @@ solid.
   face.
 
 The feature's information tells the net's size and the largest distance
-of the new face from the old one, measured over the face. An edge joined
+of the new face from the old one, measured over the face, and of its edges
+from the old ones (a trim can slide along a surface that hardly changes). An edge joined
 to another face must stay within 0.001 mm.
 
 ### The surface_poles query

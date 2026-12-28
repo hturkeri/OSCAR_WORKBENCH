@@ -198,7 +198,8 @@ pub struct SurfacePoles {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RebuiltSurface<S> {
     pub shape: S,
-    /// The largest distance of the rebuilt face from the face (mm).
+    /// The largest distance of the rebuilt face, and of its edges, from
+    /// the face's (mm).
     pub deviation: f64,
     /// Only degrees raised or patches split: the same surface.
     pub exact: bool,
