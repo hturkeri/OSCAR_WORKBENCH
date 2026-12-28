@@ -5083,7 +5083,10 @@ these.
   condition's `face`; edges that bound no one face, or that all lie
   between the same two faces (a single edge), need `face` (`the start
   section's edges lie between the same two faces: give the one to leave at
-  right angles as the start condition's face`). `direction` does not fit
+  right angles as the start condition's face`). `tangent` and `smooth`
+  continue the faces beside the edges ([Networks and lofts that continue
+  the faces beside them](#networks-and-lofts-that-continue-the-faces-beside-them)).
+  `direction` does not fit
   it (`the start condition direction does not fit a chain of a body's edges`).
   Free edges of a surface body, which have no names, join the chain as
   `openings` (mitcad#2395), picked as the surface features pick them
@@ -45857,3 +45860,72 @@ Code: `core/recognize` (its README has the method),
 (`made_tools`); `mitcad-cli import-parametric`. Tests: `core.recognize`,
 `core/model-tests/features-solid/src/combine_tool_features_tests.rs`,
 `cli.parametric` (`tools/cli/parametric-test.cmake`).
+
+## Networks and lofts that continue the faces beside them
+
+```json
+{"type": "boundary_surface",
+ "u": [{"body": "F3.b0", "edges": ["E{…}"], "continuity": "g2"},
+       {"sketch": "F5", "curves": ["c1"]},
+       {"body": "F2.b0", "edges": ["E{…}"], "face": "F2:end(r{…})", "continuity": "g1"}],
+ "v": [{"sketch": "F6", "curves": ["c1"], "continuity": "g1"}, {"sketch": "F7", "curves": ["c1"]}]}
+{"type": "loft", "surface": true, "operation": "new_body", "sections": [
+   {"type": "edges", "body": "F3.b0", "openings": [{"opening": {"faces": ["F3:side(c1)"]}}]},
+   {"type": "edges", "body": "F2.b0", "edges": ["E{…}", "E{…}"], "face": "F2:end(r{…})"}],
+ "start_condition": {"type": "smooth", "weight": 1}, "end_condition": {"type": "tangent", "weight": 1}}
+```
+
+**A network** (`u` and `v`): the first and the last curve of each way may
+have a `continuity`. Beside a chain of a body's edges `g1` makes the
+surface tangent to the face beside each edge, `g2` also gives it that
+face's curvature across the edge; `face` names the face where an edge lies
+between two. Along the curves of a planar sketch `g1` is tangent to the
+sketch's plane. The surface still runs through every curve, so
+
+- a curve that crosses such a border must leave it in the face's tangent
+  plane (0.04°), and for `g2` with the face's curvature in its direction;
+  otherwise the feature is refused naming the curve, the border and the
+  angle (`… out of the tangent plane of the face beside it`);
+- where two such borders meet, the two faces must twist alike there
+  (faces of one smooth surface do); otherwise `… meet at a corner where
+  the two faces bend differently`.
+
+Refused in words too: a continuity without crossing curves (a surface loft
+between chains of edges has `tangent` and `smooth` ends), at a curve
+between the first and the last, `g2` along sketch curves, `g1` along a 3D
+sketch's or a curved sketch's curves, a surface that would fold back over
+the face beside it.
+
+Method (`geometry/src/network_borders.cpp`): the Gordon surface through the
+curves plus a correction for each such border. The correction takes the
+part of the surface's derivative across the border that leaves the face's
+tangent plane away, and for `g2` corrects the second derivative; it fades
+out with quintic Hermite polynomials up to the next curve of that way, and
+is zero along the crossing curves, which already have the right
+derivatives. The sum is one B-spline surface.
+
+**A surface loft**: `tangent` and `smooth` as `start_condition` and
+`end_condition` also at a section of `edges` (named edges and `openings`),
+to the face beside each edge; `weight` as at a face section. An edge
+between two faces needs the section's `face`. That `face` is also the one a
+`perpendicular` condition without a `face` leaves. Where the faces beside
+two neighbouring edges of the chain do not share a tangent plane at the
+corner between them, a loft with one smooth side there cannot continue
+both and is refused.
+
+Both features measure their own result before they return it, at 40 stations
+along each edge between the ends: within 0.001 mm of the edge, 0.05° of the
+face's normal, and for curvature 1 % of the larger normal curvature (or 1e-4 / the
+size where both are flat). Else they fail in words, never with a looser
+surface. The bodies are not changed. Without a `continuity`, and with the
+loft's other conditions, the results are as before.
+
+Code: `core/model/src/features/boundary_surface.rs`
+(`check_network_continuity`), `core/model/src/features/loft.rs`
+(`continued_chains`), `geometry/src/network_borders.cpp`,
+`geometry/src/edge_side.cpp` (the faces beside a chain, the measure),
+`geometry/src/loft_skin.cpp`. Tests: `geometry.network_borders`,
+`geometry.loft_chain_ends`, `continued_borders_tests.rs`
+(`mitcad-model-tests-features-surface`), `cli.network_borders` and
+`cli.loft_chain_ends` with their `_reopened`. The panels: app/COMMANDS.md,
+same heading.

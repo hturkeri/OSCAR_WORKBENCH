@@ -3952,6 +3952,9 @@ impl Kernel for MockKernel {
             // The chain whose faces a Tangent or Smooth end continues.
             if let Some(edges) = edges {
                 text += &format!(" beside {}", describe_body_edges(edges)?);
+                if let Some(face) = edges.face {
+                    text += &format!(" of {face}");
+                }
             }
         }
         // A frame along the centre line (mitcad#543).

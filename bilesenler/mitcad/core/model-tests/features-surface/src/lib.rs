@@ -46,3 +46,6 @@ mod thicken_hides_surface_3730_tests;
 // Split Body by a single plane keeps its pieces' ids across large size
 // edits (mitcad#3846).
 mod split_body_sides_3846_tests;
+// Networks and surface lofts that continue the faces beside their outer
+// curves and end sections.
+mod continued_borders_tests;

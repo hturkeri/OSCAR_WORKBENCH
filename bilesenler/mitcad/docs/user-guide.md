@@ -21162,7 +21162,15 @@ body, joins their section. An edge that does not touch them starts the
 next section. With Whole Opening on, a click on an open edge of a
 surface selects all the open edges around that opening. With it off, it
 selects only that edge. At a chain of edges, Start Condition and End
-Condition offer Free and Perpendicular to Face. Perpendicular to Face
+Condition offer Free, Tangent, Smooth and Perpendicular to Face. With
+Tangent the surface runs on from the faces beside the edges without a
+crease, and with Smooth also without a jump in curvature, so that no line
+shows in reflections. An open edge has one face beside it. An edge of a
+solid lies between two faces: pick the one to continue in Face. Takeoff
+Weight sets how far the surface follows that face before it turns to the
+next section. Where the surface cannot continue the faces, for example
+because they meet each other at a crease at a corner of the chain, MitCad
+says so and makes no surface. Perpendicular to Face
 without a face leaves the face that the edges bound. If you change the
 sections so that the chosen condition no longer fits, the condition goes
 back to Free. A chain of edges can be a section together with sketch
@@ -21351,6 +21359,18 @@ edges of a surface, mixed as you like. Each click adds one curve, in the
 order you click: to run a surface between the rim of a surface, for
 example, click two opposite edges into Curves One Way and the other two
 into Crossing Curves.
+
+A network with crossing curves can also continue the faces beside its
+outer curves. Set First Curve One Way, Last Curve One Way, First Crossing
+Curve or Last Crossing Curve to G1 (tangent) or G2 (curvature). G0 keeps
+the surface running through the curve only. Beside an edge of a solid,
+pick the face to continue in Face Beside. Along a curve of a planar
+sketch, G1 makes the surface tangent to the sketch's plane. The surface
+still runs through every curve of the network, so the curves that cross
+such a border must leave it along the face beside it, and for G2 bend as
+that face does. If one does not, MitCad names the curve and by how much it
+misses. To correct it, make the curve tangent to the face in its sketch, or
+set the border to G0.
 
 **Match Surface** rebuilds a face of a surface. The side of the face
 nearest to a chain of edges of another body then lies on that chain.

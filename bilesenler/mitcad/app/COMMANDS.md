@@ -35051,7 +35051,10 @@ at a surface between the lugs stopped in the panel.
 and End Condition offered Point Sharp and Point Tangent (the conditions
 of a point), and the preview failed: `the start condition point_tangent
 does not fit a curve section`. A chain of edges as the first or the last
-section now offers Free and Perpendicular to Face (`loftEndChoices`,
+section then offered Free and Perpendicular to Face, and since [Networks
+and lofts that continue the faces beside
+them](#networks-and-lofts-that-continue-the-faces-beside-them) Tangent and
+Smooth too (`loftEndChoices`,
 `app/commands/LoftEnds.cpp`, the model's `EndCondition::fits`). When the
 sections change so that the chosen condition no longer fits, and the
 section takes Free, the condition is set back to Free (`settleLoftEnds`,
@@ -38596,3 +38599,29 @@ English.
 
 Code: `app/files/MainWindowParametric.cpp`,
 `ImportDetailsDialog::showReport` (its title is now an argument).
+
+## Networks and lofts that continue the faces beside them
+
+**Boundary Surface**, Type Network. While the network has two or more
+crossing curves, the panel shows First Curve One Way, Last Curve One Way,
+First Crossing Curve and Last Crossing Curve: how the surface meets the
+face beside that curve, G0 (the default, only through the curve), G1
+(tangent) or G2 (curvature). They are the first and the last picks of
+Curves One Way and Crossing Curves. Below one that is not G0 and whose
+curve is an edge, Face Beside takes the face to continue where the edge
+lies between two faces; a face of another body is refused at that input
+(`The face beside must be of the edge's body.`). G1 along a sketch curve is
+to its sketch's plane. The definition's entry gets `continuity` and `face`;
+G0 writes neither. Without crossing curves nothing is shown or written. A
+definition with a continuity at an outer curve opens in the panel.
+
+**Surface Loft**. A chain of edges as the first or the last section offers
+Free, Tangent, Smooth and Perpendicular to Face. With Tangent or Smooth the
+end's Face input is the face beside the edges to continue (the section's
+`face`), needed only for edges between two faces; its Takeoff Weight is
+shown as at a face section.
+
+Code: `app/commands/NetworkBorders.cpp`, `app/commands/LoftEnds.cpp`
+(`loftEndChoices`, `addLoftFacesBeside`). Unit tests: `network_borders`,
+`blend_sides`. The model's side is in core/model-api/src/commands.md under
+the same heading.

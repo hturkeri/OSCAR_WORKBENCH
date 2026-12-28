@@ -8922,7 +8922,9 @@ chain of sketch curves (`sketch`, `curves`, `chain`), a chain of edges
   crossing curves are cut back to their crossings first, and a pair that
   does not meet is named in the failure's detail (see [A network whose
   curves run on past their crossings](commands.md#a-network-whose-curves-run-on-past-their-crossings-mitcad2333)).
-  No continuity, no points.
+  No points. The first and the last curve each way may have a
+  `continuity` (see [Networks and lofts that continue the faces beside
+  them](commands.md#networks-and-lofts-that-continue-the-faces-beside-them)).
 - Refused: both forms, a curve of none or several kinds, a point in a
   loop or among crossing curves, one crossing curve.
 
