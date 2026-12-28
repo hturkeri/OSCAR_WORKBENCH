@@ -183,22 +183,18 @@ public:
   Cubic() = default;
 
   // Through `values` at the ascending `params` (four or more), with the
-  // first (and second) derivatives `start` and `end` at its ends where
-  // given (the same number at both).
+  // first derivatives `start` and `end` at its ends where given (at both or
+  // neither).
   Cubic(const std::vector<double>& params, const std::vector<gp_Vec>& values, const std::vector<gp_Vec>& start,
         const std::vector<gp_Vec>& end) {
     std::vector<double> knots(4, params.front());
     const std::size_t n = params.size();
-    const std::size_t given = start.size();
+    const std::size_t given = start.size(); // 0 or 1
     if (given == 0) {
       // Not a knot next to the ends.
       m_inner.assign(params.begin() + 2, params.end() - 2);
     } else {
       m_inner.assign(params.begin() + 1, params.end() - 1);
-      if (given == 2) {
-        m_inner.insert(m_inner.begin(), (params[0] + params[1]) / 2.0);
-        m_inner.push_back((params[n - 2] + params[n - 1]) / 2.0);
-      }
     }
     knots.insert(knots.end(), m_inner.begin(), m_inner.end());
     knots.insert(knots.end(), 4, params.back());
@@ -598,14 +594,14 @@ Cubic fitted(const Function& wanted, const Tolerance& tolerance, const Border& b
     }
   }
   stations.push_back(kept.back());
-  // Derivatives at the ends of a closed border, across its seam.
+  // The slope at the ends of a closed border, across its seam.
   std::vector<gp_Vec> start;
   std::vector<gp_Vec> end;
   if (wraps) {
     const double h = 1.0e-3 * (u1 - u0);
     const gp_Vec before = exact(u1 - h);
     const gp_Vec after = exact(u0 + h);
-    start = {(after - before) / (2.0 * h), (after + before - exact(u0) * 2.0) / (h * h)};
+    start = {(after - before) / (2.0 * h)};
     end = start;
   } else if (still[0] || still[1]) {
     const double h = 1.0e-4 * (u1 - u0);
@@ -748,7 +744,7 @@ Surface meet(const Surface& surface, const std::vector<Isoline>& lines, const st
         const Border::At here = border.at(s);
         const gp_Vec across = here.across + leaves(s);
         return std::max(1.0e-3 * std::abs(EdgeSide::bending(here.face, across)),
-                        0.1 * border.flat() * across.SquareMagnitude());
+                        0.03 * border.flat() * across.SquareMagnitude());
       };
       correction.bend = fitted(bend, within, border, zeros, wraps, still);
     }
@@ -820,6 +816,11 @@ occ::handle<Geom_BSplineSurface> with_borders(const occ::handle<Geom_BSplineSurf
   start->SetVNotPeriodic();
   double u0 = 0, u1 = 0, v0 = 0, v1 = 0;
   start->Bounds(u0, u1, v0, v1);
+  if (u_wraps || v_wraps) {
+    // Opened, its knots may run on past its ends: they end there.
+    start->Segment(u0, u1, v0, v1, 1.0e-9, 1.0e-9);
+    start->Bounds(u0, u1, v0, v1);
+  }
   const std::vector<Isoline> rows = isolines(start, ways, true);
   const std::vector<Isoline> columns = isolines(start, across, false);
   check_outermost(rows, v0, v1);

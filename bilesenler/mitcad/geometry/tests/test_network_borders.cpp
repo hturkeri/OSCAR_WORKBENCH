@@ -72,13 +72,14 @@ Curve v_line(const Net& net, double v, double u0, double u1) {
 }
 
 // The curve lifted by `height` in the middle, to nothing with its first
-// three derivatives at both ends.
+// four derivatives at both ends (so that the spline through it has its
+// curvature there too).
 Curve lifted(const Curve& curve, double height) {
   const double a = curve->FirstParameter();
   const double b = curve->LastParameter();
   return through([&](double t) {
     const double s = 4.0 * t * (1.0 - t);
-    return curve->Value(a + (b - a) * t).Translated(gp_Vec(0, 0, height * s * s * s * s));
+    return curve->Value(a + (b - a) * t).Translated(gp_Vec(0, 0, height * s * s * s * s * s));
   });
 }
 
@@ -288,11 +289,18 @@ void test_a_closed_border() {
   std::vector<g::BoundaryCurve> v;
   for (int k = 0; k < 4; ++k) {
     const double angle = kPi / 2 * k;
-    v.push_back(sketch("c" + std::to_string(k + 1), through([&](double t) {
-                         const double rise = t * t * t * (10 - 15 * t + 6 * t * t);
-                         const double radius = 20.0 + 10.0 * rise;
-                         return gp_Pnt(radius * std::cos(angle), radius * std::sin(angle), 40.0 * t);
-                       })));
+    // One quintic that begins and ends along the axis without curvature.
+    NCollection_Array1<gp_Pnt> poles(1, 6);
+    for (int i = 0; i < 6; ++i) {
+      const double radius = i < 3 ? 20.0 : 30.0;
+      poles(i + 1) = gp_Pnt(radius * std::cos(angle), radius * std::sin(angle), 8.0 * i);
+    }
+    NCollection_Array1<double> knots(1, 2);
+    knots(1) = 0.0;
+    knots(2) = 1.0;
+    NCollection_Array1<int> mults(1, 2);
+    mults.Init(6);
+    v.push_back(sketch("c" + std::to_string(k + 1), new Geom_BSplineCurve(poles, knots, mults, 5)));
   }
   // The whole opening of the cylinder at the height z.
   const auto rim = [](const g::ShapePtr& body, double z) {

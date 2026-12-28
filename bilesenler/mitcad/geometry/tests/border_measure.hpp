@@ -119,8 +119,9 @@ inline SurfacePoint on_faces(const TopoDS_Shape& shape, const gp_Pnt& p) {
       }
       const double a = (off.Dot(du) * g - off.Dot(dv) * f) / det;
       const double b = (off.Dot(dv) * e - off.Dot(du) * f) / det;
-      const double nu = std::clamp(u + a, u0, u1);
-      const double nv = std::clamp(v + b, v0, v1);
+      // A closed surface goes on past its seam.
+      const double nu = surface->IsUPeriodic() ? u + a : std::clamp(u + a, u0, u1);
+      const double nv = surface->IsVPeriodic() ? v + b : std::clamp(v + b, v0, v1);
       const bool still = std::abs(nu - u) + std::abs(nv - v) < 1.0e-13 * (u1 - u0 + v1 - v0);
       u = nu;
       v = nv;

@@ -200,15 +200,25 @@ void test_a_chain_along_two_faces_and_three_sections() {
 
 void test_a_blocks_corner() {
   // Two edges of a block's top, round a corner: its top continued outward.
-  const ShapePtr block = extrude("F1", {rectangle(1, 0, 0, 40, 30)}, 0, 10);
-  const std::string top = end_cap("F1", 1);
+  g::Region region = g::rectangle_region(0, 0, 40, 30);
+  region.name = "r{c1}";
+  for (std::size_t i = 0; i < 4; ++i) {
+    region.loops[0].segments[i].name = "c" + std::to_string(i + 1);
+  }
+  g::ExtrudeSpec extrusion;
+  extrusion.feature = "F1";
+  extrusion.regions = {region};
+  extrusion.start = 0;
+  extrusion.end = 10;
+  const g::ShapePtr block = g::extrude(extrusion);
+  const std::string top = g::face_name("F1", "end", "r{c1}");
   g::LoftSpec spec;
   spec.feature = "F2";
   spec.solid = false;
   std::vector<std::string> names;
   std::vector<g::PathCurve> pieces;
   for (int i = 0; i < 2; ++i) {
-    const std::string name = edge(side("F1", 1, i), top);
+    const std::string name = g::make_edge_name(g::face_name("F1", "side", "c" + std::to_string(i + 1)), top);
     names.push_back(name);
     const std::vector<g::ModelCurve> curves = g::curves_of(*block, name);
     CHECK(curves.size() == 1);

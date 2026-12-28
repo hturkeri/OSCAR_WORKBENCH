@@ -919,6 +919,79 @@ const char* gordon_stage(GeomFill_Gordon::BuildStage stage) {
   return i < sizeof names / sizeof names[0] ? names[i] : "unknown";
 }
 
+// The curves of a network that run against the first of their way are
+// reversed: GeomFill_Gordon orders the curves of the other way by where they
+// cross these on average, which says nothing when they run opposite ways (a
+// body's edges on two sides of an opening do). `at[i]`: the parameters at
+// which curve i meets the other way's curves, in their order. Whether any
+// was reversed.
+bool run_alike(NCollection_Array1<occ::handle<Geom_Curve>>& curves, std::vector<std::vector<double>>& at) {
+  const auto step = [&](std::size_t i, std::size_t j) {
+    const occ::handle<Geom_Curve>& curve = curves(static_cast<int>(i) + 1);
+    double d = at[i][j + 1] - at[i][j];
+    if (curve->IsClosed()) {
+      // The shorter way round.
+      const double period = curve->LastParameter() - curve->FirstParameter();
+      d -= period * std::round(d / period);
+    }
+    return d;
+  };
+  bool turned = false;
+  for (std::size_t i = 1; i < at.size(); ++i) {
+    int alike = 0;
+    for (std::size_t j = 0; j + 1 < at[i].size(); ++j) {
+      const double product = step(0, j) * step(i, j);
+      alike += product > 0.0 ? 1 : product < 0.0 ? -1 : 0;
+    }
+    if (alike < 0) {
+      occ::handle<Geom_Curve>& curve = curves(static_cast<int>(i) + 1);
+      curve = curve->Reversed();
+      for (double& t : at[i]) {
+        t = curve->FirstParameter() + curve->LastParameter() - t;
+      }
+      turned = true;
+    }
+  }
+  return turned;
+}
+
+// Closed curves of a network, all of one way, begin where they meet the
+// first curve of the other way. That curve meets them at their first and at
+// their last parameter alike, and GeomFill_Gordon takes the nearer one, by
+// rounding errors: the end is drawn back by 1e-7 mm, so that it is the
+// first for all of them (the surface is made periodic, its end the
+// beginning). Whether the curves are closed.
+bool begin_alike(NCollection_Array1<occ::handle<Geom_Curve>>& curves, const std::vector<std::vector<double>>& at) {
+  for (const occ::handle<Geom_Curve>& curve : curves) {
+    if (!curve->IsClosed()) {
+      return false;
+    }
+  }
+  for (std::size_t i = 0; i < at.size(); ++i) {
+    const occ::handle<Geom_BSplineCurve> curve =
+        occ::down_cast<Geom_BSplineCurve>(curves(static_cast<int>(i) + 1)->Copy());
+    const double first = curve->FirstParameter();
+    const double last = curve->LastParameter();
+    const double begin = at[i].front();
+    const double near = 1.0e-9 * (last - first);
+    if (begin > first + near && begin < last - near) {
+      curve->SetPeriodic();
+      curve->SetOrigin(begin, near);
+    }
+    if (curve->IsPeriodic()) {
+      curve->SetNotPeriodic();
+      curve->Segment(curve->FirstParameter(), curve->LastParameter());
+    }
+    const int n = curve->NbPoles();
+    const gp_Vec back(curve->Pole(n), curve->Pole(n - 1));
+    if (back.Magnitude() > 1.0e-6) {
+      curve->SetPole(n, curve->Pole(n).Translated(back.Normalized() * 1.0e-7));
+    }
+    curves(static_cast<int>(i) + 1) = curve;
+  }
+  return true;
+}
+
 // The surface through the curves one way and the crossing curves (each a
 // B-spline, `u` and `v` the boundaries they are of, for the messages):
 // each curve cut back to its first and last crossing, then
@@ -936,6 +1009,9 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
   const char* const every = " (every curve one way must cross every curve the other way)";
   std::vector<std::vector<double>> at_way(ways.size());
   std::vector<std::vector<double>> at_across(across.size());
+  // Each pair's first crossing, for run_alike.
+  std::vector<std::vector<double>> way_steps(ways.size(), std::vector<double>(across.size(), 0.0));
+  std::vector<std::vector<double>> across_steps(across.size(), std::vector<double>(ways.size(), 0.0));
   std::vector<std::string> misses;
   std::vector<std::string> repeats;
   std::vector<ErrorPlace> missed;
@@ -967,6 +1043,8 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
       if (meeting.crossings.size() > 1) {
         repeats.push_back(pair + " cross " + std::to_string(meeting.crossings.size()) + " times");
       }
+      way_steps[i][j] = meeting.crossings.front().a;
+      across_steps[j][i] = meeting.crossings.front().b;
       for (const Contact& crossing : meeting.crossings) {
         at_way[i].push_back(crossing.a);
         at_across[j].push_back(crossing.b);
@@ -1006,6 +1084,16 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
   GeomFill_Gordon gordon;
   gordon.Init(profiles, guides, kNetwork);
   gordon.Perform();
+  const GeomFill_Gordon::ResultStatus first_try = gordon.Report().Status;
+  if (first_try == GeomFill_Gordon::ResultStatus::OrderingFailed ||
+      first_try == GeomFill_Gordon::ResultStatus::PeriodicityFailed) {
+    const std::array<bool, 4> changed{run_alike(profiles, way_steps), run_alike(guides, across_steps),
+                                      begin_alike(profiles, way_steps), begin_alike(guides, across_steps)};
+    if (std::find(changed.begin(), changed.end(), true) != changed.end()) {
+      gordon.Init(profiles, guides, kNetwork);
+      gordon.Perform();
+    }
+  }
   if (!gordon.IsDone()) {
     const GeomFill_Gordon::BuildReport& report = gordon.Report();
     throw cannot(std::string("the surface fit stopped (") + gordon_status(report.Status) + " at " +
