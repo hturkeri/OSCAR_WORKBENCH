@@ -51,3 +51,5 @@ mod split_body_sides_3846_tests;
 mod continued_borders_tests;
 // Match Surface on chosen edges and a part of them, G3 (mitcad#455).
 mod trimmed_match_tests;
+// Edit Surface and Rebuild Surface: a face's control net moved and refitted.
+mod surface_poles_tests;

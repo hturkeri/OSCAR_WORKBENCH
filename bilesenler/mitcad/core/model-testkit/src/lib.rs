@@ -9826,6 +9826,114 @@ impl Kernel for MockKernel {
         let edges = set_edges(body, sets.iter().map(|s| (s.edges, s.faces)));
         Ok(mock_corners(body, &edges, 2.0 * largest))
     }
+
+    // Edit Surface and Rebuild Surface: a mock face has a flat net of 4 by
+    // 4 control points 10 mm apart, whatever it is.
+
+    fn surface_poles(
+        &self,
+        body: &MockShape,
+        face: Option<&FaceName>,
+        edit: &mitcad_model_base::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<mitcad_model_base::surface_poles::SurfacePoles, KernelError> {
+        self.call("surface_poles")?;
+        mock_net_face(body, face)?;
+        let mut net = mock_net(edit)?;
+        for item in edit.moves {
+            for u in 0..net.u_count {
+                for v in 0..net.v_count {
+                    if item.u.is_none_or(|i| i == u) && item.v.is_none_or(|i| i == v) {
+                        let point = &mut net.moved[(u * net.v_count + v) as usize];
+                        *point = std::array::from_fn(|k| point[k] + item.offset[k]);
+                    }
+                }
+            }
+        }
+        Ok(net)
+    }
+
+    /// The body with its history marked edited.
+    fn edit_surface(
+        &self,
+        body: &MockShape,
+        face: Option<&FaceName>,
+        edit: &mitcad_model_base::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<MockShape, KernelError> {
+        self.call("edit_surface")?;
+        mock_net_face(body, face)?;
+        mock_net(edit)?;
+        let moves: Vec<String> = edit
+            .moves
+            .iter()
+            .map(|m| {
+                let index = |i: Option<u32>| i.map_or_else(|| "*".to_owned(), |i| i.to_string());
+                format!(
+                    "{},{} by {},{},{} within {} {:?}",
+                    index(m.u),
+                    index(m.v),
+                    number(m.offset[0]),
+                    number(m.offset[1]),
+                    number(m.offset[2]),
+                    number(m.radius),
+                    m.falloff
+                )
+            })
+            .collect();
+        self.specs.borrow_mut().push(format!(
+            "edit_surface({}, {}, locks {})",
+            face.map_or_else(|| "its face".to_owned(), ToString::to_string),
+            moves.join("; "),
+            edit.locks.sides().map(|hold| hold.as_str()).join(" ")
+        ));
+        let mut edited = body.clone();
+        edited.history = format!("edited({})", body.history);
+        Ok(edited)
+    }
+
+    /// The body with its history marked rebuilt; 0.5 mm off unless nothing
+    /// is asked for.
+    fn rebuild_surface(
+        &self,
+        body: &MockShape,
+        face: Option<&FaceName>,
+        fit: mitcad_model_base::surface_poles::NetFit,
+        borders: mitcad_model_base::surface_poles::BorderHold,
+        tolerance: Option<f64>,
+    ) -> Result<mitcad_model_base::surface_poles::RebuiltSurface<MockShape>, KernelError> {
+        self.call("rebuild_surface")?;
+        mock_net_face(body, face)?;
+        let exact = fit.is_none();
+        let deviation = if exact { 0.0 } else { 0.5 };
+        if tolerance.is_some_and(|most| deviation > most) {
+            return Err(KernelError::failed(format!(
+                "the rebuilt face lies {deviation} mm from the face"
+            )));
+        }
+        let number_of = |n: Option<u32>| n.map_or_else(|| "own".to_owned(), |n| n.to_string());
+        self.specs.borrow_mut().push(format!(
+            "rebuild_surface({}, degrees {} {}, patches {} {}, borders {}, {})",
+            face.map_or_else(|| "its face".to_owned(), ToString::to_string),
+            number_of(fit.u_degree),
+            number_of(fit.v_degree),
+            number_of(fit.u_patches),
+            number_of(fit.v_patches),
+            borders.as_str(),
+            tolerance.map_or_else(|| "any distance".to_owned(), number)
+        ));
+        let mut rebuilt = body.clone();
+        rebuilt.history = format!("rebuilt({})", body.history);
+        let count =
+            |degree: Option<u32>, patches: Option<u32>| degree.unwrap_or(3) + patches.unwrap_or(1);
+        Ok(mitcad_model_base::surface_poles::RebuiltSurface {
+            shape: rebuilt,
+            deviation,
+            exact,
+            net: [
+                count(fit.u_degree, fit.u_patches),
+                count(fit.v_degree, fit.v_patches),
+            ],
+        })
+    }
 }
 
 /// The mock's corners of dressed edges (mitcad#3952): each three faces of
@@ -10935,4 +11043,66 @@ impl MockKernel {
         }
         Some(out)
     }
+}
+
+/// The face whose net is asked for is the body's (its only one when none
+/// is named).
+fn mock_net_face(body: &MockShape, face: Option<&FaceName>) -> Result<(), KernelError> {
+    match face {
+        Some(face) if !body.has_face(face) => {
+            Err(KernelError::failed(format!("the body has no face {face}")))
+        }
+        None if body.faces.len() != 1 => Err(KernelError::failed(format!(
+            "the body has {} faces; name the one to edit",
+            body.faces.len()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// A flat net of 4 by 4 control points 10 mm apart, more after a rebuild;
+/// moves made on another size are refused.
+fn mock_net(
+    edit: &mitcad_model_base::surface_poles::SurfaceEdit<'_>,
+) -> Result<mitcad_model_base::surface_poles::SurfacePoles, KernelError> {
+    let fit = edit.rebuild.unwrap_or_default();
+    let (u_degree, v_degree) = (fit.u_degree.unwrap_or(3), fit.v_degree.unwrap_or(3));
+    let u_count = u_degree + fit.u_patches.unwrap_or(1);
+    let v_count = v_degree + fit.v_patches.unwrap_or(1);
+    if !edit.moves.is_empty() && edit.net != [u_count, v_count] {
+        return Err(KernelError::failed(format!(
+            "the net has {u_count} by {v_count} control points, the moves were made on {} by {}",
+            edit.net[0], edit.net[1]
+        )));
+    }
+    let poles: Vec<[f64; 3]> = (0..u_count)
+        .flat_map(|u| (0..v_count).map(move |v| [f64::from(u) * 10.0, f64::from(v) * 10.0, 0.0]))
+        .collect();
+    let knots = |patches: u32| (0..=patches).map(f64::from).collect::<Vec<_>>();
+    let multiplicities = |degree: u32, patches: u32| {
+        (0..=patches)
+            .map(|k| {
+                if k == 0 || k == patches {
+                    degree + 1
+                } else {
+                    1
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    Ok(mitcad_model_base::surface_poles::SurfacePoles {
+        u_degree,
+        v_degree,
+        u_count,
+        v_count,
+        u_knots: knots(u_count - u_degree),
+        v_knots: knots(v_count - v_degree),
+        u_multiplicities: multiplicities(u_degree, u_count - u_degree),
+        v_multiplicities: multiplicities(v_degree, v_count - v_degree),
+        moved: poles.clone(),
+        weights: vec![1.0; poles.len()],
+        locked: vec![false; poles.len()],
+        poles,
+        ..Default::default()
+    })
 }

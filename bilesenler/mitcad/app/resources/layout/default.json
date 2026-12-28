@@ -252,6 +252,8 @@
             "-",
             "surface.match",
             "surface.fair",
+            "surface.edit_poles",
+            "surface.rebuild",
             "-",
             {"command": "surface.thicken", "button": true},
             {"command": "solid.boundary_fill", "repeat": true}

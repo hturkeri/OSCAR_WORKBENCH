@@ -46011,3 +46011,125 @@ from G2 when it is given `curvature_rate`. The `.solidcraft` import maps
 Code: `geometry/src/surface_blend_g3.cpp`, `surface_contact.cpp` (the rate
 of a surface at a point), `surface_trimmed_match.cpp`. Tests:
 `geometry.surface_trimmed_match`, `tools/cli/tests/surface_g3.json`.
+
+## Edit Surface and Rebuild Surface
+
+Two features of the control net of a face of a surface body: its control
+points moved (`edit_surface`), and the face refitted with chosen degrees
+and patch counts (`rebuild_surface`). The body keeps its id, the face its
+name and its trims (the same curves in its parameters); the other faces
+stay as they are. A query, `surface_poles`, reads the net.
+
+The net of a face:
+
+- a B-spline or Bezier surface's own: over the whole surface where the
+  face is trimmed inside it (`trimmed`), cut to the face where the face is
+  bounded by the surface's parameter lines alone;
+- of any other surface a B-spline surface over the face's parameter range,
+  the same surface exactly, with weights, for planes, cylinders, cones,
+  spheres, tori, extruded and revolved surfaces, and within 0.0005 mm for
+  the rest (`deviation`);
+- closed in a direction in which the face closes on itself (`closed`): it
+  has no first and last row there, and no border to lock.
+
+Control points are numbered from 0, `u` first.
+
+### edit_surface
+
+```json
+{"type": "edit_surface", "body": "F2.b0", "face": "F2:offset(F1:side0)", "net": [6, 5],
+ "rebuild": {"v_degree": 3, "v_patches": 2},
+ "moves": [{"u": 1, "v": 2, "offset": [0, 0, 5]},
+           {"v": 3, "offset": [1, 0, -2], "radius": 15, "falloff": "linear"}],
+ "locks": {"v_start": "g1", "v_end": "g0"}}
+```
+
+- `face`: the body's only face when left out.
+- `rebuild` (`u_degree`, `v_degree`, `u_patches`, `v_patches`, each left
+  out keeps the face's own): the net is rebuilt first, as Rebuild Surface
+  does, its borders kept at least G0; where that is a fit the feature's
+  information tells how far the net lies from the face.
+- `net`: the control points in u and in v of the net the moves were made
+  on. When what comes before the feature changes the face, the moves are
+  made on its new net; when they change the size of the net the feature
+  fails and says both sizes.
+- `moves`: at least one. `u` and `v` name a control point, only `u` the row
+  of every `v`, only `v` the row of every `u`. `offset` (mm) is in the
+  body's coordinates. With `radius` (mm; 0, the default: none) the control
+  points within it of the moved ones follow by a share that ends there,
+  by their distance on the net before any move: `smooth` (the default,
+  level at both ends) or `linear`. Moves add up, in any order. Offsets are
+  numbers, not parameters.
+- `locks`: at a side (`u_start`, `u_end`, `v_start`, `v_end`) the rows of
+  control points that stay: one for `g0` (the border), two for `g1` (also
+  its tangent planes), three for `g2` (also its curvature across). Points
+  that follow a move skip locked ones.
+
+On a rational net a control point's move changes the surface by the
+offset times its share there, w N / sum(w N): the weights stay. A side
+collapsed to a point (a sphere's pole) moves as one point.
+
+Refused in words: a move of a locked control point; a lock in a closed
+direction; a control point the net does not have; moves that would take
+an edge off a face joined to it by more than 0.001 mm (lock that side, or
+unstitch first); a result that crosses itself at its border or trims; a
+solid.
+
+### rebuild_surface
+
+```json
+{"type": "rebuild_surface", "body": "F2.b0", "face": "F2:offset(F1:side0)", "u_degree": 3, "u_patches": 12,
+ "v_degree": 1, "v_patches": 1, "borders": "g1", "tolerance": 0.01}
+```
+
+- `u_degree`, `v_degree`: 1 to 9; `u_patches`, `v_patches`: 1 to 100; each
+  left out keeps the face's own.
+- Raising degrees, and splitting patches so that every knot of the face
+  stays one, keeps the surface exactly, with its weights. Anything else is
+  a least-squares fit without weights: smooth across its patches (one
+  short of its degree), even patches where their count changes. A closed
+  direction stays closed.
+- `borders`: what every side keeps: `free` (the default), `g0`, `g1` or
+  `g2`. Refused when the fit misses it: 0.001 mm, 0.05 degrees, 1 % of the
+  curvature (or 1e-4 over the size of the net).
+- `tolerance` (a parameter, mm; left out: any distance): refused, with the
+  distance reached, when the rebuilt face lies farther than it from the
+  face.
+
+The feature's information tells the net's size and the largest distance
+of the new face from the old one, measured over the face. An edge joined
+to another face must stay within 0.001 mm.
+
+### The surface_poles query
+
+```json
+{"query": "surface_poles", "body": "F2.b0", "face": "F2:offset(F1:side0)"}
+{"query": "surface_poles", "feature": "F3"}
+```
+
+With a body: also `rebuild`, `locks`, `net` and `moves` as an Edit Surface
+has them, and `before` (a feature: the body as it was before it). With
+`feature`, an Edit Surface: its own net and moves, on the body before it.
+
+```json
+{"body": "F2.b0", "degree": [2, 3], "net": [6, 5], "patches": [3, 2],
+ "closed": [true, false], "rational": true, "trimmed": false,
+ "knots": [[…], […]], "multiplicities": [[…], […]],
+ "poles": [[[x, y, z], …], …], "weights": [[…], …], "locked": [[…], …],
+ "moved": [[[x, y, z], …], …], "deviation": 0}
+```
+
+`poles`, `weights`, `locked` and `moved` have a row for each `u`; `moved`
+(the control points after the moves) is there when there are moves. In
+the body's coordinates, mm. `deviation` is the largest distance of the
+net's surface before the moves from the face.
+
+Code: `geometry/include/mitcad/geometry/surface_poles.hpp`
+(`geometry/src/surface_net.cpp`, `surface_poles.cpp`),
+`core/ffi/src/kernel/surface_poles.rs`,
+`core/cpp/bridge/surface_poles.cpp`, `core/model-base/src/surface_poles.rs`,
+`core/model/src/features/edit_surface.rs`, `rebuild_surface.rs`,
+`core/model-api/src/surface_poles.rs`. Tests: `geometry.surface_poles`
+(`geometry/tests/test_surface_poles.cpp`),
+`core/model-tests/features-surface/src/surface_poles_tests.rs`,
+`cli.edit_surface`, `cli.rebuild_surface`.

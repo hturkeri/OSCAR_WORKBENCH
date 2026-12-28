@@ -177,6 +177,7 @@ search: type the start of a command's name and press Enter.
   - [Timber frames](#timber-frames)
 - [More features](#more-features)
   - [Surface modeling](#surface-modeling)
+  - [Shape a surface by its control points](#shape-a-surface-by-its-control-points)
   - [Patch, Stitch and Thicken](#patch-stitch-and-thicken)
   - [Midsurface](#midsurface)
   - [Reference Geometry and Reference Edges](#reference-geometry-and-reference-edges)
@@ -3795,8 +3796,8 @@ choose what to select without going back to Solid.
   Ruled Surface, Boundary Surface, Blend Surface; Offset Surface. Buttons:
   Create Sketch, Surface Extrude and Patch.
 - **Modify:** Trim, Untrim, Extend; Stitch, Unstitch, Reverse Normal;
-  Match Surface, Fair Surface; Thicken, Boundary Fill. Buttons: Trim and
-  Thicken.
+  Match Surface, Fair Surface, Edit Surface, Rebuild Surface; Thicken,
+  Boundary Fill. Buttons: Trim and Thicken.
 - **Curves:** the curves that go with surfaces: Curve on Face,
   Isoparametric Curve; Blend Curve (a bridge between the ends of curves or
   edges), Intersection Curve (a curve from two sketches at an angle, where
@@ -21410,6 +21411,10 @@ Keep Tangents at Edges, the tangents at the edges also stay. Faces with
 trims and holes are smoothed too. Their trimmed edges stay exactly where
 they are, and the face keeps its tangents there.
 
+**Edit Surface** shapes a face by its control points, and **Rebuild
+Surface** gives a face other degrees and patches. See
+[Shape a surface by its control points](#shape-a-surface-by-its-control-points).
+
 An import or a script can make a surface with options that the surface
 panels do not show. Examples are tapers, an extent up to an object, and
 a guide rail. Such a surface opens in no panel. It stays as it is. But the
@@ -21417,6 +21422,51 @@ timeline still suppresses it, rolls it back and deletes it.
 
 The details are in
 [commands.md](../core/model-api/src/commands-2.md#surface-modelling).
+
+### Shape a surface by its control points
+
+A net of control points lies over every surface and pulls it into shape.
+**Edit Surface** (Surface › Modify) shows the net of a face and lets you
+move its points. The surface follows smoothly.
+
+1. Select a face of a surface body. The net appears over the view.
+2. Drag a control point. It moves in the plane that faces you. For an
+   exact move, click the point and type X, Y and Z Distance, or drag the
+   arrows. Ctrl+click picks more points.
+3. To move a whole row of points, set Move to Row Along U or Row Along V.
+4. To make the points nearby follow, enter a Falloff Radius before you
+   move. Points closer to the moved one follow more.
+5. Click OK. All moves are one feature in the timeline.
+
+Undo Last Move and Undo All Moves in the panel take moves back.
+
+**Locked Sides** keep the edges of the face. G0 keeps the edge, G1 also
+the tangents there, and G2 also the curvature. Locked points are squares
+in the view, and you cannot move them. If a side is joined to another
+face, lock it: MitCad refuses a move that would open the joint.
+
+A flat face or a cylinder has few control points. For more, turn on
+**Rebuild First** and enter degrees and patches. A degree of 3 and 2 or 3
+patches each way is a good start.
+
+The moves stay with the feature. When you change the face earlier in the
+timeline, MitCad applies them to its new net. If the change gives the net
+another number of points, the feature fails and says so. Then edit it and
+move the points again.
+
+**Rebuild Surface** replaces a face by one with the degrees and patches you
+enter. 0 keeps the face's own number. A higher degree alone does not change
+the surface. Other numbers fit a new surface as close as they allow. The
+timeline tells how far it lies from the old one. With Limit the Deviation, MitCad
+refuses a face that lies farther away than the tolerance. Edges Keep says
+what stays along the edges. If a rebuild is refused, enter more patches or
+a higher degree.
+
+A trimmed face keeps its trims in both commands: they lie at the same
+place on the new surface.
+
+The details are in
+[commands.md](../core/model-api/src/commands.md#edit-surface-and-rebuild-surface).
 
 ### Patch, Stitch and Thicken
 

@@ -78,7 +78,7 @@ SURFACE_CREATE="$SURFACE_CREATE | - | Patch | Ruled Surface | Boundary Surface |
 # Reference Geometry (mitcad#3360, formerly Reference Faces) and Reference
 # Edges (mitcad#3200).
 SURFACE_CREATE="$SURFACE_CREATE | - | Reference Geometry | Reference Edges"
-SURFACE_MODIFY="Trim | Untrim | Extend | - | Stitch | Unstitch | Reverse Normal | - | Match Surface | Fair Surface"
+SURFACE_MODIFY="Trim | Untrim | Extend | - | Stitch | Unstitch | Reverse Normal | - | Match Surface | Fair Surface | Edit Surface | Rebuild Surface"
 SURFACE_MODIFY="$SURFACE_MODIFY | - | Thicken | Boundary Fill"
 SHEET_CREATE="Create Sketch | - | Face | Flange | Contour Flange | Hem | Convert to Sheet Metal | Lofted Flange | Contour Roll | - | Bend | Fold"
 SHEET_MODIFY="Sheet Cut | Perforate | Bead | Extend | Punch"

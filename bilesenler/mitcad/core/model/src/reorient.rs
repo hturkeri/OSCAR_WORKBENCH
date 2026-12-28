@@ -587,6 +587,9 @@ fn turn_fields(
             openings(&mut surface.openings);
             openings(&mut surface.face_openings);
         }
+        FeatureDef::EditSurface(surface) => {
+            surface.moves.iter_mut().for_each(|m| v(&mut m.offset));
+        }
         FeatureDef::RuledSurface(ruled) => {
             openings(&mut ruled.openings);
             some(&mut ruled.direction);

@@ -339,7 +339,7 @@ Buttons: Create Sketch, Surface Extrude, Patch. MODIFY:
 |---|---|
 | `edit` | Trim, Untrim, Extend |
 | `bodies` | Stitch, Unstitch, Reverse Normal |
-| `quality` | Match Surface, Fair Surface |
+| `quality` | Match Surface, Fair Surface, Edit Surface, Rebuild Surface |
 | `thicken` | Thicken, Boundary Fill (a second place, its home Solid › Create) |
 
 Buttons: Trim, Thicken.
@@ -1991,7 +1991,7 @@ Clear Selection, Undo, Set Orbit Center Here (over the model), Clear Orbit Cente
     any member's face).
   - `surfaceBodiesOnly`: offered only when every item is on a surface body
     (no solid): Stitch, Thicken, Extend, Trim, Untrim, Unstitch, Reverse
-    Normal, Match Surface, Fair Surface.
+    Normal, Match Surface, Fair Surface, Edit Surface, Rebuild Surface.
   - `takesSpread`, when set and it holds, offers the command although its
     first selection input does not take everything: the items go to the
     inputs that take them, as a selection made before a command does, and
@@ -38628,3 +38628,44 @@ Code: `app/commands/NetworkBorders.cpp`, `app/commands/LoftEnds.cpp`
 (`loftEndChoices`, `addLoftFacesBeside`). Unit tests: `network_borders`,
 `blend_sides`. The model's side is in core/model-api/src/commands.md under
 the same heading.
+
+## Edit Surface and Rebuild Surface
+
+The SURFACE tab's MODIFY menu, after Fair Surface (`surface.edit_poles`,
+`surface.rebuild`; [the features](../core/model-api/src/commands.md#edit-surface-and-rebuild-surface)).
+
+**Edit Surface** moves the control points of a face of a surface body. Its
+inputs:
+
+| Input | |
+|---|---|
+| Face | one face; another one starts with no moves |
+| Move | Control Point, Row Along U or Row Along V: what a pick or a drag moves |
+| X, Y, Z Distance | shown while control points are picked, with arrows at their middle |
+| Falloff Radius, Falloff | the control points near the moved ones follow, Smooth or Linear |
+| Locked Sides | U Start, U End, V Start, V End: Free, G0, G1 or G2 |
+| Rebuild First | other degrees and patches before the moves |
+
+While the panel is open the face's control net, with the moves made, lies
+over the view, drawn by the overlay of a Form's cage
+(`view/FormCageOverlay.hpp`): locked control points as squares. A click
+picks a control point, Ctrl or Shift+click adds one or takes it out; a drag
+moves it in the plane through it that faces the viewer. Both go to the
+hidden inputs `picked` and `drag` (`MainWindow::registerSurfacePoleActions`).
+Picking other points keeps the typed distances as a move and sets them back
+to 0; the note row says how many moves were made, with Undo Last Move and
+Undo All Moves. OK makes one feature of them all, moves of the same points
+joined into one. The net is read again (the `surface_poles` query) with
+the handles, where the face, the moves, the locks or the rebuild changed.
+
+**Rebuild Surface** refits a face: U and V Degree (1 to 9), U and V Patches
+(1 to 100), 0 for the face's own, which a row under the face tells; Edges
+Keep (Free, G0, G1, G2; G0 at first); Limit the Deviation with its
+Tolerance (0.01 mm at first). The feature's information tells how far the
+face went.
+
+A feature that takes its body's only face without naming it opens in no
+panel (`editRefusal`).
+
+Code: `app/commands/SurfacePoleCommands.cpp`,
+`app/MainWindowSurfacePoles.cpp`.

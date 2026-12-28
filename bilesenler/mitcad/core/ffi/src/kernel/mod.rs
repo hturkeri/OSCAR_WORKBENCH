@@ -149,6 +149,8 @@ pub mod glued_join;
 pub mod symmetry_check;
 // Vertex chamfers: corners of a solid cut off (mitcad#3943).
 pub mod vertex_chamfer;
+// Edit Surface and Rebuild Surface: a face's control net.
+pub mod surface_poles;
 // SpaceClaim documents (.scdoc, .scdocx, .dsco).
 mod scdoc;
 
@@ -4391,6 +4393,63 @@ impl Kernel for OcctKernel {
         )
         .map_err(failed)?;
         Ok(setbacks_from(found))
+    }
+
+    // Edit Surface and Rebuild Surface (surface_poles.rs).
+
+    fn surface_poles(
+        &self,
+        body: &Self::Shape,
+        face: Option<&FaceName>,
+        edit: &mitcad_model::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<mitcad_model::surface_poles::SurfacePoles, KernelError> {
+        surface_poles::ffi::surface_poles(
+            occt(body)?,
+            &face.map(ToString::to_string).unwrap_or_default(),
+            &surface_poles::edit(edit),
+        )
+        .map(surface_poles::poles)
+        .map_err(failed)
+    }
+
+    fn edit_surface(
+        &self,
+        body: &Self::Shape,
+        face: Option<&FaceName>,
+        edit: &mitcad_model::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<Self::Shape, KernelError> {
+        surface_poles::ffi::edit_surface(
+            occt(body)?,
+            &face.map(ToString::to_string).unwrap_or_default(),
+            &surface_poles::edit(edit),
+        )
+        .map_err(failed)
+    }
+
+    fn rebuild_surface(
+        &self,
+        body: &Self::Shape,
+        face: Option<&FaceName>,
+        fit: mitcad_model::surface_poles::NetFit,
+        borders: mitcad_model::surface_poles::BorderHold,
+        tolerance: Option<f64>,
+    ) -> Result<mitcad_model::surface_poles::RebuiltSurface<Self::Shape>, KernelError> {
+        let mut measured = surface_poles::ffi::RebuiltData::default();
+        let shape = surface_poles::ffi::rebuild_surface(
+            occt(body)?,
+            &face.map(ToString::to_string).unwrap_or_default(),
+            &surface_poles::fit(fit),
+            surface_poles::hold(borders),
+            tolerance.as_slice(),
+            &mut measured,
+        )
+        .map_err(failed)?;
+        Ok(mitcad_model::surface_poles::RebuiltSurface {
+            shape,
+            deviation: measured.deviation,
+            exact: measured.exact,
+            net: [measured.u_count, measured.v_count],
+        })
     }
 }
 

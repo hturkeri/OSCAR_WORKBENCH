@@ -887,3 +887,10 @@ target_sources(mitcad_geometry PRIVATE
   src/edge_side.hpp
   src/network_borders.cpp
   src/network_borders.hpp)
+# Surface modelling: Edit Surface and Rebuild Surface, a face's control net
+# moved or refitted.
+target_sources(mitcad_geometry PRIVATE
+  src/surface_net.cpp
+  src/surface_net.hpp
+  src/surface_poles.cpp
+  include/mitcad/geometry/surface_poles.hpp)

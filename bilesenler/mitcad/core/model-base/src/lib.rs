@@ -98,3 +98,5 @@ pub mod flex_drape;
 // Surface quality analyses: curvature at a face mesh's vertices and the
 // faces' iso curves (mitcad#2517).
 pub mod surface_quality;
+// Edit Surface and Rebuild Surface: a face's control net moved or refitted.
+pub mod surface_poles;
