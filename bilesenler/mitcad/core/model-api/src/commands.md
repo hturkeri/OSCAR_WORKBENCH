@@ -45746,6 +45746,8 @@ on the new path and up to date; `link: false` refused).
 {"cmd": "import_parametric", "path": "/work/combustor.step"}
 {"cmd": "make_parametric", "bodies": ["F1.b0", "F1.b3"], "keep_reference": true,
  "report_path": "/work/report.json"}
+{"cmd": "import_parametric", "path": "/work/combustor.step", "seconds": 600, "body_seconds": 120,
+ "jobs": 4}
 ```
 
 A STEP file holds faces, not how they were made. These commands make its
@@ -45759,11 +45761,32 @@ design as it was.
   casing, deflector, turning duct); rows of round holes, radial, axial or
   tilted; vanes and slots with straight or curved walls, radial or axial,
   their ends on flat or turned faces; openings turned about another axis;
-  bosses; fillets; all of these of a whole ring or of a sector. Equal
-  bodies round the common axis are made once and patterned.
+  bosses; fillets, chamfers and weld beads; grooves, ribs and teeth that
+  repeat along an outline as one with a count (`_Groove_N`, `_Rib_N`,
+  `_Tooth_N`), the cells of a wavy band (`_Wave_N`); linear rows and
+  grids of holes on a pushed base; drillings that meet; all of these of
+  a whole ring or of a sector. Equal bodies round the common axis are
+  made once and patterned.
+- **Flow volumes** (the fluid of a combustor) are read as what they
+  are: a round bar between two walls is the fluid in a hole of the wall,
+  a row `<body>_Jet<n>` (kind `jet (a hole of the wall, as fluid)`) with
+  `_D`, `_N`, `_X`, `_Angle`; a passage turned about its own axis with a
+  row missing from it (a swirler's passage without its vanes) is one
+  feature of kind `turned group`, `<body>_Group<n>`, with its outline
+  (`_X<i>`, `_R<i>`, `_Clip_X<i>`, `_Clip_R<i>`) and the values of its
+  rows (`<body>_Group<n>_Vane1_N`, `…_T`, `…_Wall_Angle`). A body with a
+  group is always checked by booleans of the two whole bodies.
 - **Parameters** are `<body>_<row>_<value>` in a group per body:
   `Liner_Hole1_D`, `Liner_Hole1_N`, `Swirler_Vane1_Shift`, `Swirler_Fillet1`. A
   count can be changed as any other value.
+  A body that is one sector of a ring has `<body>_Sectors` and
+  `<body>_Sector_Angle`; a row about its axis then has `…_N_Sector` (how
+  many the one sector holds) and `…_N = …_N_Sector * <body>_Sectors`.
+  Further names: `_Ring_N` (rings of holes along a wall), `_Margin` and
+  `_Span` (a centred row on a pushed base), `_Twist_Hub`, `_Twist_Tip`,
+  `_Chord_Hub`, `_Chord_Tip`, `_Thickness` (a twisted vane as a loft),
+  `_Chord`, `_Thickness` (an aerofoil section), `…_Arc<n>` (an arc of a
+  turned outline as a fillet where another rounding ran over it).
 - **Nothing is dropped.** Material no feature was found for is joined or
   cut as plain solids and listed (`loose`); a body whose features would
   differ by more than 1 % stays as imported, with the `reason`. The
@@ -45772,6 +45795,22 @@ design as it was.
   added as a plain solid (its new body differs by more than 1e-4).
 - **Checked:** `difference` is the volume that is in only one of the two
   bodies, over the body's volume.
+- **Time:** `seconds` is the time the conversion may take and
+  `body_seconds` one body (0 or left out: no limit); each body gets its
+  share of what is left, by its faces. When a body's time is over it is
+  ended with what was recognized, the rest as plain solids, or stays as
+  imported; bodies the time does not reach stay as imported; a command of
+  the conversion that runs past the time is given up. The report says so
+  for each body (`out_of_time`, `budget`, `fallbacks`, `reason`). Under a
+  job the conversion shows the body and the phase it is at in the job's
+  progress, and the job's cancel ends it with the design as it was
+  ([Progress and cancellation](commands-2.md#progress-and-cancellation)). `jobs`
+  (`import_parametric` into a new design): that many documents import the
+  file and plan its bodies side by side; the features are made in this one.
+  Without a time two fixed limits hold: taking the roundings off ends
+  40 s after its first try and no further fillet is begun after 150 s;
+  one fillet or `delete_face` gets at most half of what is left of its
+  phase.
 
 Result: `text` (the report to read) and `report`, also written to
 `report_path`:
@@ -45786,11 +45825,18 @@ Result: `text` (the report to read) and `report`, also written to
 
 `result` is `parametric`, `mixed` (features and plain solids, or a
 difference above 1e-4) or `plain`. `notes` say what was tried and left,
-such as roundings that stay sharp.
+such as roundings that stay sharp. All fields of the report (`version` 2:
+a feature's `tier`, a body's `base`, `fallbacks`, `dressups`, `seconds`,
+`phases`, `budget`, `out_of_time`, the report's `imported`, `jobs`) are
+listed in `core/recognize/README.md`, "The report".
 
-Not made: twisted and aerofoil vanes and other free-form walls, bodies
-without a turned base (brackets), and relations between values (a wall
-thickness is two radii). Large bodies with many cut faces take minutes.
+Not made (each told in the report; the whole list is in
+`core/recognize/README.md`, "What it does not make"): free-form walls as
+driven values (a twisted vane is a loft near the body or a stored
+solid), fillets of many edges on a patterned group where the made walls
+end other than the file's (they stay sharp, with a note), a lump in two
+turned groups at once, and relations between values (a wall thickness is
+two radii). Large bodies with many cut faces take minutes.
 
 A row of vanes whose ends lie on turned faces is a pattern of bodies
 joined by a [combine](#combine); `tool_features` there names features

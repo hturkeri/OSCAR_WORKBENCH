@@ -38556,5 +38556,43 @@ the notes; the dialog's details have the whole text. The log has one line,
 `Make Parametric: 6 parametric, 0 partly, 0 plain, 53 parameters`. Greyed
 without bodies.
 
+It is a job of the model's worker as every model command: the window stays
+responsive and, after 0.4 s, the progress dialog shows where the conversion
+is, `Liner_Outer: looking for its features, 42 of 600 s (3 of 12)` (the
+body, the phase, the seconds of its time, the body's number), with Cancel,
+which leaves the design as it was. The conversion gets 600 s
+(`MITCAD_MAKE_PARAMETRIC_SECONDS` sets another time, 0 none), each body its
+share by its faces. When a body's time is over it is ended with what was
+recognized, the rest as plain solids, or stays as imported; bodies the time
+does not reach stay as imported. The report then says for each such body
+`Its time (N s) was not enough`, and its title how many they are; Make
+Parametric on those bodies alone (selected) gives them the whole time. Each
+body's section also has what fell back and why (`12 removed lumps, 16.5 mm3:
+plain solid (no tool makes them)`), a row's tier where it is not exact
+(`Vane1 × 10 (undimensioned)`) and `Took 12.3 s`.
+
+The rows of the report are named after what they are made as: holes
+(`_Hole`, round, blind, counterbored, countersunk, fan-shaped), pins,
+bosses, vanes and slots (also helical, lofted and of a free-form
+section), ribs, grooves and teeth with their count (`_Rib_N`,
+`_Groove_N`, `_Tooth_N`), waves (`_Wave_N`), tubes, fillets, chamfers
+and beads. Two names belong to the flow volume of a combustor: `_Jet<n>`,
+a round bar between two walls (the fluid in a hole of the wall), and
+`_Group<n>`, a `turned group`: a passage turned about its own axis with
+a row missing from it (the fluid of a swirler; `…_Group1_Vane1_N` is its
+vane count), whose rows the report lists beneath it. A body that is one
+sector of a ring has `<body>_Sectors`; a row about its axis then has
+`…_N_Sector`, how many the one sector holds (`…_N = …_N_Sector *
+<body>_Sectors`): one more there is one more in the sector. Rings of
+holes along a wall have `_Ring_N`. A row on a pushed base is centred
+with `_Margin` and `_Span`. A twisted vane is a loft with `_Twist_Hub`,
+`_Twist_Tip`, `_Chord_Hub`, `_Chord_Tip` and `_Thickness`; an aerofoil
+section has `_Chord` and `_Thickness`. An arc of a turned outline that
+another rounding ran over is a fillet `…_Arc<n>`. For each radius the
+report says how many edges came back as fillets and how many stay sharp,
+with the reason. The title's parts are translated and its numbers follow
+the locale; the report's text below it comes from the converter and is
+English.
+
 Code: `app/files/MainWindowParametric.cpp`,
 `ImportDetailsDialog::showReport` (its title is now an argument).

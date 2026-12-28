@@ -119,7 +119,8 @@ pub fn free(entity: &Value) -> Option<Free<P2>> {
     }
 }
 
-fn splined(control: Vec<P2>, weights: Vec<f64>, knots: Vec<f64>, degree: usize) -> Free<P2> {
+/// A spline of the kernel's own poles and knots, with points along it.
+pub fn splined(control: Vec<P2>, weights: Vec<f64>, knots: Vec<f64>, degree: usize) -> Free<P2> {
     let (from, to) = (knots[degree], knots[control.len()]);
     let points = (0..=POINTS)
         .map(|k| {
@@ -378,10 +379,452 @@ pub fn chain(points: &[P2], tolerance: f64) -> Vec<Segment> {
     out
 }
 
+impl Free<P2> {
+    /// The curve with `count + 1` points along it in place of the few it
+    /// is read with (a spline; an ellipse keeps its own).
+    pub fn dense(&self, count: usize) -> Self {
+        let Shape::Spline {
+            control,
+            weights,
+            knots,
+            degree,
+        } = &self.shape
+        else {
+            return self.clone();
+        };
+        let (from, to) = (knots[*degree], knots[control.len()]);
+        let mut points: Vec<P2> = (0..=count)
+            .map(|k| {
+                let t = from + (to - from) * k as f64 / count as f64;
+                spline(control, weights, knots, *degree, t)
+            })
+            .collect();
+        // Its ends as they were read: curves meet there.
+        points[0] = self.points[0];
+        points[count] = self.points[self.points.len() - 1];
+        Self {
+            shape: self.shape.clone(),
+            points,
+        }
+    }
+}
+
+/// The corners of a closed outline of points: where it turns at one
+/// point, and not along a bend (a leading edge turns as much, but over
+/// several points that each turn alike on both sides).
+pub fn corners(ring: &[P2]) -> Vec<usize> {
+    let n = ring.len();
+    if n < 4 {
+        return Vec::new();
+    }
+    let turn = |i: usize| {
+        let (a, b, c) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        (u[0] * v[1] - u[1] * v[0])
+            .atan2(u[0] * v[0] + u[1] * v[1])
+            .abs()
+    };
+    let turns: Vec<f64> = (0..n).map(turn).collect();
+    (0..n)
+        .filter(|&i| {
+            // The next point may be a corner too (a blunt trailing edge).
+            let beside = turns[(i + n - 1) % n].min(turns[(i + 1) % n]);
+            turns[i] > 0.35 && turns[i] > 4.0 * beside
+        })
+        .collect()
+}
+
+/// A closed outline in pieces that outlines of the same kind share: it
+/// runs counter-clockwise, is parted at its corners (without corners at
+/// the two ends of its chord) and begins with its longest piece. Each
+/// piece has both its ends.
+pub fn pieces(ring: &[P2]) -> Vec<Vec<P2>> {
+    let mut ring: Vec<P2> = ring.to_vec();
+    let size = length(&ring).max(1e-12);
+    ring.dedup_by(|a, b| dist(*a, *b) < 1e-5 * size);
+    if ring.len() > 1 && dist(ring[0], ring[ring.len() - 1]) < 1e-5 * size {
+        ring.pop();
+    }
+    if ring_measure(&ring).0 < 0.0 {
+        ring.reverse();
+    }
+    let n = ring.len();
+    let mut at = corners(&ring);
+    if at.len() < 2 {
+        let (a, b) = chord(&ring);
+        let nearest = |p: P2| {
+            (0..n)
+                .min_by(|&i, &j| dist(ring[i], p).total_cmp(&dist(ring[j], p)))
+                .unwrap_or(0)
+        };
+        at = vec![nearest(a), nearest(b)];
+        at.sort_unstable();
+        at.dedup();
+        if at.len() < 2 {
+            return Vec::new();
+        }
+    }
+    let mut out: Vec<Vec<P2>> = (0..at.len())
+        .map(|k| {
+            let (from, to) = (at[k], at[(k + 1) % at.len()]);
+            let count = (to + n - from - 1) % n + 1;
+            (0..=count).map(|j| ring[(from + j) % n]).collect()
+        })
+        .collect();
+    let longest = (0..out.len())
+        .max_by(|&i, &j| length(&out[i]).total_cmp(&length(&out[j])))
+        .unwrap_or(0);
+    out.rotate_left(longest);
+    out
+}
+
+/// Whether the points of a piece lie on the line between its ends.
+pub fn straight(piece: &[P2]) -> bool {
+    let (a, b) = (piece[0], piece[piece.len() - 1]);
+    let l = dist(a, b);
+    l > 0.0
+        && piece.iter().all(|p| {
+            ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])).abs() / l < 1e-6 * l
+        })
+}
+
+/// `count + 1` points along a piece, its ends among them, at equal steps
+/// of its length: pieces of the same form, whatever their size and
+/// place, get their points at the same places. (Steps by how much the
+/// piece turns would put more points on a bend, but where it runs nearly
+/// straight they slide along it from one outline to the next.)
+pub fn resample(piece: &[P2], count: usize) -> Vec<P2> {
+    let n = piece.len();
+    let mut way = vec![0.0; n];
+    for i in 1..n {
+        way[i] = way[i - 1] + dist(piece[i - 1], piece[i]);
+    }
+    let whole = way[n - 1];
+    let mut out = Vec::with_capacity(count + 1);
+    let mut i = 0;
+    for k in 0..=count {
+        let w = whole * k as f64 / count as f64;
+        while i + 2 < n && way[i + 1] < w {
+            i += 1;
+        }
+        let (a, b) = (way[i], way[i + 1]);
+        let f = if b > a {
+            ((w - a) / (b - a)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        out.push([
+            piece[i][0] + (piece[i + 1][0] - piece[i][0]) * f,
+            piece[i][1] + (piece[i + 1][1] - piece[i][1]) * f,
+        ]);
+    }
+    out[0] = piece[0];
+    out[count] = piece[n - 1];
+    out
+}
+
+/// The cubic spline through points (four or more) at equal steps of its
+/// parameter: the same knots for as many points, so that splines through
+/// points that match are curves that match.
+pub fn through_points(points: &[P2]) -> Option<Free<P2>> {
+    let n = points.len();
+    if n < 4 {
+        return None;
+    }
+    const P: usize = 3;
+    let at = |k: usize| k as f64 / (n - 1) as f64;
+    let mut knots = vec![0.0; P + 1];
+    for j in 1..n - P {
+        knots.push((j..j + P).map(at).sum::<f64>() / P as f64);
+    }
+    knots.extend([1.0; P + 1]);
+    // What each control point adds at each point.
+    let mut rows: Vec<Vec<f64>> = (0..n)
+        .map(|k| (0..n).map(|i| basis(i, P, &knots, at(k))).collect())
+        .collect();
+    let mut right: Vec<P2> = points.to_vec();
+    for c in 0..n {
+        let pivot = (c..n).max_by(|&a, &b| rows[a][c].abs().total_cmp(&rows[b][c].abs()))?;
+        if rows[pivot][c].abs() < 1e-12 {
+            return None;
+        }
+        rows.swap(c, pivot);
+        right.swap(c, pivot);
+        for r in 0..n {
+            if r == c || rows[r][c] == 0.0 {
+                continue;
+            }
+            let f = rows[r][c] / rows[c][c];
+            let (head, tail) = if r < c {
+                let (a, b) = rows.split_at_mut(c);
+                (&mut a[r], &b[0])
+            } else {
+                let (a, b) = rows.split_at_mut(r);
+                (&mut b[0], &a[c])
+            };
+            for (x, y) in head.iter_mut().zip(tail) {
+                *x -= f * y;
+            }
+            right[r] = [right[r][0] - f * right[c][0], right[r][1] - f * right[c][1]];
+        }
+    }
+    let mut control: Vec<P2> = (0..n)
+        .map(|i| [right[i][0] / rows[i][i], right[i][1] / rows[i][i]])
+        .collect();
+    control[0] = points[0];
+    control[n - 1] = points[n - 1];
+    Some(Free {
+        shape: Shape::Spline {
+            weights: vec![1.0; n],
+            control,
+            knots,
+            degree: P,
+        },
+        points: points.to_vec(),
+    })
+}
+
+/// A B-spline's basis function (Cox and de Boor); the last one is 1 at
+/// the end of the knots.
+fn basis(i: usize, p: usize, knots: &[f64], t: f64) -> f64 {
+    if p == 0 {
+        let last = knots.len() - 1;
+        let end = t >= knots[last] && knots[i] < knots[i + 1] && knots[i + 1] >= knots[last];
+        return if (knots[i] <= t && t < knots[i + 1]) || end {
+            1.0
+        } else {
+            0.0
+        };
+    }
+    let mut v = 0.0;
+    let d = knots[i + p] - knots[i];
+    if d > 0.0 {
+        v += (t - knots[i]) / d * basis(i, p - 1, knots, t);
+    }
+    let d = knots[i + p + 1] - knots[i + 1];
+    if d > 0.0 {
+        v += (knots[i + p + 1] - t) / d * basis(i + 1, p - 1, knots, t);
+    }
+    v
+}
+
+/// The closed outlines the curves of a section make, each as points in
+/// order: the pieces are joined where their ends meet within `join`.
+/// Pieces that close nothing are left out.
+pub fn loops(curves: &[Segment], free: &[Free<P2>], join: f64) -> Vec<Vec<P2>> {
+    let mut pieces: Vec<Vec<P2>> = Vec::new();
+    for c in curves {
+        let n = match c.curve {
+            crate::arrangement::Curve::Line => 1,
+            crate::arrangement::Curve::Arc { .. } => 32,
+        };
+        pieces.push((0..=n).map(|k| c.at(k as f64 / n as f64)).collect());
+    }
+    pieces.extend(free.iter().map(|f| f.points.clone()));
+    pieces.retain(|p| p.len() >= 2);
+    let mut out = Vec::new();
+    while let Some(mut ring) = pieces.pop() {
+        loop {
+            let (first, last) = (ring[0], ring[ring.len() - 1]);
+            if ring.len() > 2 && dist(first, last) < join {
+                ring.pop();
+                out.push(ring);
+                break;
+            }
+            let next = pieces
+                .iter()
+                .position(|p| dist(p[0], last) < join || dist(p[p.len() - 1], last) < join);
+            let Some(next) = next else { break };
+            let mut piece = pieces.swap_remove(next);
+            if dist(piece[0], last) >= join {
+                piece.reverse();
+            }
+            ring.extend(piece.into_iter().skip(1));
+        }
+    }
+    out
+}
+
+/// The area a closed outline encloses (positive counter-clockwise) and its
+/// centre of area.
+pub fn ring_measure(ring: &[P2]) -> (f64, P2) {
+    let n = ring.len();
+    let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    for i in 0..n {
+        let (p, q) = (ring[i], ring[(i + 1) % n]);
+        let w = p[0] * q[1] - q[0] * p[1];
+        a += w;
+        cx += (p[0] + q[0]) * w;
+        cy += (p[1] + q[1]) * w;
+    }
+    if a.abs() < 1e-12 {
+        return (0.0, ring.first().copied().unwrap_or([0.0, 0.0]));
+    }
+    (0.5 * a, [cx / (3.0 * a), cy / (3.0 * a)])
+}
+
+/// A point well inside a closed outline: the middle of the widest
+/// crossing of a few levels. A bent vane's centre of area can lie beside
+/// it.
+pub fn inside_point(ring: &[P2]) -> P2 {
+    let lo = ring.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let hi = ring.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+    let mut best = (0.0, ring[0]);
+    for k in 1..32 {
+        let y = lo + (hi - lo) * (k as f64 + 0.137) / 32.3;
+        let mut xs = Vec::new();
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            if (a[1] > y) != (b[1] > y) {
+                xs.push((b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]);
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        for w in xs.as_chunks::<2>().0 {
+            let room = (w[1] - w[0]).min(4.0 * (y - lo).min(hi - y));
+            if room > best.0 {
+                best = (room, [(w[0] + w[1]) / 2.0, y]);
+            }
+        }
+    }
+    best.1
+}
+
+/// The two points of an outline farthest apart: a vane section's chord.
+pub fn chord(ring: &[P2]) -> (P2, P2) {
+    let mut best = (0.0, ring[0], ring[0]);
+    for (i, a) in ring.iter().enumerate() {
+        for b in &ring[i + 1..] {
+            let d = dist(*a, *b);
+            if d > best.0 {
+                best = (d, *a, *b);
+            }
+        }
+    }
+    // A blunt end has two corners as far away: the chord ends between
+    // them.
+    let (d, mut a, mut b) = best;
+    let other = |from: P2, end: P2| {
+        ring.iter()
+            .filter(|p| dist(from, **p) > (1.0 - 1e-6) * d && dist(end, **p) > 1e-3 * d)
+            .max_by(|p, q| dist(end, **p).total_cmp(&dist(end, **q)))
+            .map(|p| [0.5 * (p[0] + end[0]), 0.5 * (p[1] + end[1])])
+    };
+    let (a2, b2) = (other(b, a), other(a, b));
+    if let Some(p) = b2 {
+        b = p;
+    } else if let Some(p) = a2 {
+        a = p;
+    }
+    (a, b)
+}
+
+/// The angle of a chord from the first coordinate's direction, in
+/// (-90°, 90°]: a chord has no front.
+pub fn chord_angle(chord: (P2, P2)) -> f64 {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let a = (chord.1[1] - chord.0[1]).atan2(chord.1[0] - chord.0[0]);
+    let a = (a + FRAC_PI_2).rem_euclid(PI) - FRAC_PI_2;
+    if a <= -FRAC_PI_2 + 1e-12 {
+        FRAC_PI_2
+    } else {
+        a
+    }
+}
+
+/// How wide an outline is across its chord: a vane section's thickness.
+pub fn thickness(ring: &[P2], chord: (P2, P2)) -> f64 {
+    let l = dist(chord.0, chord.1);
+    if l <= 0.0 {
+        return 0.0;
+    }
+    let n = [
+        -(chord.1[1] - chord.0[1]) / l,
+        (chord.1[0] - chord.0[0]) / l,
+    ];
+    let (lo, hi) = ring
+        .iter()
+        .map(|p| (p[0] - chord.0[0]) * n[0] + (p[1] - chord.0[1]) * n[1])
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), t| {
+            (l.min(t), h.max(t))
+        });
+    hi - lo
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outline_is_parted_at_its_corners_and_not_at_its_bend() {
+        // Half a circle of radius 1 closed by its diameter: two corners,
+        // although the bend turns as much.
+        let mut ring: Vec<P2> = (0..=64)
+            .map(|k| {
+                let a = std::f64::consts::PI * k as f64 / 64.0;
+                [a.cos(), a.sin()]
+            })
+            .collect();
+        assert_eq!(corners(&ring), vec![0, 64]);
+        // The other way round and begun elsewhere: the same pieces.
+        ring.reverse();
+        ring.rotate_left(20);
+        let parts = pieces(&ring);
+        assert_eq!(parts.len(), 2);
+        assert!(!straight(&parts[0]) && straight(&parts[1]));
+        assert_eq!(parts[0].len(), 65);
+        assert!(dist(parts[0][0], [1.0, 0.0]) < 1e-12);
+        assert!(dist(parts[1][0], [-1.0, 0.0]) < 1e-12);
+    }
+
+    #[test]
+    fn pieces_of_one_form_get_their_points_at_the_same_places() {
+        let arc = |r: f64, n: usize| -> Vec<P2> {
+            (0..=n)
+                .map(|k| {
+                    let a = 2.0 * k as f64 / n as f64;
+                    [r * a.cos(), r * a.sin()]
+                })
+                .collect()
+        };
+        // The same arc twice as large and sampled otherwise.
+        let (a, b) = (resample(&arc(1.0, 200), 16), resample(&arc(2.0, 331), 16));
+        for (p, q) in a.iter().zip(&b) {
+            assert!(dist([2.0 * p[0], 2.0 * p[1]], *q) < 1e-3);
+        }
+        assert_eq!(a.len(), 17);
+    }
+
+    #[test]
+    fn the_spline_through_points_goes_through_them() {
+        let points: Vec<P2> = (0..=12)
+            .map(|k| {
+                let a = 0.2 * k as f64;
+                [3.0 * a.cos(), 2.0 * a.sin()]
+            })
+            .collect();
+        let f = through_points(&points).unwrap();
+        let Shape::Spline {
+            control,
+            weights,
+            knots,
+            degree,
+        } = &f.shape
+        else {
+            panic!("no spline");
+        };
+        for (k, p) in points.iter().enumerate() {
+            let q = spline(control, weights, knots, *degree, k as f64 / 12.0);
+            assert!(dist(*p, q) < 1e-9, "{k}: {p:?} {q:?}");
+        }
+        // Between them it stays on the ellipse within the step's fourth power.
+        let q = spline(control, weights, knots, *degree, 0.5 / 12.0 + 0.5);
+        assert!(((q[0] / 3.0).powi(2) + (q[1] / 2.0).powi(2) - 1.0).abs() < 1e-3);
+        assert!(through_points(&points[..3]).is_none());
+    }
+
     use serde_json::json;
+    use std::f64::consts::{FRAC_PI_2, PI};
 
     #[test]
     fn a_quarter_ellipse_is_a_few_arcs() {
@@ -414,5 +857,53 @@ mod tests {
         let part = f.part(32.0, 96.0).unwrap();
         assert!(dist(part.points[0], p[32]) < 1e-9 && dist(part.points[128], p[96]) < 1e-9);
         assert!(dist(part.points[64], p[64]) < 1e-9);
+    }
+
+    #[test]
+    fn section_pieces_join_into_one_outline() {
+        // A rounded slot given as two lines and two arcs in any order and
+        // direction.
+        let pieces = vec![
+            Segment::line([5.0, 1.0], [-5.0, 1.0]),
+            Segment::arc([5.0, 0.0], 1.0, -FRAC_PI_2, FRAC_PI_2),
+            Segment::line([-5.0, -1.0], [5.0, -1.0]),
+            Segment::arc([-5.0, 0.0], 1.0, FRAC_PI_2, 3.0 * FRAC_PI_2),
+        ];
+        let rings = loops(&pieces, &[], 1e-6);
+        assert_eq!(rings.len(), 1);
+        let (area, center) = ring_measure(&rings[0]);
+        assert!((area.abs() - (20.0 + PI)).abs() < 0.01, "{area}");
+        assert!(center[0].abs() < 1e-9 && center[1].abs() < 1e-9);
+        let c = chord(&rings[0]);
+        assert!((dist(c.0, c.1) - 12.0).abs() < 1e-9);
+        assert!(chord_angle(c).abs() < 1e-9);
+        assert!((thickness(&rings[0], c) - 2.0).abs() < 1e-9);
+        // An open piece closes nothing.
+        assert!(loops(&pieces[..3], &[], 1e-6).is_empty());
+    }
+
+    #[test]
+    fn a_point_inside_a_bent_outline() {
+        // An L: its centre of area is inside, a crescent's is not; the
+        // point found is inside either.
+        let l = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let p = inside_point(&l);
+        assert!(crate::arrangement::contains(&l, p), "{p:?}");
+        let (_, c) = ring_measure(&l);
+        assert!(!crate::arrangement::contains(&l, c));
+    }
+
+    #[test]
+    fn a_chord_has_no_front() {
+        let a = chord_angle(([0.0, 0.0], [1.0, 1.0]));
+        let b = chord_angle(([1.0, 1.0], [0.0, 0.0]));
+        assert!((a - b).abs() < 1e-12 && (a - PI / 4.0).abs() < 1e-12);
     }
 }

@@ -492,7 +492,8 @@ static std::string answer_text(const std::string& json) {
 int import_parametric(const std::vector<std::string>& args) {
   Arguments a;
   std::string problem;
-  if (!parse_arguments(args, {"--save", "--report"}, {"--keep-reference", "--json"}, a, problem)) {
+  if (!parse_arguments(args, {"--save", "--report", "--seconds", "--body-seconds", "--jobs"},
+                       {"--keep-reference", "--json"}, a, problem)) {
     return usage(problem);
   }
   if (a.positional.size() != 1) {
@@ -502,6 +503,18 @@ int import_parametric(const std::vector<std::string>& args) {
                         R"(, "keep_reference": )" + (a.flag("--keep-reference") ? "true" : "false");
   if (const std::string* path = a.option("--report")) {
     command += R"(, "report_path": )" + json_string(*path);
+  }
+  // The time the conversion and one body may take, and how many documents
+  // plan the bodies side by side.
+  for (const auto& [flag, key] : {std::pair<const char*, const char*>{"--seconds", "seconds"},
+                                  {"--body-seconds", "body_seconds"},
+                                  {"--jobs", "jobs"}}) {
+    if (const std::string* value = a.option(flag)) {
+      if (!is_number(*value)) {
+        return usage(std::string(flag) + " needs a number");
+      }
+      command += std::string(R"(, ")") + key + R"(": )" + *value;
+    }
   }
   command += "}";
   rust::Box<mitcad::Document> document = mitcad::new_document();

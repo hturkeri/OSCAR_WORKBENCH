@@ -70,13 +70,36 @@ yazıldı: liner ve delik sıraları (radyal, eksenel, eğik), kubbe, deflector,
 kanatlı diffuser, gövde, dönüş kanalı; tam halka ya da sektör; kenar yuvarlatmaları.
 
 - Parametre adları `<gövde>_<sıra>_<değer>`: `Liner_Hole1_D` (çap), `Liner_Hole1_N` (adet), `Swirler_Vane1_T` (kanat kalınlığı).
+- Yeni özellik türleri: pah (`_Chamfer`), kaynak dikişi (`bead`), dış hat boyunca tekrarlayan oluk / kaburga / diş
+  tek adetle (`_Groove_N`, `_Rib_N`, `_Tooth_N`), dalgalı bant (`_Wave_N`), itilmiş taban üzerinde doğrusal delik
+  sıraları ve ızgara, kesişen delikler. Akış hacmi (yanma odasının akışkanı) için iki ad: `_Jet<n>` iki duvar
+  arasındaki yuvarlak çubuk, yani duvardaki deliğin içindeki akışkan (`_D`, `_N`, `_X`, `_Angle`); `_Group<n>`
+  (`turned group`) kendi ekseni etrafında dönel, içinden bir sıra eksik geçit, yani swirler kanalının akışkanı
+  (`…_Group1_Vane1_N` kanat adedi, `…_T` kalınlık). Gruplu gövde her zaman iki gövdenin boolean işlemiyle denetlenir.
+- Sektör gövdesi (halkanın bir dilimi) `<gövde>_Sectors` alır; ekseni etrafındaki sıra `…_N_Sector` (dilimdeki adet)
+  ile sürülür, `…_N = …_N_Sector * <gövde>_Sectors`. Diğer yeni adlar: `_Ring_N` (duvar boyunca delik halkaları),
+  `_Margin` / `_Span` (itilmiş tabanda ortalanmış sıra), `_Twist_Hub`, `_Twist_Tip`, `_Chord_Hub`, `_Chord_Tip`,
+  `_Thickness` (burulmuş kanat, loft), `_Chord` (kanat profili), `…_Arc<n>` (başka bir yuvarlatmanın üzerinden geçtiği
+  dönel dış hat yayı, yuvarlatma özelliği olarak). Rapor her yarıçap için kaç kenarın geri geldiğini, kaçının keskin
+  kaldığını nedeniyle yazar; grup satırının altında grubun sıraları (`groups[]`) listelenir.
+- Yapılmayanlar raporda not olarak yazılır: desenli grup üzerinde çok kenarlı yuvarlatmalar keskin kalabilir
+  ("stay sharp"), serbest biçimli kanatlar ölçüyle sürülmez. Tam liste: `core/recognize/README.md`, "What it does not make".
 - Tanınmayan malzeme kaybolmaz: düz katı olarak eklenir ve raporda yazılır; %1'den fazla fark eden gövde içe
   aktarıldığı gibi kalır, nedeni yazılır. Eksik malzeme düz katı olarak eklenemezse içe aktarılan gövde yanında durur.
 - Her gövde içe aktarılanla hacim farkı üzerinden karşılaştırılır (`difference`).
 - Kod: `core/recognize` (yöntem README'sinde), `core/ffi/src/parametric.rs`, `app/files/MainWindowParametric.cpp`.
   `combine` özelliğine `tool_features` eklendi: birleştirme bir desenin bütün kopyalarını izler, kanat adedi
   sonradan değiştirilebilir.
-- Tek başına araç `mitcad-recognize`, aynı işi `mitcad-cli mcp` üzerinden yapar.
+- Süre: dönüştürme model işçisinde iş olarak koşar; ilerleme penceresi gövdeyi, aşamayı ve geçen süreyi gösterir
+  (`Liner_Outer: looking for its features, 42 of 600 s (3 of 12)`), İptal tasarımı olduğu gibi bırakır. Pencerede
+  süre sınırı 600 s'dir (`MITCAD_MAKE_PARAMETRIC_SECONDS` ile değişir, 0 sınırsız); komut satırında `--seconds <s>`
+  (tüm dönüştürme) ve `--body-seconds <s>` (tek gövde), model komutunda `seconds`, `body_seconds`. Süre dolunca
+  gövde o ana dek tanınanla bitirilir (kalanı düz katı) ya da içe aktarıldığı gibi kalır; rapor bunu gövde gövde
+  yazar (`out_of_time`, `budget`, `fallbacks`). `--jobs <n>` (model komutunda `jobs`) çok gövdeli dosyada gövdeleri
+  n belgede yan yana planlar; özellikler tek belgede kurulur. Süre verilmezse iki sabit sınır geçerlidir:
+  yuvarlatmaların sökülmesi ilk denemeden 40 s sonra biter, 150 s'den sonra yeni yuvarlatma başlatılmaz.
+- Tek başına araç `mitcad-recognize`, aynı işi `mitcad-cli mcp` üzerinden yapar (aynı `--seconds`,
+  `--body-seconds`, `--jobs`; ilerlemeyi hata çıkışına yazar, `--quiet` susturur).
 - Sınama: `core.recognize`, `cli.parametric`.
 
 ### 6. Sol tuşla sürükleyince görüntü döner
