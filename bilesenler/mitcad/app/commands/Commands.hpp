@@ -138,7 +138,8 @@ struct SurfacePoleHooks {
 // "picked" and a control point's drag to "drag"
 // (DocumentHost::chooseInCommand).
 inline const char* const kEditSurfaceCommand = "surface.edit_poles";
-void registerSurfacePoleCommands(CommandRegistry& registry, DocumentHost& host, const SurfacePoleHooks& hooks);
+void registerSurfacePoleCommands(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
+                                 const SurfacePoleHooks& hooks);
 
 // Redefine Sketch Plane (mitcad#787, SketchPlaneCommands.cpp): a sketch
 // moved to another plane or face and placed there, from the sketch's

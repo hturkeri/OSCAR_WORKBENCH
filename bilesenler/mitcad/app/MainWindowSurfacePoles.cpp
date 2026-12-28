@@ -61,7 +61,7 @@ void MainWindow::registerSurfacePoleActions() {
     }
     m_poleOverlay = nullptr;
   };
-  registerSurfacePoleCommands(*m_registry, *this, hooks);
+  registerSurfacePoleCommands(*m_registry, *this, *this, hooks);
 }
 
 } // namespace mitcad

@@ -499,7 +499,7 @@ std::optional<gp_Pnt> pickedMiddle(const Net& net, const CommandState& state) {
   return gp_Pnt(sum[0] / count - by[0], sum[1] / count - by[1], sum[2] / count - by[2]);
 }
 
-CommandDef editPolesCommand(DocumentHost& host, const SurfacePoleHooks& hooks) {
+CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, const SurfacePoleHooks& hooks) {
   CommandDef def;
   def.id = QString::fromLatin1(kEditSurfaceCommand);
   def.name = QObject::tr("Edit Surface");
@@ -675,7 +675,7 @@ CommandDef editPolesCommand(DocumentHost& host, const SurfacePoleHooks& hooks) {
       });
     }
   }
-  def.enabled = [&host] { return hasBodies(host); };
+  def.enabled = [&model] { return hasBodies(model); };
   def.init = [net, last](CommandState& state, const CommandContext& context) {
     *net = Net();
     last->clear();
@@ -837,9 +837,10 @@ CommandDef rebuildCommand(const CommandContext& context) {
 } // namespace
 } // namespace cmd
 
-void registerSurfacePoleCommands(CommandRegistry& registry, DocumentHost& host, const SurfacePoleHooks& hooks) {
-  registry.add(cmd::editPolesCommand(host, hooks));
-  registry.add(cmd::rebuildCommand(host));
+void registerSurfacePoleCommands(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
+                                 const SurfacePoleHooks& hooks) {
+  registry.add(cmd::editPolesCommand(context, host, hooks));
+  registry.add(cmd::rebuildCommand(context));
 }
 
 } // namespace mitcad
