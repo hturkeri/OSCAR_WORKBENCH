@@ -9880,13 +9880,17 @@ layout file's tabs and the native macOS ribbon's list.
   profile for a flat patch or to use Boundary Surface with Type Fill a
   Loop (mitcad#2526).
   **Match Surface** takes
-  the Face, Target Edges, Target Open Edges Of, Target Face Beside and
-  Continuity; **Fair Surface** Faces/Body, Tolerance, Strength,
+  the Face, Face Edges (named and open edges of the face, `face_edges` and
+  `face_openings`; Whole Opening as for Target Edges), Target Edges, Target
+  Open Edges Of, Target Face Beside, Continuity (up to G3, as each end of
+  Blend Surface) and Match a Part with Start and End in percent (`range`)
+  and, with Another Part of the Target, Target Start and Target End
+  (`target_range`); **Fair Surface** Faces/Body, Tolerance, Strength,
   Iterations and Keep Tangents at Edges (`keep_edges`). Definitions the
   panels cannot show (two entries of one sketch, entries chained
   differently, planar sketches' entries tangent differently, a 3D
   sketch's tangent, points in a loop, chains in
-  a network, a match without a face, openings of their own) open in no
+  a network, a match without a face or with a part of the target alone, openings of their own) open in no
   panel.
 - Log lines: `Added surface extrude of <n> profiles and <m> curves` (and
   revolve, sweep), `Added surface loft through <n> sections`, `Added patch

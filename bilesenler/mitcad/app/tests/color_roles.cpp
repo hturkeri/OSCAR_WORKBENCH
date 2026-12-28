@@ -287,6 +287,7 @@ void reservedHueTests() {
       ColorRole::DeviationInside, ColorRole::DeviationNeutral, ColorRole::DeviationOutside,
       ColorRole::DeviationUnmeasured,
       ColorRole::ContinuityNone, ColorRole::ContinuityG0, ColorRole::ContinuityG1, ColorRole::ContinuityG2,
+      ColorRole::ContinuityG3,
       // mitcad#2517
       ColorRole::ZebraDark, ColorRole::ZebraLight, ColorRole::CurvatureConcave, ColorRole::CurvatureFlat,
       ColorRole::CurvatureConvex, ColorRole::Isocurve, ColorRole::EnvironmentSky, ColorRole::EnvironmentFloor,
@@ -364,9 +365,9 @@ void reservedHueTests() {
   // from the next and from any other, on either background.
   for (const bool dark : {false, true}) {
     const ColorRole classes[] = {ColorRole::ContinuityNone, ColorRole::ContinuityG0, ColorRole::ContinuityG1,
-                                 ColorRole::ContinuityG2};
-    for (std::size_t i = 0; i < 4; ++i) {
-      for (std::size_t j = i + 1; j < 4; ++j) {
+                                 ColorRole::ContinuityG2, ColorRole::ContinuityG3};
+    for (std::size_t i = 0; i < 5; ++i) {
+      for (std::size_t j = i + 1; j < 5; ++j) {
         CHECK_ROLE(hueDistance(themeColor(classes[i], dark), themeColor(classes[j], dark)) >= 30.0, classes[j]);
       }
     }

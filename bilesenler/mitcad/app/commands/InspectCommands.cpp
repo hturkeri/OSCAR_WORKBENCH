@@ -3600,10 +3600,11 @@ CommandDef continuityAnalysisCommand(const CommandContext& model) {
   def.id = QStringLiteral("inspect.continuity_analysis");
   def.name = QObject::tr("Continuity Analysis");
   def.icon = QStringLiteral("continuity-analysis");
-  def.tooltip = QObject::tr("How smoothly faces meet across edges: G0, G1 or G2, colored by class");
+  def.tooltip = QObject::tr("How smoothly faces meet across edges: G0 to G3, colored by class");
   def.keywords = {QStringLiteral("continuity"), QStringLiteral("curvature"), QStringLiteral("tangency"),
                   QStringLiteral("tangent"),    QStringLiteral("smoothness"), QStringLiteral("G0"),
-                  QStringLiteral("G1"),         QStringLiteral("G2"),         QStringLiteral("edge check")};
+                  QStringLiteral("G1"),         QStringLiteral("G2"),         QStringLiteral("G3"),
+                  QStringLiteral("edge check")};
   def.changesNoDesign = true; // mitcad#2281
   def.inputs = {
       selectionInput(QStringLiteral("items"), QObject::tr("Edges"), SelectKind::Edge | SelectKind::Face | SelectKind::Body,
@@ -3615,6 +3616,11 @@ CommandDef continuityAnalysisCommand(const CommandContext& model) {
           .withTooltip(QObject::tr("Faces whose normals are at most this far apart are tangent: G1")),
       valueInput(QStringLiteral("curvature"), QObject::tr("Curvature (%)"), ValueKind::Unitless, QStringLiteral("2"))
           .withTooltip(QObject::tr("Tangent faces whose curvatures across the edge differ at most this much are G2")),
+      checkInput(QStringLiteral("check_g3"), QObject::tr("Check G3"), false)
+          .withTooltip(QObject::tr("Also compares how fast the curvature changes across the edge")),
+      valueInput(QStringLiteral("rate"), QObject::tr("Change of Curvature (%)"), ValueKind::Unitless, QStringLiteral("5"))
+          .withTooltip(QObject::tr("G2 edges whose curvatures change at rates that differ at most this much are G3"))
+          .withVisible([](const CommandState& state) { return state.checked(QStringLiteral("check_g3")); }),
       valueInput(QStringLiteral("samples"), QObject::tr("Samples"), ValueKind::Unitless, QStringLiteral("16"))
           .withTooltip(QObject::tr("How many times each edge is measured along its length, besides its start")),
   };
@@ -3651,13 +3657,19 @@ CommandDef continuityAnalysisCommand(const CommandContext& model) {
       result.error = QObject::tr("Curvature: 0 % or more.");
       return result;
     }
+    const bool checkG3 = state.checked(QStringLiteral("check_g3"));
+    const double rate = checkG3 ? state.value(QStringLiteral("rate")) : -1.0;
+    if (checkG3 && !(rate >= 0.0)) {
+      result.error = QObject::tr("Change of Curvature: 0 % or more.");
+      return result;
+    }
     const double samples = state.value(QStringLiteral("samples"));
     if (!(samples >= 1.0 && samples <= 1000.0)) {
       result.error = QObject::tr("Samples: from 1 to 1000.");
       return result;
     }
     const QJsonObject answer = context.queryObject(
-        continuityQuery(bodies, static_cast<int>(std::lround(samples)), gap, angle, curvature));
+        continuityQuery(bodies, static_cast<int>(std::lround(samples)), gap, angle, curvature, rate));
     const QJsonValue error = answer.value(QStringLiteral("error"));
     if (error.isString()) {
       result.error = userText(error.toString()); // in plain words (mitcad#1612)
@@ -3665,8 +3677,9 @@ CommandDef continuityAnalysisCommand(const CommandContext& model) {
     }
     // The legend's swatches in the panel's colors; the view draws the
     // edges in the view's (OcctViewer::setPreviewEdges).
-    const std::array<QColor, 4> colors = {themeColor(ColorRole::ContinuityG2), themeColor(ColorRole::ContinuityG1),
-                                          themeColor(ColorRole::ContinuityG0), themeColor(ColorRole::ContinuityNone)};
+    const std::array<QColor, 5> colors = {themeColor(ColorRole::ContinuityG3), themeColor(ColorRole::ContinuityG2),
+                                          themeColor(ColorRole::ContinuityG1), themeColor(ColorRole::ContinuityG0),
+                                          themeColor(ColorRole::ContinuityNone)};
     result.text = continuityText(answer, colors, context.lengthUnit()); // mitcad#3449
     result.log = continuityLog(answer);
     result.coloredEdges = continuityEdges(answer);

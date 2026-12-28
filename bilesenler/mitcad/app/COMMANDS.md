@@ -18484,7 +18484,8 @@ and measured again whenever the model changes, with a clearance.
 ## Continuity Analysis (mitcad#2521)
 
 How smoothly faces meet across edges: G0 (touching), G1 (tangent), G2
-(curvature continuous), on the exact geometry. An inspection that keeps
+(curvature continuous) and, when asked, G3 (the curvature changes alike),
+on the exact geometry. An inspection that keeps
 nothing.
 
 - **Command** `inspect.continuity_analysis` (Inspect group of the Solid
@@ -18495,7 +18496,9 @@ nothing.
   edges, faces and bodies, at least one; a face stands for its edges, a
   body for all of its edges, also picked in the Browser), *Gap* (`gap`,
   `0.01 mm`), *Angle* (`angle`, `0.1 deg`, from 0 to less than 90),
-  *Curvature (%)* (`curvature`, `2`) and *Samples* (`samples`, `16`, from
+  *Curvature (%)* (`curvature`, `2`), *Check G3* (`check_g3`, off) with
+  *Change of Curvature (%)* (`rate`, `5`, shown while it is on; sent as
+  `curvature_rate`) and *Samples* (`samples`, `16`, from
   1 to 1000). The picks become the query's `bodies`, per body and
   occurrence in the order first picked (`continuityBodies`,
   `commands/ContinuityAnalysis.cpp`).
@@ -18513,7 +18516,7 @@ nothing.
   edges in the answer, never its topological name.
 - **View** (`Inspection::coloredEdges`, `OcctViewer::setPreviewEdges`):
   each measured edge as the polyline through its sampled points, 3 px, in
-  the top layer, in the roles `ContinuityG2`, `ContinuityG1`,
+  the top layer, in the roles `ContinuityG3`, `ContinuityG2`, `ContinuityG1`,
   `ContinuityG0` and `ContinuityNone` for the view's background
   (docs/ui-conventions.md); edges not measured are not drawn. Cleared with
   the preview.
