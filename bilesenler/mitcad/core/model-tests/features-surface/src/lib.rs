@@ -53,3 +53,7 @@ mod continued_borders_tests;
 mod trimmed_match_tests;
 // Edit Surface and Rebuild Surface: a face's control net moved and refitted.
 mod surface_poles_tests;
+// Face Blend and Deform Body: a ball rolled between faces, a body bent,
+// twisted, tapered, stretched or pulled.
+mod deform_body_tests;
+mod face_blend_tests;
