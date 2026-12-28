@@ -10007,6 +10007,8 @@ impl Kernel for MockKernel {
         }
         self.specs.borrow_mut().push(format!("{text})"));
         Ok(one_face_sheet(spec.feature, "section"))
+    }
+
     // Face Blend and Deform Body: what is asked for in words; bodies keep
     // their faces, a blend is a sheet of one face.
 

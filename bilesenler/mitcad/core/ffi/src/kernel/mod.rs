@@ -4483,6 +4483,8 @@ impl Kernel for OcctKernel {
         let list = shape_list(&bodies)?;
         surface_laws::ffi::section_surface(&spec.feature.to_string(), &list, &pieces, &section)
             .map_err(failed)
+    }
+
     // Face Blend (face_blend.rs) and Deform Body (deform_body.rs).
 
     fn face_blend(

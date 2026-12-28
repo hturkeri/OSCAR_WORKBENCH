@@ -3165,6 +3165,8 @@ pub trait Kernel: Send {
         _spec: &crate::surface_laws::SectionSpec<'_, Self::Shape>,
     ) -> Result<Self::Shape, KernelError> {
         Err(KernelError::Unsupported("section surfaces"))
+    }
+
     // Face Blend (`crate::face_blend`) and Deform Body
     // (`crate::deform_body`).
 
