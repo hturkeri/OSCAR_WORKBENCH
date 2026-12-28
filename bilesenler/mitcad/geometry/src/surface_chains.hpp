@@ -6,6 +6,7 @@
 // length, a face put on another surface under the same trims
 // (surface_chains.cpp).
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -126,8 +127,10 @@ inline constexpr double kBorderGap = 1.0e-3;
 inline constexpr double kBorderAngle = 0.05 * 3.14159265358979323846 / 180.0;
 // Compares a face's point (derivatives as the continuity needs) with the
 // chain's station nearest it; `size` is the design's, for faces nearly
-// flat.
-BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Continuity continuity, double size);
+// flat. With `rates`, the least and the most of the border's rate close by
+// (it may jump across a knot), the rate is compared with what lies between.
+BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Continuity continuity, double size,
+                       const std::array<double, 2>* rates = nullptr);
 
 // The face on another surface, its trims the same curves in the
 // parameters: new edges and vertices on that surface, the face's own

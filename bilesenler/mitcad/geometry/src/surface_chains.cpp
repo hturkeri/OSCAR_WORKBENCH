@@ -287,7 +287,8 @@ std::string BorderMiss::text(Continuity continuity) const {
   return buffer;
 }
 
-BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Continuity continuity, double size) {
+BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Continuity continuity, double size,
+                       const std::array<double, 2>* rates) {
   BorderMiss miss;
   miss.at = border.point;
   const auto weigh = [&miss](double value, double allowed, const char* name) {
@@ -321,7 +322,10 @@ BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Con
     return miss;
   }
   const double our_rate = turn * face.rate(border.out);
-  const double their_rate = border.face.rate(border.out);
+  double their_rate = border.face.rate(border.out);
+  if (rates != nullptr) {
+    their_rate = std::clamp(our_rate, (*rates)[0], (*rates)[1]);
+  }
   miss.rate = std::abs(our_rate - their_rate);
   weigh(miss.rate, std::max(0.05 * std::max(std::abs(our_rate), std::abs(their_rate)), 1.0e-3 / (size * size)),
         "rate");

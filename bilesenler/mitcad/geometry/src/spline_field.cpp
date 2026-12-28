@@ -72,6 +72,8 @@ public:
     }
   }
 
+  double diagonal(int i) const { return entry(i, i); }
+
   void factor() {
     for (int i = 0; i < m_n; ++i) {
       int from = std::max(0, i - m_band);
@@ -289,9 +291,8 @@ int SplineSpace::span(double x) const {
   return static_cast<int>(std::upper_bound(low, high, x) - m_flat.begin()) - 1;
 }
 
-int SplineSpace::evaluate(double x, int order, Values& values) const {
+int SplineSpace::on_span(int k, double x, int order, Values& values) const {
   const int p = m_degree;
-  const int k = span(x);
   // The triangle of functions and knot differences (de Boor, Cox), then the
   // derivatives from its lower degrees.
   double table[kMostDegree + 1][kMostDegree + 1];
@@ -375,6 +376,34 @@ std::vector<double> SplineSpace::products(int order) const {
   return result;
 }
 
+std::vector<double> SplineSpace::jumps(int order, int bending, double reach) const {
+  std::vector<double> result(at(m_count) * at(m_count), 0.0);
+  Values before;
+  Values after;
+  for (const SplineBreak& knot : m_breaks) {
+    if (order >= bending || order <= knot.continuity || !(knot.at > m_first && knot.at < m_last)) {
+      continue;
+    }
+    const auto next = std::upper_bound(m_flat.begin(), m_flat.end(), knot.at);
+    const auto here = std::lower_bound(m_flat.begin(), m_flat.end(), knot.at);
+    const int from = on_span(static_cast<int>(here - m_flat.begin()) - 1, knot.at, order, before);
+    const int to = on_span(static_cast<int>(next - m_flat.begin()) - 1, knot.at, order, after);
+    std::vector<double> jump(at(to - from + m_degree + 1), 0.0);
+    for (int i = 0; i <= m_degree; ++i) {
+      jump[at(i)] -= before[at(order)][at(i)];
+      jump[at(to - from + i)] += after[at(order)][at(i)];
+    }
+    const double share = std::pow(reach, 2 * (order - bending) + 1);
+    for (std::size_t i = 0; i < jump.size(); ++i) {
+      for (std::size_t j = 0; j < jump.size(); ++j) {
+        result[at(index(from + static_cast<int>(i))) * at(m_count) + at(index(from + static_cast<int>(j)))] +=
+            share * jump[i] * jump[j];
+      }
+    }
+  }
+  return result;
+}
+
 std::vector<double> SplineSpace::places() const {
   std::vector<double> result;
   for (int i = 0; i < m_count; ++i) {
@@ -417,16 +446,20 @@ double SplineField::cost() const {
   return 0.5 * static_cast<double>(number.fast) * number.slow * static_cast<double>(number.band) * number.band;
 }
 
-double SplineField::solve(int bending, double scale_u, double scale_v, const std::vector<Condition>& conditions) {
-  // Conditions count this much more than the bending; the forces that make
-  // up what is still missed are then found step by step.
-  constexpr double kHold = 1.0e13;
+double SplineField::solve(int bending, double scale_u, double scale_v, const std::vector<Condition>& conditions,
+                          double hold, double smooth, bool exact) {
+  // A condition counts this much more than the bending of the functions it
+  // is about: enough that the forces that make up what is still missed are
+  // found in a few steps, and not so much that the bending is lost in
+  // rounding.
   constexpr int kStarts = 10;
-  constexpr int kRounds = 20;
-  constexpr double kMissed = 1.0e-8;
+  constexpr int kRounds = 100;
+  constexpr double kWork = 2.0e9; // multiplications for the steps, at most about
+  constexpr double kReach = 0.1; // the length a bend at a knot is spread over, scaled
   const Numbering number(m_u, m_v);
   const int n = number.fast * number.slow;
   BandedMatrix matrix(n, number.band);
+  const int most_rounds = std::max(200, static_cast<int>(std::min(kWork / (4.0 * n * number.band), 1.0e6)));
   const int nu = m_u.count();
   const int nv = m_v.count();
   // Which functions of a way meet each other.
@@ -447,26 +480,41 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
   };
   const std::vector<std::vector<int>> near_u = near(m_u);
   const std::vector<std::vector<int>> near_v = near(m_v);
-  const auto add_energy = [&](int order, double weight) {
-    for (int k = 0; k <= order; ++k) {
-      const std::vector<double> gu = m_u.products(k);
-      const std::vector<double> gv = m_v.products(order - k);
-      const double share = weight * choose(order, k) * std::pow(scale_u, 1 - 2 * k) *
-                           std::pow(scale_v, 1 - 2 * (order - k));
-      for (int i = 0; i < nu; ++i) {
-        for (const int i2 : near_u[at(i)]) {
-          const double a = share * gu[at(i) * at(nu) + at(i2)];
-          for (int j = 0; j < nv; ++j) {
-            const int row = number(i, j);
-            for (const int j2 : near_v[at(j)]) {
-              matrix.add(row, number(i2, j2), a * gv[at(j) * at(nv) + at(j2)]);
-            }
+  const auto add_products = [&](const std::vector<double>& gu, const std::vector<double>& gv, double share) {
+    for (int i = 0; i < nu; ++i) {
+      for (const int i2 : near_u[at(i)]) {
+        const double a = share * gu[at(i) * at(nu) + at(i2)];
+        for (int j = 0; j < nv; ++j) {
+          const int row = number(i, j);
+          for (const int j2 : near_v[at(j)]) {
+            matrix.add(row, number(i2, j2), a * gv[at(j) * at(nv) + at(j2)]);
           }
         }
       }
     }
   };
+  // The parameters times the scales have derivatives of order k smaller by
+  // the scale's power k and lengths larger by the scale.
+  const auto add_energy = [&](int order, double weight) {
+    for (int k = 0; k <= order; ++k) {
+      add_products(m_u.products(k), m_v.products(order - k),
+                   weight * choose(order, k) * std::pow(scale_u, 1 - 2 * k) * std::pow(scale_v, 1 - 2 * (order - k)));
+    }
+  };
   add_energy(bending, 1.0);
+  if (smooth > 0.0) {
+    const int higher = std::min({m_u.degree(), m_v.degree(), 6});
+    if (higher > bending) {
+      add_energy(higher, std::pow(smooth, 2 * (higher - bending)));
+    }
+  }
+  // Bends at knots are not seen by the integrals.
+  for (int k = 1; k < bending; ++k) {
+    add_products(m_u.jumps(k, bending, kReach / scale_u), m_v.products(0),
+                 std::pow(scale_u, 1 - 2 * bending) * scale_v);
+    add_products(m_u.products(0), m_v.jumps(k, bending, kReach / scale_v),
+                 std::pow(scale_v, 1 - 2 * bending) * scale_u);
+  }
   // A little of the field itself, so that what no condition holds stays 0.
   add_energy(0, 1.0e-7);
   struct Row {
@@ -475,6 +523,11 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
   };
   std::vector<Row> rows;
   rows.reserve(conditions.size());
+  std::vector<double> roots;
+  std::vector<double> stiffness(at(n));
+  for (int i = 0; i < n; ++i) {
+    stiffness[at(i)] = matrix.diagonal(i);
+  }
   for (const Condition& condition : conditions) {
     SplineSpace::Values bu;
     SplineSpace::Values bv;
@@ -493,8 +546,16 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
         row.share.push_back(share);
       }
     }
+    double firm = 0.0;
     for (std::size_t a = 0; a < row.index.size(); ++a) {
-      const double part = kHold * condition.weight * row.share[a];
+      const double square = row.share[a] * row.share[a];
+      firm += square / stiffness[at(row.index[a])];
+    }
+    // The root of the condition's hold: what it pushes back with against
+    // the bending alone of the functions there, however fine they are.
+    roots.push_back(std::sqrt(hold * condition.weight / std::max(firm, 1.0e-300)));
+    for (std::size_t a = 0; a < row.index.size(); ++a) {
+      const double part = roots.back() * roots.back() * row.share[a];
       if (part == 0.0) {
         continue;
       }
@@ -505,10 +566,6 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
     rows.push_back(std::move(row));
   }
   matrix.factor();
-  std::vector<double> roots;
-  for (const Condition& condition : conditions) {
-    roots.push_back(std::sqrt(condition.weight));
-  }
   double missed = 0.0;
   std::vector<double> squares(conditions.size(), 0.0);
   for (int x = 0; x < 3; ++x) {
@@ -547,27 +604,29 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
     // met.
     std::vector<double> multipliers(rows.size());
     for (std::size_t r = 0; r < rows.size(); ++r) {
-      multipliers[r] = kHold * asked[r] * roots[r];
+      multipliers[r] = asked[r] * roots[r];
     }
     std::vector<double> best;
     std::vector<double> left(rows.size());
     std::vector<double> got, way, way_got, left_got;
     double least = std::numeric_limits<double>::infinity();
+    int rounds = 0;
     for (int start = 0; start <= kStarts; ++start) {
+      throw_if_cancelled();
       answered(multipliers, got);
       double worst = 0.0;
       double sum = 0.0;
       for (std::size_t r = 0; r < rows.size(); ++r) {
         left[r] = asked[r] * roots[r] - got[r];
         sum += left[r] * left[r];
-        worst = std::max(worst, std::abs(left[r]) / roots[r]);
+        worst = std::max(worst, std::abs(left[r]) / (roots[r] * conditions[r].enough));
       }
       const bool better = sum < 0.9 * least;
       if (sum < least) {
         least = sum;
         best = multipliers;
       }
-      if (!better || worst < kMissed || start == kStarts) {
+      if (!better || worst < 1.0 || start == kStarts || !exact || rounds >= most_rounds) {
         break;
       }
       way = left;
@@ -580,6 +639,7 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
           break;
         }
         const double step = bend / size;
+        ++rounds;
         for (std::size_t r = 0; r < rows.size(); ++r) {
           multipliers[r] += step * way[r];
           left[r] -= step * way_got[r];
@@ -597,8 +657,6 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
     answered(best, got);
     for (std::size_t r = 0; r < rows.size(); ++r) {
       left[r] = asked[r] - got[r] / roots[r];
-    }
-    for (std::size_t r = 0; r < rows.size(); ++r) {
       squares[r] += left[r] * left[r];
     }
     for (int i = 0; i < nu; ++i) {
@@ -607,8 +665,8 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
       }
     }
   }
-  for (const double square : squares) {
-    missed = std::max(missed, std::sqrt(square));
+  for (std::size_t r = 0; r < squares.size(); ++r) {
+    missed = std::max(missed, std::sqrt(squares[r]) / conditions[r].enough);
   }
   return missed;
 }

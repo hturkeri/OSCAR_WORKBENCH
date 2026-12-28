@@ -45,16 +45,22 @@ public:
 
   // Fills `values` with orders 0 to `order` at x; returns the first
   // function's place, whose index is index(place + k) for the k-th value.
-  int evaluate(double x, int order, Values& values) const;
+  int evaluate(double x, int order, Values& values) const { return on_span(span(x), x, order, values); }
   int index(int place) const { return m_periodic ? place % m_count : place; }
   // The integrals over the range of the products of the functions'
   // derivatives of the order, count x count row by row.
   std::vector<double> products(int order) const;
+  // The same for a sum over the knots inside: of the products of how much
+  // the functions' derivatives of the order jump there, each times the
+  // length of `reach` to the power 2 (order - bending) + 1; only orders
+  // below `bending` that may jump at the knot count.
+  std::vector<double> jumps(int order, int bending, double reach) const;
   // One place per function where values at them determine a spline.
   std::vector<double> places() const;
 
 private:
   int span(double x) const;
+  int on_span(int k, double x, int order, Values& values) const;
 
   int m_degree = 0;
   int m_count = 0;
@@ -77,7 +83,8 @@ public:
   gp_Vec value(double u, double v) const { return along(u, v, gp_Vec2d(1, 0), 0); }
 
   // A condition on the field: its derivative of the order along `d` at
-  // (u, v) is `value`, counted with `weight`.
+  // (u, v) is `value`, counted with `weight`; missed by no more than
+  // `enough` it counts as met.
   struct Condition {
     double u = 0.0;
     double v = 0.0;
@@ -85,14 +92,21 @@ public:
     int order = 0;
     gp_Vec value;
     double weight = 1.0;
+    double enough = 1.0e-8;
   };
 
   // Makes the field the one of least bending of the order (the integral of
   // the squared derivatives of that order over the box, the parameters
-  // scaled by `scale_u` and `scale_v`) that meets the conditions, as
-  // closely as the spaces allow. Returns the farthest a condition is
-  // missed.
-  double solve(int bending, double scale_u, double scale_v, const std::vector<Condition>& conditions);
+  // scaled by `scale_u` and `scale_v`; where the field may bend at a knot,
+  // the bends too) that meets the conditions, as closely as the spaces
+  // allow. Returns the farthest a condition is missed, as a share of what
+  // is enough. With `smooth`, waves and turns shorter than this scaled
+  // length count much more, which keeps what the conditions leave free of
+  // the higher derivatives even along them too. `hold` is how much more the
+  // conditions count than the bending; not `exact`, that is all that holds
+  // them, else what is still missed is made up for step by step.
+  double solve(int bending, double scale_u, double scale_v, const std::vector<Condition>& conditions,
+               double hold, double smooth = 0.0, bool exact = true);
 
   // How many multiplications a solve takes, about.
   double cost() const;
