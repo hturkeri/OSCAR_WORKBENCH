@@ -32,6 +32,7 @@ pub mod ffi {
         openings: Vec<ChainOpening>,
         range: Vec<f64>,
         target_range: Vec<f64>,
+        keep_unmet: bool,
     }
 
     /// One end of a blend; `continuity` 0 G0, 1 G1, 2 G2, 3 G3.
@@ -199,6 +200,7 @@ pub(crate) fn match_edges(edges: &mitcad_model::MatchEdges<'_>) -> ffi::MatchEdg
         openings: chain_openings(edges.openings),
         range: range(edges.range),
         target_range: range(edges.target_range),
+        keep_unmet: edges.keep_unmet,
     }
 }
 

@@ -6799,6 +6799,9 @@ impl Kernel for MockKernel {
         if let Some([from, to]) = edges.target_range {
             part.push_str(&format!(" on {} to {}", number(from), number(to)));
         }
+        if edges.keep_unmet {
+            part.push_str(" kept where unmet");
+        }
         self.specs.borrow_mut().push(format!(
             "match_surface({}{part} to {}, {})",
             face.map_or_else(|| "its face".to_owned(), ToString::to_string),

@@ -259,6 +259,11 @@ pub struct MatchEdges<'a> {
     /// The part of the target's chain that part meets, counted the same way
     /// along; none: `range`'s shares.
     pub target_range: Option<[f64; 2]>,
+    /// Where a whole untrimmed side does not meet the target as asked, or
+    /// the body's faces come apart by it: keep what is made, with a note
+    /// that says so, instead of refusing it. For designs built before the
+    /// result was measured.
+    pub keep_unmet: bool,
 }
 
 /// How Fair Surface moves a B-spline face's control points
