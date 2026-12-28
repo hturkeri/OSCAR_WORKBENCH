@@ -27,8 +27,8 @@ void MainWindow::registerSurfacePoleActions() {
   hooks.placement = [this](const SelectionItem& face) -> std::optional<gp_Trsf> {
     QString occurrence = face.occurrence;
     if (occurrence.isEmpty()) {
-      const DocumentSnapshot::Body* body = m_snapshot.body(face.owner);
-      occurrence = body != nullptr ? m_snapshot.firstOccurrence(body->component) : QString();
+      const auto body = m_snapshot.bodies.constFind(face.owner);
+      occurrence = body != m_snapshot.bodies.constEnd() ? m_snapshot.firstOccurrence(body->component) : QString();
     }
     if (occurrence.isEmpty()) {
       return std::nullopt;
