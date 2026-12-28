@@ -3,10 +3,12 @@
 //! another body: the side of the face nearest a chain of the target's
 //! edges (named, or free edges of openings) moves onto that chain and
 //! meets the target's face beside it through the edges (G0), tangent (G1)
-//! or also curved as it (G2), while the opposite side stays where it was.
-//! The face is the body's only one unless `face` names it, and must be
-//! bounded by its surface's parameter range alone (four sides, no holes).
-//! The body keeps its id and the face its name.
+//! or also curved as it (G2, or G3 with the curvature changing alike),
+//! while the opposite side stays where it was. `face_edges` and
+//! `face_openings` choose another chain of the face's edges (a hole's rim,
+//! a trim), `range` a part of it. The face is the body's only one unless
+//! `face` names it; it may be trimmed and have holes, which keep their
+//! place in its parameters. The body keeps its id and the face its name.
 
 use std::marker::PhantomData;
 
@@ -22,7 +24,7 @@ use crate::exchange::BodyKind;
 use crate::ids::BodyUid;
 use crate::kernel::Kernel;
 use crate::parameters::ParamId;
-use crate::surface_modelling::BodyEdges;
+use crate::surface_modelling::{BodyEdges, MatchEdges};
 use crate::surfaces::PatchContinuity;
 use crate::topo::{EdgeName, FaceName};
 
@@ -47,6 +49,21 @@ pub struct MatchSurfaceDef<P = ParamId> {
     pub target_face: Option<FaceName>,
     #[serde(default = "curvature", skip_serializing_if = "is_curvature")]
     pub continuity: PatchContinuity,
+    /// Named edges of the face that are moved onto the chain (with those of
+    /// `face_openings`), one chain; none: the side nearest the target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_edges: Vec<EdgeName>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_openings: Vec<OpeningEdgesRef>,
+    /// The part of the face's chain that is matched, from and to a share of
+    /// its length, counted along the face's boundary (the face on the left
+    /// seen against its normal); none: all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<[f64; 2]>,
+    /// The part of the target's chain it meets, counted the same way along;
+    /// none: the same shares as `range`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_range: Option<[f64; 2]>,
     #[serde(skip)]
     pub values: PhantomData<P>,
 }
@@ -58,6 +75,9 @@ fn curvature() -> PatchContinuity {
 fn is_curvature(value: &PatchContinuity) -> bool {
     *value == PatchContinuity::G2
 }
+
+/// The least share of a chain a match takes.
+const LEAST_RANGE: f64 = 0.01;
 
 impl<P> MatchSurfaceDef<P> {
     pub const TYPE: &'static str = "match_surface";
@@ -72,6 +92,10 @@ impl<P> MatchSurfaceDef<P> {
             openings: clone,
             target_face: clone,
             continuity: copy,
+            face_edges: clone,
+            face_openings: clone,
+            range: copy,
+            target_range: copy,
             values: phantom,
         }
     }
@@ -89,6 +113,8 @@ impl FeatureInfo for MatchSurfaceDef {
             &self.openings,
             &self.target_face,
         );
+        references.edges(&self.face_edges);
+        sheet_edges::add_references(&mut references, &self.face_openings);
         references
     }
 
@@ -99,6 +125,23 @@ impl FeatureInfo for MatchSurfaceDef {
         }
         if self.target == self.body {
             return Err(format!("body {} cannot be matched to itself", self.body));
+        }
+        if !self.face_edges.is_empty() {
+            ctx.edges(&self.face_edges)?;
+        }
+        sheet_edges::check(ctx, &self.face_openings)?;
+        for (range, which) in [
+            (self.range, "the face's edges"),
+            (self.target_range, "the target's edges"),
+        ] {
+            if let Some([from, to]) = range
+                && !(from >= 0.0 && to <= 1.0 && to - from >= LEAST_RANGE)
+            {
+                return Err(format!(
+                    "the matched part of {which} runs from a smaller to a larger share of their \
+                     length, both between 0 and 1, at least {LEAST_RANGE} apart; got {from} to {to}"
+                ));
+            }
         }
         sheet_edges::check_chain(
             ctx,
@@ -124,6 +167,19 @@ impl<K: Kernel> Evaluate<K> for MatchSurfaceDef {
             Some(face) => Some(ctx.face_on(self.body, &shape, face)?),
             None => None,
         };
+        let face_edges = if self.face_edges.is_empty() {
+            Vec::new()
+        } else {
+            ctx.require_edges(self.body, &shape, &self.face_edges)?
+        };
+        let resolved = sheet_edges::resolve(ctx, self.body, &shape, &self.face_openings)?;
+        let face_openings = sheet_edges::kernel_openings(&resolved);
+        let part = MatchEdges {
+            edges: &face_edges,
+            openings: &face_openings,
+            range: self.range,
+            target_range: self.target_range,
+        };
         let target = sheet_edges::resolve_chain(
             ctx,
             self.target,
@@ -140,7 +196,7 @@ impl<K: Kernel> Evaluate<K> for MatchSurfaceDef {
         };
         let matched = ctx
             .kernel
-            .match_surface(&shape, face.as_ref(), &edges, self.continuity)
+            .match_surface(&shape, face.as_ref(), &edges, self.continuity, &part)
             .map_err(kernel_error)?;
         Ok(FeatureOutput {
             changes: vec![BodyChange::Set(self.body, matched)],

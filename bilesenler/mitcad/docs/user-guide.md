@@ -9739,6 +9739,9 @@ nothing.
   are tangent.
 - **Curvature (%)** (2): tangent faces whose curvatures across the edge
   differ by at most this share are curvature continuous.
+- **Check G3** (off): also measures how fast the curvature changes across
+  the edge. **Change of Curvature (%)** (5) then says how much this may
+  differ between the two faces.
 - **Samples** (16): how many times each edge is measured along its
   length; its start is measured too.
 
@@ -9752,6 +9755,8 @@ with the classes before it:
 - **G1** (blue): they touch and are tangent.
 - **G2** (teal): they are tangent and their curvature is the same across
   the edge.
+- **G3** (green, only with **Check G3**): the curvature also changes at the
+  same rate on both sides of the edge.
 - **Not touching** (magenta): there is a gap.
 
 In the view, each edge has the color of its class, lighter on a dark
@@ -21306,7 +21311,10 @@ continuity:
 
 - G0: the blend leaves its edges straight across
 - G1: the blend is tangent to the face beside the edges
-- G2: the blend also has the curvature of the face beside the edges.
+- G2: the blend also has the curvature of the face beside the edges
+- G3: the curvature of the blend also changes at the edges as the
+  curvature of the face does. Reflections then run over the edges
+  without a kink.
 
 A bulge makes the blend fuller or flatter. With Stitch, MitCad sews the
 blend onto both bodies.
@@ -21375,12 +21383,32 @@ set the border to G0.
 **Match Surface** rebuilds a face of a surface. The side of the face
 nearest to a chain of edges of another body then lies on that chain.
 That side also meets the face beside the chain smoothly. The opposite
-side of the face stays where it was. The face must have four sides and
-no holes.
+side of the face stays where it was. Continuity goes from G0 to G3, as in
+Blend Surface.
+
+The face can have trims and holes. They keep their place on the face and
+move with it. To match another edge than the nearest side, for example a
+trimmed edge or the rim of a hole, pick it in **Face Edges**. If you pick
+several edges, they must join into one chain. A closed chain, such as a
+round rim, matches a closed chain of the other body. Edges that the face
+shares with other faces of its body stay where they are. So do the outer
+edges of the face that do not touch the matched edges.
+
+With **Match a Part**, only a part of the edges is matched. Start and End
+say where the part starts and ends along the face's edges. Beyond the
+part, the face goes smoothly back to where it was. With **Another Part of
+the Target**, you also say between which places of the target's edges the
+part goes.
+
+MitCad measures the result. If no smooth face can meet the edges with the
+continuity you chose, Match Surface says so and leaves the face as it
+was. Choose a lower continuity, or match only a part of the edges.
 
 **Fair Surface** smooths B-spline faces in a tolerance. B-spline faces
 come from imports, fills and networks. The edges of the faces stay. With
-Keep Tangents at Edges, the tangents at the edges also stay.
+Keep Tangents at Edges, the tangents at the edges also stay. Faces with
+trims and holes are smoothed too. Their trimmed edges stay exactly where
+they are, and the face keeps its tangents there.
 
 An import or a script can make a surface with options that the surface
 panels do not show. Examples are tapers, an extent up to an object, and

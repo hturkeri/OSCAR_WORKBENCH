@@ -227,7 +227,7 @@ pub use kernel::Unstitched;
 pub use mitcad_model_base::surface_modelling;
 pub use surface_modelling::{
     BlendEnd, BlendSpec, BodyEdges, BoundaryCurve, BoundaryCurves, BoundarySpec, ExtendMode,
-    Fairing, OpeningEdges, RuledCorners, RuledMode, RuledSpec, TrimSpec, TrimTool,
+    Fairing, MatchEdges, OpeningEdges, RuledCorners, RuledMode, RuledSpec, TrimSpec, TrimTool,
 };
 // Plastic part features and plastic rules (mitcad#459).
 pub use features::plastic::PlasticValues;

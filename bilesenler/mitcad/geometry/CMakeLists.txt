@@ -233,6 +233,18 @@ target_sources(mitcad_geometry PRIVATE
   src/sheet_edges.hpp
   src/surface_fills.cpp
   include/mitcad/geometry/surface_fills.hpp)
+# Match and Fair Surface on trimmed faces, chosen edges and closed chains,
+# and G3 (mitcad#455).
+target_sources(mitcad_geometry PRIVATE
+  src/spline_field.cpp
+  src/spline_field.hpp
+  src/surface_blend_g3.cpp
+  src/surface_chains.cpp
+  src/surface_chains.hpp
+  src/surface_contact.cpp
+  src/surface_contact.hpp
+  src/surface_trimmed_fair.cpp
+  src/surface_trimmed_match.cpp)
 # Drawings: views with hidden lines removed and round holes (mitcad#471).
 target_sources(mitcad_geometry PRIVATE
   src/drawing.cpp

@@ -13,11 +13,13 @@ pub mod ffi {
         gap: f64,
         angle: f64,
         curvature: f64,
+        /// Negative: G3 is not told apart from G2.
+        rate: f64,
     }
 
     /// One edge measured (`mitcad_model::kernel::EdgeContinuity`):
     /// `sides` 0 two faces, 1 a seam, 2 a free edge; `reached` (its class)
-    /// 0 none, 1 G0, 2 G1, 3 G2, 4 not measured; `points` x, y, z triples
+    /// 0 none, 1 G0, 2 G1, 3 G2, 5 G3, 4 not measured; `points` x, y, z triples
     /// along it.
     struct EdgeContinuityInfo {
         name: String,
@@ -28,6 +30,10 @@ pub mod ffi {
         angle: f64,
         curvature: f64,
         curvature_share: f64,
+        rate_measured: bool,
+        rate: f64,
+        rate_share: f64,
+        rate_at: [f64; 3],
         gap_at: [f64; 3],
         angle_at: [f64; 3],
         curvature_at: [f64; 3],

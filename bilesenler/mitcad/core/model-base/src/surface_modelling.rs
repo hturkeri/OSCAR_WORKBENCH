@@ -160,7 +160,8 @@ pub struct BodyEdges<'a, S> {
 pub struct BlendEnd<'a, S> {
     pub edges: BodyEdges<'a, S>,
     /// How much of the face beside the chain the blend repeats: through
-    /// the edges (G0), tangent (G1) or also curved as the face (G2).
+    /// the edges (G0), tangent (G1), also curved as the face (G2) or its
+    /// curvature also changing across the edge as the face's (G3).
     pub continuity: crate::surfaces::PatchContinuity,
     /// How full the blend leaves this end: 0 the plain bridge, more fuller,
     /// less (down to -0.9) flatter.
@@ -230,6 +231,24 @@ pub enum BoundaryCurves<'a, S> {
 pub struct BoundarySpec<'a, S> {
     pub feature: FeatureUid,
     pub curves: BoundaryCurves<'a, S>,
+}
+
+/// Which part of the face [`crate::kernel::Kernel::match_surface`] moves;
+/// the default: the side of the face nearest the target's chain, whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MatchEdges<'a> {
+    /// Edges of the face that join into one chain, open or closed: named
+    /// ones and free edges of openings.
+    pub edges: &'a [EdgeName],
+    pub openings: &'a [OpeningEdges<'a>],
+    /// The part of an open chain that is matched, from and to a share of
+    /// its length (0 to 1), counted along the face's boundary with the face
+    /// on the left seen against its normal; beyond it the face returns to
+    /// where it was.
+    pub range: Option<[f64; 2]>,
+    /// The part of the target's chain that part meets, counted the same way
+    /// along; none: `range`'s shares.
+    pub target_range: Option<[f64; 2]>,
 }
 
 /// How Fair Surface moves a B-spline face's control points

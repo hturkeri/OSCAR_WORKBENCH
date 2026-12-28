@@ -18706,10 +18706,11 @@ the surfaces, and
 | `gap` | the distance between the two faces' points, mm | G0: the faces touch |
 | `angle` | the angle between the faces' normals out of the material, degrees | G1: tangent |
 | `curvature` | the difference of the faces' normal curvatures across the edge (square to it in the first face's tangent plane), 1/mm, compared only where the normals agree within the `angle` tolerance (elsewhere the edge is G0 at best; 0 when they agree nowhere); `curvature_percent` the same as a share of the larger of the two curvatures, or of 1 / the body's size (its box's diagonal) where both are flatter | G2: curvature continuous |
+| `curvature_rate` | asked for with the field of that name: the difference of how fast those curvatures change across the edge (the derivative by length of the curvature of the section square to the edge), 1/mm², compared only where the curvatures agree within the `curvature` tolerance; `curvature_rate_percent` the same as a share of the larger of the two rates, or of 1 / the body's size squared where both are less | G3: the curvature changes alike |
 
 The worst value of each along the edge is kept, with where it is. An edge
 reaches the highest class whose tolerance it keeps together with every
-class before it: `g2` needs `g1` and `g0`, `g1` needs `g0`; `none` is a
+class before it: `g3` needs `g2`, `g2` needs `g1` and `g0`, `g1` needs `g0`; `none` is a
 gap wider than its tolerance. A seam (where a closed face meets itself)
 is measured between its two sides. A free edge (one face) and an edge
 none of whose samples has a normal on both faces (a pole) are
@@ -18728,6 +18729,7 @@ none of whose samples has a normal on both faces (a pole) are
 | `gap` | mm, 0 or more (0.01) |
 | `angle` | degrees, from 0 to less than 90 (0.1) |
 | `curvature` | percent, 0 or more (2) |
+| `curvature_rate` | percent, 0 or more (left out: G3 is not told apart, an edge reaches `g2` at most; 5 is the usual tolerance) |
 
 Result: the settings (`samples`, `gap`, `angle`, `curvature`), `edges`
 (each edge measured, in each body's edge order: `body`, `name` (the
@@ -18737,7 +18739,10 @@ body's), `occurrence` (when placed by one), `edge` (its name), `sides`
 the samples, in order along it); measured ones also `gap`, `angle`,
 `curvature`, `curvature_percent`, `gap_at`, `angle_at`, `curvature_at`),
 `counts` (edges per class) and `worst` (`gap`, `angle`,
-`curvature_percent` over the edges measured). Points are in design
+`curvature_percent` over the edges measured). With `curvature_rate` the
+class may be `g3`, `counts` has `g3`, `worst` has
+`curvature_rate_percent`, and an edge whose curvatures agree somewhere has
+`curvature_rate`, `curvature_rate_percent` and `curvature_rate_at`. Points are in design
 coordinates. A body that is not there, an edge or face name that finds
 nothing on it ("an edge asked about is not on the body"), settings out of
 range and unknown fields are refused.
@@ -45929,3 +45934,80 @@ Code: `core/model/src/features/boundary_surface.rs`
 (`mitcad-model-tests-features-surface`), `cli.network_borders` and
 `cli.loft_chain_ends` with their `_reopened`. The panels: app/COMMANDS.md,
 same heading.
+
+## Match and fair trimmed faces (mitcad#455)
+
+[match_surface](commands-2.md#match_surface) also rebuilds faces with
+holes and trims, along any chain of the face's edges, open or closed, all
+of it or a part.
+
+```json
+{"type": "match_surface", "body": "F5.b0", "face": "F5:side(c1)", "target": "F7.b0",
+ "openings": [{"opening": {"faces": ["F7:side(c2)"]}, "at": [[10, 0, 20]]}],
+ "face_openings": [{"opening": {"faces": ["F5:side(c1)"]}, "at": [[10, 0, 12]]}],
+ "continuity": "g2", "range": [0.25, 0.75], "target_range": [0, 1]}
+```
+
+| Field | Value |
+|---|---|
+| `face_edges`, `face_openings` | the edges of the face that move onto the target's chain: named ones and free edges ([Free edges](commands-2.md#free-edges)), one chain of one boundary of the face. Left out: the side of the face nearest the target (its boundary taken apart where it turns by more than 15° in the face's parameters), a whole loop when the target's chain is closed |
+| `range` | the part of an open chain that is matched: from and to a share of its length, 0 to 1, at least 0.01 apart. The shares count along the face's boundary, with the face on the left seen against its normal. Beyond the part the face returns to where it was, over at most a quarter of the chain; there no continuity is kept |
+| `target_range` | the part of the target's chain that part meets, counted the same way along; left out: `range`'s shares |
+
+- **The surface** is bent by the smoothest displacement over the face's
+  parameters that meets the target (`geometry/src/surface_trimmed_match.cpp`)
+  and refitted as a B-spline surface of degree 5 (7 for `g3`, more where
+  the face's own is of a higher degree); its edges are the same curves in
+  the parameters. So holes and the trims beside the chain keep their place
+  in the parameters and ride along in space.
+- **What stays**: the edges shared with other faces of the body, and the
+  edges of the outer boundary that do not touch the chain, within 0.001 mm.
+  Along those that do not touch the chain the face also keeps its tangent
+  planes and curvatures (with `g3` also how they change), so that a border
+  matched before stays G2; match a G3 border last.
+  An edge beside the chain that no other face shares moves with the
+  chain's end. An edge to match that joins another face of the body is
+  refused unless it lies on the target already.
+- **Pairing**: places of the two chains meet by their share of the length;
+  corners (3° or more between two edges) that lie near each other meet;
+  the ends of open chains that lie nearer each other are paired, and two
+  closed chains start where all their pairs lie nearest each other. A
+  closed chain only meets a closed one and has no `range`.
+- **Check**: the result is measured against the target at 200 places or
+  more: the gap (0.001 mm), the angle between the normals (0.05°), the
+  curvature across (1 % of the larger, or 0.0001 / the size of both
+  bodies) and its change (5 %, or 0.001 / the size squared). A match that
+  misses one of them, moves an edge that stays, folds over itself or back
+  over the target is refused in words, with the values measured in the
+  detail; the design keeps the face as it was.
+
+[fair_surface](commands-2.md#fair_surface) smooths trimmed B-spline faces:
+every control point that shapes the surface along one of the face's edges
+is held, so the edges and the tangent planes along them stay exactly, with
+`keep_edges` or without it. Where too few points are left over the face,
+the net is refined first (the same surface, each span in up to 32 parts). A
+face whose edges leave no point free is refused.
+
+Tests: `geometry/tests/test_surface_trimmed_match.cpp`
+(`geometry.surface_trimmed_match`), `core/model-tests/features-surface/src/trimmed_match_tests.rs`
+(mock kernel), `tools/cli/tests/match_trimmed_faces.json`.
+
+## G3, change of curvature (mitcad#455)
+
+`continuity` `g3` of [match_surface](commands-2.md#match_surface) and of
+each end of [blend_surface](commands-2.md#blend_surface): tangent, of the
+same normal curvature across the edge, and that curvature also changes
+across the edge at the same rate (the derivative by length of the
+curvature of the section square to the edge). A curvature comb then runs
+on without a corner. A blend with a `g3` end is of degree 7 across; it is
+measured against both ends (the rate within 5 % of the larger, or 0.001 /
+the size of both bodies squared) and refused in words where it misses.
+Every other `continuity` (patch, boundary_surface) refuses `g3`: those
+surfaces meet their neighbours up to G2. The
+[edge_continuity](#continuity-analysis-mitcad2521) query tells G3 apart
+from G2 when it is given `curvature_rate`. The `.solidcraft` import maps
+`g3` of a blend and a match.
+
+Code: `geometry/src/surface_blend_g3.cpp`, `surface_contact.cpp` (the rate
+of a surface at a point), `surface_trimmed_match.cpp`. Tests:
+`geometry.surface_trimmed_match`, `tools/cli/tests/surface_g3.json`.

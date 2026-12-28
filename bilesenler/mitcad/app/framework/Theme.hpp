@@ -205,12 +205,13 @@ enum class ColorRole {
   FormulaLine,    // the line with the caret, under the text
   FormulaBracket, // the bracket at the caret and its match, under the text
   // Continuity Analysis' classes (mitcad#2521): edges whose faces do not
-  // touch, touch (G0), are tangent (G1), curvature continuous (G2); with
-  // the legend.
+  // touch, touch (G0), are tangent (G1), curvature continuous (G2) or of
+  // alike changing curvature (G3); with the legend.
   ContinuityNone,
   ContinuityG0,
   ContinuityG1,
   ContinuityG2,
+  ContinuityG3,
   // The uncut stock's outline (mitcad#2569): readable on light and dark
   // view backgrounds, in the stock's own grey.
   CamStockEdge,

@@ -49,3 +49,5 @@ mod split_body_sides_3846_tests;
 // Networks and surface lofts that continue the faces beside their outer
 // curves and end sections.
 mod continued_borders_tests;
+// Match Surface on chosen edges and a part of them, G3 (mitcad#455).
+mod trimmed_match_tests;

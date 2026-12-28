@@ -1,0 +1,1258 @@
+// SPDX-License-Identifier: MIT
+// Match Surface on trimmed faces, chosen edges, closed chains, parts of a
+// chain and with G3 (surface_fills.hpp, match_surface). The face's surface
+// S is moved by a field D of displacements over its parameters: the
+// smoothest spline field that puts the chain on the target's (G0), turns
+// the surface into the target's tangent planes there (G1), gives it the
+// target's curvature across (G2) and the rate that changes (G3), and is
+// nothing along the edges that stay. S + D is trimmed by the face's own
+// curves in the parameters. The conditions of each order are set for the
+// normal's direction only: what they leave free (how the parameters slide
+// in the surface) is taken from the field that meets the orders below, so
+// the edges beside the chain are not forced. The result is measured, with a
+// finer field where it misses, and refused where no field meets it.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <BRepBndLib.hxx>
+#include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
+#include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
+#include <Geom2d_Curve.hxx>
+#include <GeomAbs_Shape.hxx>
+#include <GeomAdaptor_Surface.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_Surface.hxx>
+#include <NCollection_Array1.hxx>
+#include <TopAbs_Orientation.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Pnt2d.hxx>
+#include <gp_Vec2d.hxx>
+
+#include "face_select.hpp"
+#include "sheet_edges.hpp"
+#include "spline_field.hpp"
+#include "surface_chains.hpp"
+#include "surface_contact.hpp"
+#include "util.hpp"
+
+namespace mitcad::geometry::detail {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+// Parts of a chain shorter than this share are not matched.
+constexpr double kLeastRange = 0.01;
+// The most of a chain a matched part takes to return to where the face was.
+constexpr double kReturn = 0.25;
+
+// One edge of the face as its boundary runs, the face on the left in the
+// parameters.
+struct BoundaryPiece {
+  int edge = -1;
+  occ::handle<Geom2d_Curve> curve;
+  double from = 0.0; // the curve's parameters, in the way it runs
+  double to = 0.0;
+  bool seam = false;
+  bool degenerate = false;
+  bool shared = false; // with another face of the body
+
+  gp_Pnt2d uv(double share) const { return curve->Value(from + (to - from) * share); }
+};
+
+struct BoundaryLoop {
+  std::vector<BoundaryPiece> pieces;
+  bool outer = false;
+};
+
+// The face, its surface and its boundary.
+struct Patch {
+  TopoDS_Face face; // forward
+  bool reversed = false;
+  occ::handle<Geom_Surface> surface;
+  GeomAdaptor_Surface adaptor;
+  double u1 = 0, u2 = 0, v1 = 0, v2 = 0;
+  bool around_u = false; // the face goes all the way round and meets itself
+  bool around_v = false;
+  double scale_u = 1.0; // mm a unit of the parameter, about
+  double scale_v = 1.0;
+  std::vector<BoundaryLoop> loops;
+
+  gp_Pnt point(const gp_Pnt2d& uv) const { return adaptor.Value(uv.X(), uv.Y()); }
+};
+
+Patch patch_of(const Shape& body, int f) {
+  Patch patch;
+  const TopoDS_Face& face = body.face(f);
+  patch.reversed = face.Orientation() == TopAbs_REVERSED;
+  patch.face = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
+  patch.surface = BRep_Tool::Surface(patch.face);
+  BRepTools::UVBounds(patch.face, patch.u1, patch.u2, patch.v1, patch.v2);
+  if (!(patch.u2 > patch.u1 && patch.v2 > patch.v1)) {
+    throw std::runtime_error("match surface: the face has no extent");
+  }
+  patch.adaptor.Load(patch.surface);
+  constexpr int kSteps = 8;
+  double du = 0.0;
+  double dv = 0.0;
+  for (int i = 0; i <= kSteps; ++i) {
+    for (int j = 0; j <= kSteps; ++j) {
+      gp_Pnt p;
+      gp_Vec a, b;
+      patch.adaptor.D1(patch.u1 + (patch.u2 - patch.u1) * i / kSteps, patch.v1 + (patch.v2 - patch.v1) * j / kSteps, p,
+                       a, b);
+      du += a.Magnitude();
+      dv += b.Magnitude();
+    }
+  }
+  patch.scale_u = std::max(du / ((kSteps + 1) * (kSteps + 1)), 1.0e-9);
+  patch.scale_v = std::max(dv / ((kSteps + 1) * (kSteps + 1)), 1.0e-9);
+  const EdgeFaces edge_faces(body);
+  const TopoDS_Wire outer = BRepTools::OuterWire(patch.face);
+  for (TopExp_Explorer w(patch.face, TopAbs_WIRE); w.More(); w.Next()) {
+    const TopoDS_Wire& wire = TopoDS::Wire(w.Current());
+    BoundaryLoop loop;
+    loop.outer = wire.IsSame(outer);
+    int edges = 0;
+    for (TopExp_Explorer e(wire, TopAbs_EDGE); e.More(); e.Next()) {
+      ++edges;
+    }
+    for (BRepTools_WireExplorer it(wire, patch.face); it.More(); it.Next()) {
+      const TopoDS_Edge& edge = it.Current();
+      BoundaryPiece piece;
+      double first = 0.0;
+      double last = 0.0;
+      piece.curve = BRep_Tool::CurveOnSurface(edge, patch.face, first, last);
+      if (piece.curve.IsNull()) {
+        throw std::runtime_error("match surface: an edge has no curve on its face");
+      }
+      const bool back = edge.Orientation() == TopAbs_REVERSED;
+      piece.from = back ? last : first;
+      piece.to = back ? first : last;
+      piece.edge = body.edge_index(edge);
+      piece.seam = BRep_Tool::IsClosed(edge, patch.face);
+      piece.degenerate = BRep_Tool::Degenerated(edge);
+      if (piece.seam) {
+        const gp_Pnt2d a = piece.uv(0.0);
+        const gp_Pnt2d b = piece.uv(1.0);
+        (std::abs(b.X() - a.X()) / (patch.u2 - patch.u1) < std::abs(b.Y() - a.Y()) / (patch.v2 - patch.v1)
+             ? patch.around_u
+             : patch.around_v) = true;
+      } else if (!piece.degenerate && piece.edge >= 0) {
+        for (const int beside : edge_faces.at(piece.edge)) {
+          piece.shared = piece.shared || beside != f;
+        }
+      }
+      loop.pieces.push_back(piece);
+    }
+    if (static_cast<int>(loop.pieces.size()) != edges) {
+      throw std::runtime_error("match surface: the face's boundary could not be followed");
+    }
+    patch.loops.push_back(loop);
+  }
+  return patch;
+}
+
+// A chain of the face's edges by the share of its length, on the surface.
+struct SourceChain {
+  std::size_t loop = 0;
+  std::vector<BoundaryPiece> pieces;
+  std::vector<ArcLength> lengths; // of each piece's share 0 to 1
+  std::vector<double> starts;
+  double length = 0.0;
+  bool closed = false;
+
+  // The parameters at a share of the length and the direction it runs
+  // there, on the piece given back.
+  std::size_t at(double share, gp_Pnt2d& uv, gp_Vec2d& along) const {
+    const double wanted = std::clamp(share, 0.0, 1.0) * length;
+    std::size_t k = pieces.size() - 1;
+    while (k > 0 && starts[k] > wanted) {
+      --k;
+    }
+    const BoundaryPiece& piece = pieces[k];
+    const double t = lengths[k].parameter(wanted - starts[k]);
+    gp_Pnt2d p;
+    gp_Vec2d d;
+    piece.curve->D1(piece.from + (piece.to - piece.from) * t, p, d);
+    uv = p;
+    along = d * (piece.to - piece.from);
+    return k;
+  }
+};
+
+SourceChain source_chain(const Patch& patch, std::size_t loop, std::vector<BoundaryPiece> pieces) {
+  SourceChain chain;
+  chain.loop = loop;
+  chain.pieces = std::move(pieces);
+  for (const BoundaryPiece& piece : chain.pieces) {
+    const auto speed = [&](double share) {
+      gp_Pnt2d uv;
+      gp_Vec2d d;
+      piece.curve->D1(piece.from + (piece.to - piece.from) * share, uv, d);
+      gp_Pnt p;
+      gp_Vec du, dv;
+      patch.adaptor.D1(uv.X(), uv.Y(), p, du, dv);
+      return (du * d.X() + dv * d.Y()).Magnitude() * std::abs(piece.to - piece.from);
+    };
+    chain.starts.push_back(chain.length);
+    chain.lengths.emplace_back(speed, 0.0, 1.0);
+    chain.length += chain.lengths.back().length();
+  }
+  if (!(chain.length > 0.0)) {
+    throw std::invalid_argument("match surface: the face's chain has no length");
+  }
+  const gp_Pnt start = patch.point(chain.pieces.front().uv(0.0));
+  const gp_Pnt end = patch.point(chain.pieces.back().uv(1.0));
+  chain.closed = start.Distance(end) < std::max(1.0e-4, 1.0e-6 * chain.length);
+  return chain;
+}
+
+// The boundary split into chains: between seams and poles, and with
+// `corners` also where it turns in the parameters.
+std::vector<SourceChain> boundary_chains(const Patch& patch, bool corners) {
+  std::vector<SourceChain> chains;
+  for (std::size_t l = 0; l < patch.loops.size(); ++l) {
+    const std::vector<BoundaryPiece>& pieces = patch.loops[l].pieces;
+    const std::size_t n = pieces.size();
+    const auto splits = [&](std::size_t k) { // between piece k and the next
+      const BoundaryPiece& a = pieces[k];
+      const BoundaryPiece& b = pieces[(k + 1) % n];
+      if (a.seam || b.seam || a.degenerate || b.degenerate) {
+        return true;
+      }
+      if (!corners) {
+        return false;
+      }
+      const auto way = [&](const BoundaryPiece& piece, double share) {
+        gp_Pnt2d p;
+        gp_Vec2d d;
+        piece.curve->D1(piece.from + (piece.to - piece.from) * share, p, d);
+        d *= piece.to - piece.from;
+        return gp_Vec2d(d.X() * patch.scale_u, d.Y() * patch.scale_v);
+      };
+      return std::abs(way(a, 1.0).Angle(way(b, 0.0))) > 15.0 * kPi / 180.0;
+    };
+    std::size_t first = n;
+    for (std::size_t k = 0; k < n && first == n; ++k) {
+      if (splits(k)) {
+        first = (k + 1) % n;
+      }
+    }
+    const bool whole = first == n;
+    std::vector<BoundaryPiece> run;
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::size_t k = ((whole ? 0 : first) + i) % n;
+      if (!pieces[k].seam && !pieces[k].degenerate) {
+        run.push_back(pieces[k]);
+      }
+      if (!run.empty() && (i + 1 == n || splits(k))) {
+        chains.push_back(source_chain(patch, l, run));
+        run.clear();
+      }
+    }
+  }
+  return chains;
+}
+
+std::string named_face(const Shape& body, int f) { return primary_name(body, f); }
+
+// The chain of the face that is matched: the edges chosen, else the side
+// nearest the target.
+SourceChain chosen_chain(const Shape& body, int f, const Patch& patch, const MatchEdges& edges,
+                         const ChainCurve& target) {
+  if (edges.edges.empty() && edges.openings.empty()) {
+    std::optional<SourceChain> best;
+    double nearest = std::numeric_limits<double>::infinity();
+    std::vector<gp_Pnt> there;
+    for (int i = 0; i <= 200; ++i) {
+      there.push_back(target.point(target.place(i / 200.0)));
+    }
+    for (SourceChain& chain : boundary_chains(patch, !target.closed())) {
+      if (chain.closed != target.closed()) {
+        continue;
+      }
+      double sum = 0.0;
+      constexpr int kSteps = 16;
+      for (int i = 0; i <= kSteps; ++i) {
+        gp_Pnt2d uv;
+        gp_Vec2d along;
+        chain.at(static_cast<double>(i) / kSteps, uv, along);
+        const gp_Pnt p = patch.point(uv);
+        double least = std::numeric_limits<double>::infinity();
+        for (const gp_Pnt& q : there) {
+          least = std::min(least, p.Distance(q));
+        }
+        sum += least;
+      }
+      if (sum < nearest) {
+        nearest = sum;
+        best = std::move(chain);
+      }
+    }
+    if (!best) {
+      const std::string why = target.closed() ? "match surface: the target's edges close into a loop, but no loop of "
+                                                "the face's edges does"
+                                              : "match surface: the target's edges are an open chain, but the face has "
+                                                "only closed loops; choose the edges of the face to match";
+      throw std::invalid_argument(face_error(named_face(body, f), why, why + " (face " + named_face(body, f) + ")"));
+    }
+    return *best;
+  }
+  const std::vector<int> picked = sheet_edges(body, edges.edges, edges.openings);
+  std::set<int> left(picked.begin(), picked.end());
+  for (std::size_t l = 0; l < patch.loops.size(); ++l) {
+    const std::vector<BoundaryPiece>& pieces = patch.loops[l].pieces;
+    const std::size_t n = pieces.size();
+    std::vector<char> in(n, 0);
+    std::size_t count = 0;
+    for (std::size_t k = 0; k < n; ++k) {
+      if (left.count(pieces[k].edge) != 0) {
+        if (pieces[k].seam) {
+          throw std::invalid_argument(
+              edge_error(body.edge_name(pieces[k].edge),
+                         "match surface: a chosen edge is where the face meets itself, which cannot be matched",
+                         "match surface: edge " + body.edge_name(pieces[k].edge) + " is a seam of the face"));
+        }
+        in[k] = 1;
+        ++count;
+      }
+    }
+    if (count == 0) {
+      continue;
+    }
+    std::size_t first = 0;
+    if (count < n) {
+      while (!(in[first] != 0 && in[(first + n - 1) % n] == 0)) {
+        ++first;
+      }
+    }
+    std::vector<BoundaryPiece> run;
+    for (std::size_t i = 0; i < n && in[(first + i) % n] != 0; ++i) {
+      run.push_back(pieces[(first + i) % n]);
+      left.erase(run.back().edge);
+    }
+    if (run.size() != count) {
+      throw std::invalid_argument("match surface: the chosen edges of the face do not join into one chain");
+    }
+    if (!left.empty()) {
+      break;
+    }
+    return source_chain(patch, l, run);
+  }
+  if (left.size() == picked.size() || left.empty()) {
+    const std::string name = body.edge_name(picked.front());
+    throw std::invalid_argument(edge_error(name, "match surface: a chosen edge does not bound the face to match",
+                                           "match surface: edge " + name + " does not bound face " +
+                                               named_face(body, f)));
+  }
+  const std::string name = body.edge_name(*left.begin());
+  throw std::invalid_argument(
+      edge_error(name, "match surface: the chosen edges are not one chain of the face to match",
+                 "match surface: edge " + name + " is not in one chain of face " + named_face(body, f) +
+                     " with the other chosen edges"));
+}
+
+// Which place of the target's chain each place of the face's meets.
+struct Pairing {
+  double start = 0.0;
+  double slope = 1.0;
+  double from = 0.0; // the part of the face's chain that is matched
+  double to = 1.0;
+  // Corners that meet corners, and the ends between them: the shares of
+  // both, the first's rising. Straight between; empty: straight throughout.
+  std::vector<std::array<double, 2>> corners;
+
+  double operator()(double share) const {
+    if (corners.empty()) {
+      return start + slope * share;
+    }
+    std::size_t k = 1;
+    while (k + 1 < corners.size() && corners[k][0] < share) {
+      ++k;
+    }
+    const auto& [s1, t1] = corners[k - 1];
+    const auto& [s2, t2] = corners[k];
+    return t1 + (t2 - t1) * (share - s1) / (s2 - s1);
+  }
+};
+
+// Where the face's chain turns by more than kCorner between two edges.
+std::vector<double> corners_of(const Patch& patch, const SourceChain& source) {
+  const auto way = [&](const BoundaryPiece& piece, double share) {
+    gp_Pnt2d uv;
+    gp_Vec2d d;
+    piece.curve->D1(piece.from + (piece.to - piece.from) * share, uv, d);
+    gp_Pnt p;
+    gp_Vec du, dv;
+    patch.adaptor.D1(uv.X(), uv.Y(), p, du, dv);
+    return (du * d.X() + dv * d.Y()) * (piece.to - piece.from);
+  };
+  std::vector<double> found;
+  const std::size_t n = source.pieces.size();
+  for (std::size_t k = source.closed ? 0 : 1; k < n; ++k) {
+    const gp_Vec a = way(source.pieces[(k + n - 1) % n], 1.0);
+    const gp_Vec b = way(source.pieces[k], 0.0);
+    if (a.Magnitude() > 0.0 && b.Magnitude() > 0.0 && a.Angle(b) > kCorner) {
+      found.push_back(source.starts[k] / source.length);
+    }
+  }
+  return found;
+}
+
+// Puts the corners of the matched part onto the target's corners that they
+// come nearest to.
+void pair_corners(Pairing& pairing, const std::vector<double>& ours, const std::vector<double>& theirs, bool closed) {
+  constexpr double kReach = 0.08;
+  std::vector<std::array<double, 2>> pairs;
+  for (const double share : ours) {
+    if (!closed && (share <= pairing.from + 1.0e-6 || share >= pairing.to - 1.0e-6)) {
+      continue;
+    }
+    const double wanted = pairing(share);
+    double best = 2.0 * kReach;
+    for (const double corner : theirs) {
+      double off = corner - wanted;
+      if (closed) {
+        off -= std::round(off);
+      }
+      if (std::abs(off) < std::abs(best)) {
+        best = off;
+      }
+    }
+    if (std::abs(best) <= kReach) {
+      pairs.push_back({share, wanted + best});
+    }
+  }
+  if (pairs.empty()) {
+    return;
+  }
+  if (closed) {
+    // Round past both ends.
+    std::vector<std::array<double, 2>> round;
+    for (const int turn : {-1, 0, 1}) {
+      for (const std::array<double, 2>& pair : pairs) {
+        round.push_back({pair[0] + turn, pair[1] + turn * pairing.slope});
+      }
+    }
+    pairs = round;
+  } else {
+    pairs.insert(pairs.begin(), {pairing.from, pairing(pairing.from)});
+    pairs.push_back({pairing.to, pairing(pairing.to)});
+  }
+  for (std::size_t k = 1; k < pairs.size(); ++k) {
+    if (!((pairs[k][1] - pairs[k - 1][1]) * pairing.slope > 0.0)) {
+      return; // two corners at one
+    }
+  }
+  pairing.corners = pairs;
+}
+
+std::array<double, 2> checked_range(const std::array<double, 2>& range, const char* which) {
+  if (!(range[0] >= 0.0 && range[1] <= 1.0 && range[1] - range[0] >= kLeastRange)) {
+    char text[200];
+    std::snprintf(text, sizeof text,
+                  "match surface: the matched part of the %s runs from a smaller to a larger share of its length, "
+                  "both between 0 and 1",
+                  which);
+    throw std::invalid_argument(text);
+  }
+  return range;
+}
+
+Pairing paired(const Patch& patch, const SourceChain& source, const ChainCurve& target, const MatchEdges& edges) {
+  const auto point = [&](double share) {
+    gp_Pnt2d uv;
+    gp_Vec2d along;
+    source.at(share, uv, along);
+    return patch.point(uv);
+  };
+  const auto there = [&](double share) { return target.point(target.place(share)); };
+  Pairing pairing;
+  if (source.closed) {
+    if (edges.range || edges.target_range) {
+      throw std::invalid_argument(
+          "match surface: a closed chain has no ends to match a part between; it is matched all the way round");
+    }
+    // The start and the way round that leave the pairs nearest each other.
+    constexpr int kSteps = 48;
+    std::vector<gp_Pnt> ours;
+    for (int i = 0; i < kSteps; ++i) {
+      ours.push_back(point(static_cast<double>(i) / kSteps));
+    }
+    const auto apart = [&](double start, double slope) {
+      double sum = 0.0;
+      for (int i = 0; i < kSteps; ++i) {
+        sum += ours[static_cast<std::size_t>(i)].SquareDistance(there(start + slope * i / kSteps));
+      }
+      return sum;
+    };
+    double best = std::numeric_limits<double>::infinity();
+    constexpr int kStarts = 96;
+    for (const double slope : {1.0, -1.0}) {
+      for (int i = 0; i < kStarts; ++i) {
+        const double sum = apart(static_cast<double>(i) / kStarts, slope);
+        if (sum < best) {
+          best = sum;
+          pairing.start = static_cast<double>(i) / kStarts;
+          pairing.slope = slope;
+        }
+      }
+    }
+    // Refined between the starts beside the best (golden section).
+    double a = pairing.start - 1.0 / kStarts;
+    double b = pairing.start + 1.0 / kStarts;
+    const double part = 0.5 * (std::sqrt(5.0) - 1.0);
+    for (int i = 0; i < 40; ++i) {
+      const double x = b - part * (b - a);
+      const double y = a + part * (b - a);
+      (apart(x, pairing.slope) < apart(y, pairing.slope) ? b : a) =
+          apart(x, pairing.slope) < apart(y, pairing.slope) ? y : x;
+    }
+    pairing.start = 0.5 * (a + b);
+    pair_corners(pairing, corners_of(patch, source), target.corners(), true);
+    return pairing;
+  }
+  std::array<double, 2> range{0.0, 1.0};
+  if (edges.range) {
+    range = checked_range(*edges.range, "face's edges");
+  }
+  std::array<double, 2> meets = range;
+  if (edges.target_range) {
+    meets = checked_range(*edges.target_range, "target's edges");
+  }
+  if (patch.reversed) {
+    // The face's boundary runs the other way round than its surface's.
+    range = {1.0 - range[1], 1.0 - range[0]};
+    meets = {1.0 - meets[1], 1.0 - meets[0]};
+  }
+  const gp_Pnt start = point(0.0);
+  const gp_Pnt end = point(1.0);
+  const bool back = start.Distance(there(1.0)) + end.Distance(there(0.0)) <
+                    start.Distance(there(0.0)) + end.Distance(there(1.0));
+  pairing.from = range[0];
+  pairing.to = range[1];
+  pairing.slope = (meets[1] - meets[0]) / (range[1] - range[0]);
+  pairing.start = meets[0] - pairing.slope * range[0];
+  if (back) {
+    pairing.slope = -pairing.slope;
+    pairing.start = 1.0 - pairing.start;
+  }
+  pair_corners(pairing, corners_of(patch, source), target.corners(), false);
+  return pairing;
+}
+
+// Inward along the parameters from an edge that runs `along` (the face on
+// its left), `size` mm long on the surface, square to the edge there.
+gp_Vec2d inward_of(const Patch& patch, const gp_Pnt2d& uv, const gp_Vec2d& along, double size, double left) {
+  const SurfacePoint here(patch.adaptor, uv.X(), uv.Y(), 1);
+  const gp_Vec2d turned(-along.Y() * left, along.X() * left);
+  if (here.regular()) {
+    const gp_Vec tangent = here.first(along);
+    if (tangent.Magnitude() > 1.0e-12) {
+      gp_Vec across = here.normal().Crossed(tangent);
+      across.Normalize();
+      gp_Vec2d d = here.parameters(across * size);
+      if (d.Dot(turned) < 0.0) {
+        d.Reverse();
+      }
+      return d;
+    }
+  }
+  // At a pole: straight across in the parameters.
+  const gp_Vec2d d(turned.X() * patch.scale_v, turned.Y() * patch.scale_u);
+  const double length = std::hypot(d.X() * patch.scale_u, d.Y() * patch.scale_v);
+  return length > 0.0 ? d * (size / length) : d;
+}
+
+// The surface's own knots inside (first, last), each with how many
+// derivatives are continuous across it.
+std::vector<SplineBreak> surface_breaks(const Patch& patch, bool along_u, double first, double last, int& degree,
+                                        bool& exact) {
+  std::vector<SplineBreak> found;
+  occ::handle<Geom_Surface> basis = patch.surface;
+  while (const auto trimmed = occ::down_cast<Geom_RectangularTrimmedSurface>(basis)) {
+    basis = trimmed->BasisSurface();
+  }
+  const double margin = 1.0e-9 * (last - first);
+  const auto spline = occ::down_cast<Geom_BSplineSurface>(basis);
+  exact = false;
+  if (!spline.IsNull()) {
+    degree = std::max(degree, along_u ? spline->UDegree() : spline->VDegree());
+    exact = !spline->IsURational() && !spline->IsVRational();
+    if (!(along_u ? spline->IsUPeriodic() : spline->IsVPeriodic())) {
+      const int p = along_u ? spline->UDegree() : spline->VDegree();
+      const int n = along_u ? spline->NbUKnots() : spline->NbVKnots();
+      for (int k = 2; k < n; ++k) {
+        const double x = along_u ? spline->UKnot(k) : spline->VKnot(k);
+        if (x > first + margin && x < last - margin) {
+          found.push_back({x, std::max(0, p - (along_u ? spline->UMultiplicity(k) : spline->VMultiplicity(k)))});
+        }
+      }
+      return found;
+    }
+  }
+  const GeomAdaptor_Surface part(patch.surface, along_u ? first : patch.u1, along_u ? last : patch.u2,
+                                 along_u ? patch.v1 : first, along_u ? patch.v2 : last);
+  // Knots where the surface is not C(c + 1) are at most C(c).
+  int c = 0;
+  for (const GeomAbs_Shape order : {GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN}) {
+    const int n = along_u ? part.NbUIntervals(order) : part.NbVIntervals(order);
+    NCollection_Array1<double> knots(1, n + 1);
+    along_u ? part.UIntervals(knots, order) : part.VIntervals(knots, order);
+    for (int k = 2; k <= n; ++k) {
+      const double x = knots(k);
+      const bool known = std::any_of(found.begin(), found.end(),
+                                     [&](const SplineBreak& b) { return std::abs(b.at - x) <= margin; });
+      if (!known && x > first + margin && x < last - margin) {
+        found.push_back({x, c});
+      }
+    }
+    ++c;
+  }
+  return found;
+}
+
+// Knots over [first, last], `finest` mm apart within [low, high] (where the
+// chain lies) and growing apart away from it.
+std::vector<double> graded(double first, double last, double scale, double low, double high, double finest,
+                           bool periodic, int least) {
+  const double period = last - first;
+  const double widest = std::max(finest, period * scale / 8.0);
+  const auto spacing = [&](double x) {
+    double off = std::max({low - x, x - high, 0.0});
+    if (periodic) {
+      off = std::min({off, std::max(low - (x - period), 0.0), std::max((x + period) - high, 0.0)});
+      off = std::max(off, 0.0);
+    }
+    return std::min(finest + 0.3 * off * scale, widest) / scale;
+  };
+  constexpr int kSteps = 4000;
+  std::vector<double> sums{0.0};
+  for (int i = 0; i < kSteps; ++i) {
+    sums.push_back(sums.back() + period / kSteps / spacing(first + period * (i + 0.5) / kSteps));
+  }
+  const int count = std::max(static_cast<int>(std::ceil(sums.back())), least);
+  std::vector<double> knots;
+  std::size_t at = 0;
+  for (int k = 1; k < count; ++k) {
+    const double wanted = sums.back() * k / count;
+    while (sums[at + 1] < wanted) {
+      ++at;
+    }
+    knots.push_back(first +
+                    period * (static_cast<double>(at) + (wanted - sums[at]) / (sums[at + 1] - sums[at])) / kSteps);
+  }
+  return knots;
+}
+
+// `more` added to `breaks` where no knot lies within `near` of it.
+void add_breaks(std::vector<SplineBreak>& breaks, const std::vector<SplineBreak>& more, double near) {
+  const std::vector<SplineBreak> before = breaks;
+  for (const SplineBreak& knot : more) {
+    const bool close = std::any_of(before.begin(), before.end(),
+                                   [&](const SplineBreak& b) { return std::abs(b.at - knot.at) <= near; });
+    if (!close) {
+      breaks.push_back(knot);
+    }
+  }
+}
+
+// Two lists of knots as one, each keeping the lower continuity.
+std::vector<SplineBreak> joined_breaks(std::vector<SplineBreak> breaks, const std::vector<SplineBreak>& more,
+                                       double near) {
+  for (const SplineBreak& knot : more) {
+    const auto same = std::find_if(breaks.begin(), breaks.end(),
+                                   [&](const SplineBreak& b) { return std::abs(b.at - knot.at) <= near; });
+    if (same == breaks.end()) {
+      breaks.push_back(knot);
+    } else {
+      same->continuity = std::min(same->continuity, knot.continuity);
+    }
+  }
+  return breaks;
+}
+
+// A smooth floor: x where it is well above `least`, never under it.
+double at_least(double x, double least) {
+  constexpr double kSoft = 0.04;
+  const double y = (x - least) / kSoft;
+  return y > 30.0 ? x : least + kSoft * std::log1p(std::exp(y));
+}
+
+int order_of(Continuity continuity) {
+  switch (continuity) {
+  case Continuity::G0:
+    return 0;
+  case Continuity::G1:
+    return 1;
+  case Continuity::G2:
+    return 2;
+  case Continuity::G3:
+    break;
+  }
+  return 3;
+}
+
+const char* words_of(Continuity continuity) {
+  switch (continuity) {
+  case Continuity::G0:
+    return "touching";
+  case Continuity::G1:
+    return "tangent (G1)";
+  case Continuity::G2:
+    return "with the same curvature (G2)";
+  case Continuity::G3:
+    break;
+  }
+  return "with the same change of curvature (G3)";
+}
+
+class TrimmedMatch {
+public:
+  TrimmedMatch(const Shape& body, int f, const EdgeChain& target, Continuity continuity, const MatchEdges& edges)
+      : m_body(body), m_f(f), m_continuity(continuity), m_order(order_of(continuity)), m_patch(patch_of(body, f)),
+        m_target(joined_chain(target, continuity != Continuity::G0, "match surface")),
+        m_source(chosen_chain(body, f, m_patch, edges, m_target)) {
+    if (m_source.closed != m_target.closed()) {
+      throw std::invalid_argument(m_source.closed
+                                      ? "match surface: the face's edges close into a loop, but the target's edges "
+                                        "are an open chain"
+                                      : "match surface: the target's edges close into a loop, but the face's edges "
+                                        "are an open chain");
+    }
+    m_pairing = paired(m_patch, m_source, m_target, edges);
+    Bnd_Box box;
+    BRepBndLib::Add(body.occt(), box, false);
+    BRepBndLib::Add(target.body->occt(), box, false);
+    m_size = std::max(std::sqrt(box.SquareExtent()), 1.0e-3);
+    find_left();
+    find_kept();
+    refuse_shared_chain();
+  }
+
+  TopoDS_Face face() {
+    // Finer and finer fields until the border keeps well within what is
+    // allowed; the best is taken when the time is up.
+    std::optional<BorderMiss> best;
+    occ::handle<Geom_BSplineSurface> surface;
+    double before = std::numeric_limits<double>::infinity();
+    for (const int fineness : {8, 16, 32, 56, 84}) {
+      throw_if_cancelled();
+      const occ::handle<Geom_BSplineSurface> made = bent(fineness);
+      if (made.IsNull()) {
+        break; // too large to be finer
+      }
+      const BorderMiss miss = measured(*made);
+      if (!best || miss.share < best->share) {
+        best = miss;
+        surface = made;
+      }
+      if (best->share <= 0.4 || (fineness >= 32 && miss.share > 20.0 && miss.share > 0.5 * before)) {
+        break;
+      }
+      before = miss.share;
+    }
+    if (!best) {
+      throw std::invalid_argument("unsupported: match surface of a face whose surface has this many control points");
+    }
+    if (best->share > 0.95) {
+      refuse(*best);
+    }
+    refuse_folds(*surface);
+    return retrimmed(m_body.face(m_f), surface, "match surface");
+  }
+
+private:
+  // A stretch of an edge that stays where it is.
+  struct Kept {
+    BoundaryPiece piece;
+    double from = 0.0; // shares of the piece's parameter range
+    double to = 1.0;
+    bool shape = true;     // the surface keeps its shape along it too
+    bool required = false; // the result is measured there
+  };
+
+  // Which side of the boundary the face lies on in the parameters.
+  void find_left() {
+    BRepTopAdaptor_FClass2d inside(m_patch.face, 1.0e-9);
+    int votes = 0;
+    for (const double share : {0.21, 0.37, 0.5, 0.68, 0.83}) {
+      gp_Pnt2d uv;
+      gp_Vec2d along;
+      m_source.at(share, uv, along);
+      const gp_Vec2d in = inward_of(m_patch, uv, along, 1.0e-3 * m_source.length, 1.0);
+      const TopAbs_State state = inside.Perform(uv.Translated(in));
+      const TopAbs_State other = inside.Perform(uv.Translated(-in));
+      votes += state == TopAbs_IN && other != TopAbs_IN ? 1 : state != TopAbs_IN && other == TopAbs_IN ? -1 : 0;
+    }
+    m_left = votes < 0 ? -1.0 : 1.0;
+  }
+
+  void find_kept() {
+    // The chain's extent on the surface: the scale of the field near it.
+    gp_Pnt2d uv;
+    gp_Vec2d along;
+    m_low_u = m_low_v = std::numeric_limits<double>::infinity();
+    m_high_u = m_high_v = -m_low_u;
+    for (int i = 0; i <= 200; ++i) {
+      m_source.at(i / 200.0, uv, along);
+      m_low_u = std::min(m_low_u, uv.X());
+      m_high_u = std::max(m_high_u, uv.X());
+      m_low_v = std::min(m_low_v, uv.Y());
+      m_high_v = std::max(m_high_v, uv.Y());
+    }
+    m_feature = std::hypot((m_high_u - m_low_u) * m_patch.scale_u, (m_high_v - m_low_v) * m_patch.scale_v);
+    m_feature = std::max(m_feature, 1.0e-6);
+    std::vector<gp_Pnt> ends;
+    if (!m_source.closed) {
+      ends = {m_patch.point(m_source.pieces.front().uv(0.0)), m_patch.point(m_source.pieces.back().uv(1.0))};
+    }
+    const auto on_chain = [&](const gp_Pnt& p) {
+      return std::any_of(ends.begin(), ends.end(), [&](const gp_Pnt& q) { return p.Distance(q) < 1.0e-5; });
+    };
+    std::set<int> chain;
+    for (const BoundaryPiece& piece : m_source.pieces) {
+      chain.insert(piece.edge);
+    }
+    bool any = false;
+    std::vector<BoundaryPiece> beside;
+    for (const BoundaryLoop& loop : m_patch.loops) {
+      for (const BoundaryPiece& piece : loop.pieces) {
+        if (piece.seam || chain.count(piece.edge) != 0) {
+          continue;
+        }
+        const bool touches = !piece.degenerate && (on_chain(m_patch.point(piece.uv(0.0))) ||
+                                                   on_chain(m_patch.point(piece.uv(1.0))));
+        if (piece.shared || piece.degenerate || (loop.outer && !touches)) {
+          m_kept.push_back({piece, 0.0, 1.0, !touches, !piece.degenerate});
+          any = any || !touches;
+        }
+        if (touches) {
+          beside.push_back(piece);
+        }
+      }
+    }
+    // Corners the chain does not reach stay too, and where the edges beside
+    // it have none (a half disc), the point farthest from it.
+    std::optional<gp_Pnt2d> farthest;
+    double most = 0.0;
+    for (const BoundaryPiece& piece : beside) {
+      for (const double share : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+        const gp_Pnt2d p = piece.uv(share);
+        const gp_Pnt here = m_patch.point(p);
+        double off = std::numeric_limits<double>::infinity();
+        for (int i = 0; i <= 40; ++i) {
+          m_source.at(i / 40.0, uv, along);
+          off = std::min(off, here.Distance(m_patch.point(uv)));
+        }
+        if (off > most) {
+          most = off;
+          farthest = p;
+        }
+      }
+    }
+    if (!any && farthest) {
+      m_corner = farthest;
+    }
+    // The chain's rest beyond the part matched and its way back.
+    if (m_pairing.from > 0.0) {
+      m_rest.push_back({0.0, std::max(0.0, m_pairing.from - kReturn)});
+    }
+    if (m_pairing.to < 1.0) {
+      m_rest.push_back({std::min(1.0, m_pairing.to + kReturn), 1.0});
+    }
+  }
+
+  // An edge between two faces of the body can only be matched where it
+  // already lies on the target.
+  void refuse_shared_chain() const {
+    for (std::size_t k = 0; k < m_source.pieces.size(); ++k) {
+      if (!m_source.pieces[k].shared) {
+        continue;
+      }
+      for (int i = 0; i <= 20; ++i) {
+        const double share =
+            (m_source.starts[k] + m_source.lengths[k].length() * i / 20.0) / m_source.length;
+        if (share < m_pairing.from || share > m_pairing.to) {
+          continue;
+        }
+        gp_Pnt2d uv;
+        gp_Vec2d along;
+        m_source.at(share, uv, along);
+        const double off = m_patch.point(uv).Distance(m_target.point(m_target.place(m_pairing(share))));
+        if (off > kBorderGap) {
+          const std::string name = m_body.edge_name(m_source.pieces[k].edge);
+          char far[48];
+          std::snprintf(far, sizeof far, "%.4g mm", off);
+          throw std::invalid_argument(edge_error(
+              name,
+              "match surface: an edge to match joins another face of the body, which would come apart; match a free "
+              "edge, or unstitch the face first",
+              "match surface: edge " + name + " joins another face of the body and would move " + far));
+        }
+      }
+    }
+  }
+
+  // The smooth surface of this fineness (spans along the chain, about); null
+  // when it would take too long.
+  occ::handle<Geom_BSplineSurface> bent(int fineness) {
+    const Patch& patch = m_patch;
+    const int degree = m_order == 3 ? 7 : 5;
+    // Of the third derivatives at least: where edges stay, the face keeps its
+    // curvature across them too, for what it met there before.
+    const int bending = std::max(m_order + 1, 3);
+    // The box of the field: the face's, with a margin where its surface
+    // goes on.
+    double su1 = 0, su2 = 0, sv1 = 0, sv2 = 0;
+    patch.surface->Bounds(su1, su2, sv1, sv2);
+    const auto widened = [](double a, double b, double lowest, double highest, bool around, bool period) {
+      const double margin = around ? 0.0 : 0.02 * (b - a);
+      if (around || period) {
+        return std::pair{a - margin, b + margin};
+      }
+      return std::pair{std::max(a - margin, std::min(a, lowest)), std::min(b + margin, std::max(b, highest))};
+    };
+    const auto [u1, u2] = widened(patch.u1, patch.u2, su1, su2, patch.around_u, patch.surface->IsUPeriodic());
+    const auto [v1, v2] = widened(patch.v1, patch.v2, sv1, sv2, patch.around_v, patch.surface->IsVPeriodic());
+    const double finest = m_feature / fineness;
+    int degree_u = degree;
+    int degree_v = degree;
+    bool exact_u = false;
+    bool exact_v = false;
+    const std::vector<SplineBreak> own_u = surface_breaks(patch, true, u1, u2, degree_u, exact_u);
+    const std::vector<SplineBreak> own_v = surface_breaks(patch, false, v1, v2, degree_v, exact_v);
+    const auto space = [&](double a, double b, double scale, double low, double high, bool around,
+                           const std::vector<SplineBreak>& own) {
+      std::vector<SplineBreak> breaks;
+      // The field bends as the surface does across a knot where the
+      // surface is no smoother than the order asked.
+      for (const SplineBreak& knot : own) {
+        if (knot.continuity <= m_order) {
+          breaks.push_back(knot);
+        }
+      }
+      std::vector<SplineBreak> even;
+      for (const double x : graded(a, b, scale, low, high, finest, around, around ? 2 * degree + 2 : 4)) {
+        even.push_back({x, degree - 1});
+      }
+      add_breaks(breaks, even, breaks.empty() ? 0.0 : 0.3 * finest / scale);
+      return SplineSpace(a, b, degree, breaks, around);
+    };
+    SplineField field(space(u1, u2, patch.scale_u, m_low_u, m_high_u, patch.around_u, own_u),
+                      space(v1, v2, patch.scale_v, m_low_v, m_high_v, patch.around_v, own_v));
+    if (field.cost() > 3.0e10) {
+      return {};
+    }
+    solve(field, bending, finest);
+    // S + D on both's knots: S itself where it is a polynomial spline, else
+    // close to it on knots fine enough.
+    const auto joint = [&](const SplineSpace& moved, const std::vector<SplineBreak>& own, int top, bool exact) {
+      std::vector<SplineBreak> breaks = joined_breaks(moved.breaks(), own, 1.0e-9 * (moved.last() - moved.first()));
+      if (!exact) {
+        std::vector<SplineBreak> even;
+        const int steps = std::max(24, fineness);
+        for (int k = 1; k < steps; ++k) {
+          even.push_back({moved.first() + (moved.last() - moved.first()) * k / steps, top - 1});
+        }
+        add_breaks(breaks, even, 0.3 * (moved.last() - moved.first()) / steps);
+      }
+      return SplineSpace(moved.first(), moved.last(), top, breaks, false);
+    };
+    const SplineSpace to_u = joint(field.u(), own_u, degree_u, exact_u);
+    const SplineSpace to_v = joint(field.v(), own_v, degree_v, exact_v);
+    if (to_u.count() > 1200 || to_v.count() > 1200 || static_cast<double>(to_u.count()) * to_v.count() > 4.0e5) {
+      return {};
+    }
+    return interpolated_surface(to_u, to_v, [&](double u, double v) {
+      return patch.adaptor.Value(u, v).Translated(field.value(u, v));
+    });
+  }
+
+  void solve(SplineField& field, int bending, double finest) const {
+    using Condition = SplineField::Condition;
+    const Patch& patch = m_patch;
+    const double size = m_feature;
+    std::vector<Condition> held;
+    // Nothing moves along the edges that stay, and where they are far from
+    // the chain the surface keeps its shape across them.
+    const auto hold = [&](const gp_Pnt2d& uv, const gp_Vec2d& inward, double weight, int orders) {
+      for (int k = 0; k < orders; ++k) {
+        held.push_back({uv.X(), uv.Y(), inward, k, gp_Vec(), weight});
+      }
+    };
+    for (const Kept& kept : m_kept) {
+      double length = 0.0;
+      gp_Pnt last = patch.point(kept.piece.uv(0.0));
+      for (int i = 1; i <= 32; ++i) {
+        const gp_Pnt next = patch.point(kept.piece.uv(i / 32.0));
+        length += last.Distance(next);
+        last = next;
+      }
+      const int count = std::clamp(static_cast<int>(length / (0.5 * finest)), 80, 500);
+      for (int i = 0; i <= count; ++i) {
+        gp_Pnt2d uv;
+        gp_Vec2d d;
+        kept.piece.curve->D1(kept.piece.from + (kept.piece.to - kept.piece.from) * i / count, uv, d);
+        d *= kept.piece.to - kept.piece.from;
+        hold(uv, inward_of(patch, uv, d, size, m_left), std::max(length, 0.1 * size) / size / count,
+             kept.shape ? bending : 1);
+      }
+    }
+    for (const auto& [a, b] : m_rest) {
+      const int count = b > a ? std::clamp(static_cast<int>((b - a) * m_source.length / (0.4 * finest)), 8, 500) : 0;
+      for (int i = 0; i <= count; ++i) {
+        gp_Pnt2d uv;
+        gp_Vec2d d;
+        m_source.at(count > 0 ? a + (b - a) * i / count : a, uv, d);
+        const double weight = count > 0 ? (b - a) / count : 0.01;
+        hold(uv, inward_of(patch, uv, d, size, m_left), weight, bending);
+        if (count == 0) {
+          hold(uv, d * (size / std::max(d.Magnitude(), 1.0e-300) / std::max(patch.scale_u, patch.scale_v)), weight,
+               bending);
+        }
+      }
+    }
+    if (m_corner) {
+      hold(*m_corner, gp_Vec2d(size / patch.scale_u, 0.0), 0.05, bending);
+      hold(*m_corner, gp_Vec2d(0.0, size / patch.scale_v), 0.05, bending);
+    }
+    // The chain's places and what the target says there.
+    struct Asked {
+      gp_Pnt2d uv;
+      gp_Vec2d inward;
+      std::array<gp_Vec, 4> surface; // S and its derivatives inward
+      std::array<gp_Vec, 4> asked;   // of S + D
+      ChainStation target;
+    };
+    const double part = m_pairing.to - m_pairing.from;
+    const int count = std::clamp(static_cast<int>(part * m_source.length / (finest / 3.0)), 60, 900);
+    std::vector<Asked> places;
+    for (int i = 0; i <= count; ++i) {
+      if (m_source.closed && i == count) {
+        break;
+      }
+      Asked place;
+      const double share = m_pairing.from + part * i / count;
+      gp_Vec2d along;
+      m_source.at(share, place.uv, along);
+      place.inward = inward_of(patch, place.uv, along, size, m_left);
+      // Just inside the face, on its side of a knot the chain runs along.
+      const gp_Pnt2d inside = place.uv.Translated(place.inward * 1.0e-9);
+      const SurfacePoint here(patch.adaptor, inside.X(), inside.Y(), std::max(1, m_order));
+      if (m_order > 0 && !here.regular()) {
+        throw std::invalid_argument("match surface: the face has no normal at a place of the edges to match");
+      }
+      place.uv = inside;
+      place.surface[0] = gp_Vec(here.point().XYZ());
+      place.surface[1] = here.first(place.inward);
+      if (m_order >= 2) {
+        place.surface[2] = here.second(place.inward);
+      }
+      if (m_order >= 3) {
+        place.surface[3] = here.third(place.inward);
+      }
+      const ChainPlace there = m_target.place(m_pairing(share));
+      if (m_order > 0) {
+        place.target = m_target.station(there, std::max(2, m_order));
+      } else {
+        place.target.point = m_target.point(there);
+      }
+      place.asked[0] = gp_Vec(place.target.point.XYZ());
+      places.push_back(place);
+    }
+    for (int order = 0; order <= m_order; ++order) {
+      throw_if_cancelled();
+      if (order > 0) {
+        for (Asked& place : places) {
+          gp_Vec now = place.surface[static_cast<std::size_t>(order)] +
+                       field.along(place.uv.X(), place.uv.Y(), place.inward, order);
+          const SurfacePoint& on = place.target.face;
+          const gp_Vec& n = on.normal();
+          now -= n * now.Dot(n);
+          if (order == 1) {
+            // Away from the target's face, however steeply the face came.
+            const double speed = place.surface[1].Magnitude();
+            const double away = now.Dot(place.target.out) / speed;
+            now += place.target.out * ((at_least(away, 0.5) - away) * speed);
+          } else if (order == 2) {
+            now += n * on.curvature(place.asked[1], place.asked[1]);
+          } else {
+            const gp_Vec& bend = place.asked[2];
+            const gp_Vec slide = bend - n * bend.Dot(n);
+            now += n * (on.rate(place.asked[1]) + 3.0 * on.curvature(slide, place.asked[1]));
+          }
+          place.asked[static_cast<std::size_t>(order)] = now;
+        }
+      }
+      std::vector<Condition> conditions = held;
+      for (const Asked& place : places) {
+        for (int k = 0; k <= order; ++k) {
+          const std::size_t s = static_cast<std::size_t>(k);
+          conditions.push_back({place.uv.X(), place.uv.Y(), place.inward, k, place.asked[s] - place.surface[s],
+                                1.0 / static_cast<double>(places.size())});
+        }
+      }
+      field.solve(bending, patch.scale_u / size, patch.scale_v / size, conditions);
+    }
+  }
+
+  // The new surface against the target along the matched part, and against
+  // the old one along the edges that stay.
+  BorderMiss measured(const Geom_BSplineSurface& surface) const {
+    const occ::handle<Geom_BSplineSurface> held = occ::down_cast<Geom_BSplineSurface>(surface.Copy());
+    const GeomAdaptor_Surface made(held);
+    BorderMiss worst;
+    const int count = std::clamp(static_cast<int>(12.0 * m_source.length / m_feature * 10.0), 200, 700) + 1;
+    for (int i = 0; i <= count; ++i) {
+      const double share = m_pairing.from + (m_pairing.to - m_pairing.from) * i / count;
+      gp_Pnt2d uv;
+      gp_Vec2d along;
+      m_source.at(share, uv, along);
+      const gp_Vec2d inward = inward_of(m_patch, uv, along, m_feature, m_left);
+      const gp_Pnt2d inside = uv.Translated(inward * 1.0e-9);
+      const SurfacePoint here(made, inside.X(), inside.Y(), std::max(1, m_order));
+      const ChainPlace there = m_target.nearest(here.point(), m_target.place(m_pairing(share)));
+      ChainStation station;
+      if (m_order > 0) {
+        station = m_target.station(there, std::max(2, m_order));
+      } else {
+        station.point = m_target.point(there);
+      }
+      BorderMiss miss = border_miss(here, station, m_continuity, m_size);
+      if (m_order > 0 && here.regular() && here.first(inward).Dot(station.out) <= 0.0) {
+        miss.share = 1.0e6;
+        miss.worst = "back";
+      }
+      worst.include(miss);
+    }
+    for (const Kept& kept : m_kept) {
+      if (!kept.required) {
+        continue;
+      }
+      constexpr int kSteps = 101;
+      for (int i = 0; i <= kSteps; ++i) {
+        const gp_Pnt2d uv = kept.piece.uv(static_cast<double>(i) / kSteps);
+        BorderMiss miss;
+        miss.at = m_patch.point(uv);
+        miss.gap = miss.at.Distance(made.Value(uv.X(), uv.Y()));
+        miss.share = miss.gap / kBorderGap;
+        miss.worst = "kept";
+        if (miss.share > worst.share) {
+          worst.share = miss.share;
+          worst.worst = miss.worst;
+          worst.at = miss.at;
+          m_moved = miss.gap;
+          m_moved_edge = kept.piece.edge;
+        }
+      }
+    }
+    return worst;
+  }
+
+  [[noreturn]] void refuse(const BorderMiss& miss) const {
+    const std::string name = named_face(m_body, m_f);
+    std::vector<ErrorPlace> places{face_place(name), point_place(miss.at)};
+    if (miss.worst == "kept") {
+      const std::string edge = m_body.edge_name(m_moved_edge);
+      char far[48];
+      std::snprintf(far, sizeof far, "%.4g mm", m_moved);
+      throw std::invalid_argument(placed_error(
+          "match surface: the face cannot meet the target and keep its other edges where they are; match only a part "
+          "of the edges, or a lower continuity",
+          "match surface: edge " + edge + " of face " + name + " would move " + far,
+          {edge_place(edge), point_place(miss.at)}));
+    }
+    if (miss.worst == "back") {
+      throw std::invalid_argument(
+          placed_error("match surface: the face would fold back over the target to meet it",
+                       "match surface: face " + name + " would fold back over the target's face", places));
+    }
+    throw std::invalid_argument(
+        placed_error(std::string("match surface: no smooth surface meets these edges ") + words_of(m_continuity) +
+                         " within the tolerance",
+                     "match surface: face " + name + ": " + miss.text(m_continuity) + " to the target, worst in " +
+                         miss.worst,
+                     places));
+  }
+
+  // Refuses a surface that folds over itself inside the face.
+  void refuse_folds(const Geom_BSplineSurface& surface) const {
+    BRepTopAdaptor_FClass2d inside(m_patch.face, 1.0e-9);
+    constexpr int kSteps = 60;
+    for (int i = 0; i <= kSteps; ++i) {
+      std::optional<gp_Vec> before;
+      for (int j = 0; j <= kSteps; ++j) {
+        const gp_Pnt2d uv(m_patch.u1 + (m_patch.u2 - m_patch.u1) * (i + 0.5) / (kSteps + 1),
+                          m_patch.v1 + (m_patch.v2 - m_patch.v1) * (j + 0.5) / (kSteps + 1));
+        if (inside.Perform(uv) != TopAbs_IN) {
+          before.reset();
+          continue;
+        }
+        gp_Pnt p;
+        gp_Vec du, dv;
+        surface.D1(uv.X(), uv.Y(), p, du, dv);
+        gp_Vec n = du.Crossed(dv);
+        const SurfacePoint old(m_patch.adaptor, uv.X(), uv.Y(), 1);
+        const double was = old.du().Crossed(old.dv()).Magnitude();
+        const bool flat = !(n.Magnitude() > 1.0e-3 * was) && old.regular();
+        if (n.Magnitude() > 0.0) {
+          n.Normalize();
+        }
+        if (flat || (before && before->Dot(n) < -0.2)) {
+          throw std::invalid_argument(placed_error(
+              "match surface: the face would fold over itself to meet the target; the edges lie too far apart or "
+              "turn too much",
+              "match surface: face " + named_face(m_body, m_f) + " folds over itself",
+              {face_place(named_face(m_body, m_f)), point_place(p)}));
+        }
+        before = n;
+      }
+    }
+  }
+
+  const Shape& m_body;
+  int m_f;
+  Continuity m_continuity;
+  int m_order;
+  Patch m_patch;
+  ChainCurve m_target;
+  SourceChain m_source;
+  Pairing m_pairing;
+  double m_size = 1.0;
+  double m_left = 1.0;
+  double m_feature = 1.0;
+  double m_low_u = 0.0, m_high_u = 0.0, m_low_v = 0.0, m_high_v = 0.0;
+  std::vector<Kept> m_kept;
+  std::vector<std::pair<double, double>> m_rest;
+  std::optional<gp_Pnt2d> m_corner;
+  mutable double m_moved = 0.0;
+  mutable int m_moved_edge = -1;
+};
+
+} // namespace
+
+TopoDS_Face matched_trimmed_face(const Shape& body, int f, const EdgeChain& target, Continuity continuity,
+                                 const MatchEdges& edges) {
+  return TrimmedMatch(body, f, target, continuity, edges).face();
+}
+
+} // namespace mitcad::geometry::detail

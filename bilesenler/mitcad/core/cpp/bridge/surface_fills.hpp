@@ -18,6 +18,7 @@ namespace mitcad::bridge {
 struct BlendEndData;
 struct BoundaryData;
 struct ChainData;
+struct MatchEdgesData;
 
 // geometry::blend_surface.
 std::shared_ptr<geometry::Shape> blend_surface(rust::Str feature, const ShapeList& bodies, const BlendEndData& from,
@@ -31,7 +32,8 @@ std::shared_ptr<geometry::Shape> boundary_surface(rust::Str feature, const Shape
                                                   rust::Slice<const BoundaryData> guides);
 // geometry::match_surface.
 std::shared_ptr<geometry::Shape> match_surface(const geometry::Shape& body, rust::Str face, const ShapeList& bodies,
-                                               const ChainData& target, std::uint8_t continuity);
+                                               const ChainData& target, std::uint8_t continuity,
+                                               const MatchEdgesData& edges);
 // geometry::fair_surface.
 std::shared_ptr<geometry::Shape> fair_surface(const geometry::Shape& body, rust::Slice<const rust::String> faces,
                                               double strength, std::uint32_t iterations, bool keep_edges,

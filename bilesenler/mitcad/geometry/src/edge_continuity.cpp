@@ -28,6 +28,7 @@
 #include <gp_Vec.hxx>
 
 #include "mitcad/geometry/input_check.hpp"
+#include "surface_contact.hpp"
 
 namespace mitcad::geometry {
 namespace {
@@ -104,6 +105,24 @@ public:
     return side;
   }
 
+  // How fast the normal curvature along `across` changes along it; none
+  // where the parametrisation is singular. Read a hair inside the face
+  // (`inward`), on its own side of a knot the edge runs along.
+  std::optional<double> rate(double t, const gp_Vec& across, const gp_Vec& inward) const {
+    const gp_Pnt2d uv = m_curve.Value(t);
+    const detail::SurfacePoint plain(m_surface, uv.X(), uv.Y(), 1);
+    if (!plain.regular()) {
+      return std::nullopt;
+    }
+    const gp_Pnt2d inside = uv.Translated(plain.parameters(inward));
+    const detail::SurfacePoint point(m_surface, inside.X(), inside.Y(), 3);
+    if (!point.regular()) {
+      return std::nullopt;
+    }
+    const double rate = point.rate(across);
+    return m_turned ? -rate : rate;
+  }
+
 private:
   BRepAdaptor_Surface m_surface;
   BRepAdaptor_Curve2d m_curve;
@@ -156,6 +175,9 @@ EdgeContinuity measure(const Shape& body, int index, int samples, double flat,
   }
   std::optional<Side> a;
   std::optional<Side> b;
+  // 1 where the first face lies to the left of the edge as its curve runs
+  // (seen against the face's normal), else -1.
+  double into_first = 1.0;
   try {
     if (found.sides == EdgeSides::Seam) {
       // Both sides of a closed face: its two curves on the surface.
@@ -165,6 +187,7 @@ EdgeContinuity measure(const Shape& body, int index, int samples, double flat,
       TopoDS_Edge reversed = edge;
       reversed.Orientation(TopAbs_REVERSED);
       a.emplace(face, forward, false);
+      into_first = face.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0;
       b.emplace(face, reversed, false);
     } else {
       const TopoDS_Face& face_a = body.face(faces[0]);
@@ -175,6 +198,7 @@ EdgeContinuity measure(const Shape& body, int index, int samples, double flat,
       const std::optional<TopAbs_Orientation> in_a = orientation_in(face_a, edge);
       const std::optional<TopAbs_Orientation> in_b = orientation_in(face_b, edge);
       const bool turn = in_a && in_b && *in_a == *in_b;
+      into_first = in_a && *in_a == TopAbs_REVERSED ? -1.0 : 1.0;
       a.emplace(face_a, edge, false);
       b.emplace(face_b, edge, turn);
     }
@@ -185,6 +209,7 @@ EdgeContinuity measure(const Shape& body, int index, int samples, double flat,
   }
   bool first_sample = true;
   bool first_curvature = true;
+  bool first_rate = true;
   for (int k = 0; k <= samples; ++k) {
     const double t = first + (last - first) * k / samples;
     gp_Pnt point;
@@ -238,8 +263,30 @@ EdgeContinuity measure(const Shape& body, int index, int samples, double flat,
         found.curvature_at = point;
       }
       first_curvature = false;
+      if (share <= tolerances.curvature) {
+        std::optional<double> ra;
+        std::optional<double> rb;
+        try {
+          const gp_Vec inward = across * (into_first * 1.0e-7 / flat);
+          ra = a->rate(t, across, inward);
+          rb = b->rate(t, across, -inward);
+        } catch (const Standard_Failure&) {
+          ra.reset();
+        }
+        if (ra && rb) {
+          const double apart = std::abs(*ra - *rb);
+          const double rate_share = apart / std::max({std::abs(*ra), std::abs(*rb), flat * flat});
+          if (first_rate || rate_share > found.rate_share) {
+            found.rate = apart;
+            found.rate_share = rate_share;
+            found.rate_at = point;
+          }
+          first_rate = false;
+        }
+      }
     }
   }
+  found.rate_measured = !first_rate;
   found.reached = continuity_class(found, tolerances);
   return found;
 }
@@ -276,7 +323,10 @@ ContinuityClass continuity_class(const EdgeContinuity& measured, const Continuit
   if (measured.curvature_share > tolerances.curvature) {
     return ContinuityClass::G1;
   }
-  return ContinuityClass::G2;
+  if (tolerances.rate < 0.0 || !measured.rate_measured || measured.rate_share > tolerances.rate) {
+    return ContinuityClass::G2;
+  }
+  return ContinuityClass::G3;
 }
 
 std::vector<EdgeContinuity> edge_continuity(const Shape& body, const std::vector<int>& edges, int samples,
