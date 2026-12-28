@@ -583,7 +583,10 @@ fn turn_fields(
             openings(&mut blend.to.openings);
         }
         FeatureDef::ExtendSurface(extend) => openings(&mut extend.openings),
-        FeatureDef::MatchSurface(surface) => openings(&mut surface.openings),
+        FeatureDef::MatchSurface(surface) => {
+            openings(&mut surface.openings);
+            openings(&mut surface.face_openings);
+        }
         FeatureDef::RuledSurface(ruled) => {
             openings(&mut ruled.openings);
             some(&mut ruled.direction);

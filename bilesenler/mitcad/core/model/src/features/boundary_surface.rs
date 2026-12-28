@@ -144,6 +144,7 @@ impl BoundaryCurveRef {
     }
 
     fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+        self.continuity.up_to_g2("a boundary surface")?;
         let kinds = usize::from(self.sketch.is_some())
             + usize::from(self.body.is_some())
             + usize::from(self.point.is_some());

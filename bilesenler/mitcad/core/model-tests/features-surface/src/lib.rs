@@ -46,3 +46,5 @@ mod thicken_hides_surface_3730_tests;
 // Split Body by a single plane keeps its pieces' ids across large size
 // edits (mitcad#3846).
 mod split_body_sides_3846_tests;
+// Match Surface on chosen edges and a part of them, G3 (mitcad#455).
+mod trimmed_match_tests;
