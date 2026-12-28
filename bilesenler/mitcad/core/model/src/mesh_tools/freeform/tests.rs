@@ -9,7 +9,6 @@ use mitcad_vec3::{add_scaled, cross, dot, norm, sub, unit};
 use super::super::synthetic::noisy_sphere;
 use super::super::{Point, TriangleMesh};
 use super::*;
-use crate::boundary::BoundaryCurve;
 
 /// An even number in 0..1 of a seed.
 fn chance(seed: u64) -> f64 {
@@ -252,7 +251,13 @@ fn torus_piece_saddle_wavy_and_folded_sheets() {
     assert!(exact <= 0.0012, "{exact}");
 
     let mesh = sampled(&wavy, even(100, 80));
-    let (f, exact) = fitted("wavy", &mesh, &automatic(0.005), &off_wavy);
+    // Only where the sheet is: laid over its mean plane, the surface goes on
+    // to the rectangle round its wavy sides.
+    let on_sheet = |p: Point| {
+        let inside = (0.0..=80.0).contains(&p[0]) && (0.0..=60.0).contains(&p[1]);
+        if inside { off_wavy(p) } else { 0.0 }
+    };
+    let (f, exact) = fitted("wavy", &mesh, &automatic(0.005), &on_sheet);
     assert_eq!((f.base, f.stop), (Base::Plane, Stop::Tolerance));
     assert!(exact <= 0.006, "{exact}");
     // More than the twelve control points the small fit stops at.
@@ -384,6 +389,17 @@ fn chosen_counts_are_kept_and_may_be_refined() {
         last = exact;
     }
     assert!(last < 0.001, "{last}");
+    // Untrimmed, the face is bounded by the surface's own borders.
+    let f = fit_freeform(&mesh, &automatic(0.01)).unwrap();
+    let body = f.boundary().unwrap();
+    assert_eq!((body.edges.len(), body.faces[0].loops.len()), (4, 1));
+    for (vertex, uv) in body
+        .vertices
+        .iter()
+        .zip([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    {
+        assert!(norm(sub(*vertex, f.net.at(uv)[0])) < 1e-9);
+    }
     let options = Options {
         counts: Some([10, 10]),
         ..automatic(0.005)

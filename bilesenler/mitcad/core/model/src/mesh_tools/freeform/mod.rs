@@ -28,7 +28,7 @@ use mitcad_vec3::{dot, norm, sub};
 pub use net::Net;
 
 use super::{Point, TriangleMesh, area_normal};
-use crate::boundary::{BoundaryBody, BoundaryFace, BoundarySurface};
+use crate::boundary::{BoundaryBody, BoundaryCurve, BoundaryEdge, BoundaryFace, BoundarySurface};
 use crate::sketch::bspline::DEGREE;
 
 /// The fewest and the most control points each way.
@@ -143,6 +143,9 @@ struct Cloud<'a> {
     points: &'a [Point],
     weights: Vec<f64>,
     edges: Vec<[u32; 2]>,
+    /// The least and the greatest u, and v, that a vertex starts at, and the
+    /// vertices there.
+    ends: [[(f64, Vec<u32>); 2]; 2],
     smoothing: f64,
 }
 
@@ -183,7 +186,7 @@ impl Cloud<'_> {
             let sum: f64 = signed.iter().map(|d| d * d).sum();
             if best.as_ref().is_none_or(|b| largest < b.largest) {
                 best = Some(State {
-                    net,
+                    net: net.clone(),
                     uv: uv.clone(),
                     signed,
                     largest,
@@ -194,6 +197,24 @@ impl Cloud<'_> {
                 break;
             }
             before = sum;
+            // The next surface ends where the region does: the vertices
+            // that began at an end of the parameters stay there on the whole.
+            for (p, t) in self.points.iter().zip(&mut uv) {
+                *t = net.past_the_end(*p, *t);
+            }
+            for (k, ends) in self.ends.iter().enumerate() {
+                let [low, high] = [0, 1].map(|e| {
+                    let of = &ends[e].1;
+                    of.iter().map(|v| uv[*v as usize][k]).sum::<f64>() / of.len() as f64
+                });
+                let (from, to) = (ends[0].0, ends[1].0);
+                if high - low < 0.5 * (to - from) {
+                    continue;
+                }
+                for t in &mut uv {
+                    t[k] = from + (t[k] - low) * (to - from) / (high - low);
+                }
+            }
         }
         best
     }
@@ -292,10 +313,21 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
                 .map(move |b| [a as u32, *b])
         })
         .collect();
+    let ends = [0, 1].map(|k| {
+        let low = uv.iter().map(|t| t[k]).fold(f64::INFINITY, f64::min);
+        let high = uv.iter().map(|t| t[k]).fold(f64::NEG_INFINITY, f64::max);
+        [low, high].map(|end| {
+            let at = (0..uv.len() as u32)
+                .filter(|v| (uv[*v as usize][k] - end).abs() < 1e-6)
+                .collect();
+            (end, at)
+        })
+    });
     let cloud = Cloud {
         points: &points,
         weights,
         edges,
+        ends,
         smoothing: options.smoothing,
     };
 
@@ -446,17 +478,6 @@ impl Freeform {
     /// The surface body's boundary: one face, the whole surface or trimmed
     /// to the region's border.
     pub fn boundary(&self) -> Result<BoundaryBody, String> {
-        let mut body = match &self.border {
-            Some(border) => border.body.clone(),
-            None => BoundaryBody {
-                faces: vec![BoundaryFace {
-                    surface: 0,
-                    reversed: false,
-                    loops: Vec::new(),
-                }],
-                ..BoundaryBody::default()
-            },
-        };
         let distinct = |k: usize| -> (Vec<f64>, Vec<u32>) {
             let full = &self.net.knots[k];
             let inner = &full[DEGREE..full.len() - DEGREE];
@@ -467,6 +488,51 @@ impl Freeform {
         };
         let (u_knots, u_multiplicities) = distinct(0);
         let (v_knots, v_multiplicities) = distinct(1);
+        let mut body = match &self.border {
+            Some(border) => border.body.clone(),
+            // The surface's own four borders: a face without edges would
+            // count as closed.
+            None => {
+                let [nu, nv] = self.net.counts;
+                let along_u = |j: usize| (0..nu).map(|i| i * nv + j).collect::<Vec<_>>();
+                let along_v = |i: usize| (0..nv).map(|j| i * nv + j).collect::<Vec<_>>();
+                let sides = [
+                    (along_u(0), [0, 1], &u_knots, &u_multiplicities),
+                    (along_v(nu - 1), [1, 2], &v_knots, &v_multiplicities),
+                    (along_u(nv - 1), [3, 2], &u_knots, &u_multiplicities),
+                    (along_v(0), [0, 3], &v_knots, &v_multiplicities),
+                ];
+                let pole = |k: usize| self.net.poles[k];
+                BoundaryBody {
+                    vertices: [0, (nu - 1) * nv, nu * nv - 1, nv - 1].map(pole).to_vec(),
+                    curves: sides
+                        .iter()
+                        .map(|(poles, _, knots, multiplicities)| BoundaryCurve::BSpline {
+                            degree: DEGREE as u32,
+                            knots: (*knots).clone(),
+                            multiplicities: (*multiplicities).clone(),
+                            poles: poles.iter().map(|k| pole(*k)).collect(),
+                            weights: Vec::new(),
+                        })
+                        .collect(),
+                    edges: sides
+                        .iter()
+                        .enumerate()
+                        .map(|(curve, (_, vertices, ..))| BoundaryEdge {
+                            curve,
+                            range: [0.0, 1.0],
+                            vertices: *vertices,
+                        })
+                        .collect(),
+                    faces: vec![BoundaryFace {
+                        surface: 0,
+                        reversed: false,
+                        loops: vec![vec![(0, true), (1, true), (2, false), (3, false)]],
+                    }],
+                    ..BoundaryBody::default()
+                }
+            }
+        };
         body.surfaces = vec![BoundarySurface::BSpline {
             u_degree: DEGREE as u32,
             v_degree: DEGREE as u32,
