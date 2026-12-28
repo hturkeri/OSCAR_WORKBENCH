@@ -1,0 +1,15 @@
+[
+  {"comment": "The design of cli.edit_surface reopened: the edited tube as saved, x from -15 to 18, V = pi 15^2 20; then h = 30 and the middle row moved 4 mm: x to 17, V = pi 15^2 30."},
+  {"expect": {"feature": "EditSurface1", "status": "ok"}},
+  {"expect": {"feature": "F6", "status": "ok", "body": "F2.b0", "volume": 14137.166941154069, "tolerance": 1e-6}},
+  {"expect": {"body": "F2.b0", "min": [-15, -15, 0], "max": [18, 15, 20], "tolerance": 1e-3}},
+  {"expect": {"query": {"query": "feature", "uid": "F3"}, "result": {"def": {"net": [6, 5],
+    "rebuild": {"v_degree": 3, "v_patches": 2}, "locks": {"v_start": "g1", "v_end": "g0"}}}}},
+  {"cmd": "set_parameter", "name": "h", "value": 30},
+  {"cmd": "edit_feature", "uid": "F3", "def": {"type": "edit_surface", "body": "F2.b0", "net": [6, 5],
+    "rebuild": {"v_degree": 3, "v_patches": 2}, "moves": [{"v": 2, "offset": [4, 0, 0]}],
+    "locks": {"v_start": "g1", "v_end": "g0"}}},
+  {"expect": {"feature": "EditSurface1", "status": "ok"}},
+  {"expect": {"feature": "F6", "status": "ok", "body": "F2.b0", "volume": 21205.750411731104, "tolerance": 1e-6}},
+  {"expect": {"body": "F2.b0", "min": [-15, -15, 0], "max": [17, 15, 30], "tolerance": 1e-3}}
+]
