@@ -8714,6 +8714,10 @@ less, the direction mode without `direction`, the angle mode without
 `angle`, a direction of no length; the kernel fails edges that branch
 (three at a vertex) and an edge between two faces without `face`.
 
+A width and an angle that change along the edges (`distance_law`,
+`angle_law`) and a strip on both sides (`both_sides`): [Laws of
+ruled_surface](commands.md#laws-of-ruled_surface).
+
 ### extend_surface
 
 ```json

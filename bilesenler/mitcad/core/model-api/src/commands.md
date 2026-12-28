@@ -46133,3 +46133,132 @@ Code: `geometry/include/mitcad/geometry/surface_poles.hpp`
 (`geometry/tests/test_surface_poles.cpp`),
 `core/model-tests/features-surface/src/surface_poles_tests.rs`,
 `cli.edit_surface`, `cli.rebuild_surface`.
+
+## Laws, Variable Offset and Section Surface
+
+A **law** is a value that changes along something: given at two positions
+or more, from 0 to 1 and in increasing order, and running between them.
+
+```json
+{"points": [{"at": 0, "value": "5 mm"}, {"at": 0.4, "value": "w"}, {"at": 1, "value": 2}],
+ "between": "smooth"}
+```
+
+`at` is a number; `value` is a value of the feature as any other (a number,
+an expression, a parameter). `between` is `linear` (the default: in
+proportion) or `smooth` (3 x^2 - 2 x^3, level at every position). Before
+the first position and after the last the value stays.
+
+### Laws of ruled_surface
+
+```json
+{"type": "ruled_surface", "body": "F2.b0", "edges": ["E{…|…}"], "mode": "angle",
+ "distance_law": {"points": [{"at": 0, "value": 4}, {"at": 1, "value": 10}]},
+ "angle_law": {"points": [{"at": 0, "value": "0 deg"}, {"at": 1, "value": "90 deg"}], "between": "smooth"},
+ "reverse_laws": false, "both_sides": true}
+```
+
+[ruled_surface](commands-2.md#ruled_surface) takes `distance_law` in place
+of `distance` and, in the `angle` mode, `angle_law` in place of `angle`.
+The positions are shares of the length of each chain of edges, corners
+included: a law runs on over them. A chain runs with the face beside it on
+its left, seen against that face's normal; a closed one from the start of
+its first edge in `edges`; `reverse_laws` counts from the other end. With
+`both_sides` a second strip lies opposite the first, each of its lines the
+other's continued: faces `<feature>:opposite(<edge>)` and
+`<feature>:opposite_corner(<vertex>)`.
+
+The strip's lines are straight, each as long, square to the edges, as the
+law says there. Neighbouring strips share their edge. At a mitred corner
+the lines lean along the edges to meet at the corner's bisector, which
+changes neither the width nor the angle; where the faces beside the two
+edges differ at the corner, both change near it, within twice the width.
+A face ends where a `linear` law bends. The strip is within 0.0001 mm of
+its lines.
+
+Refused: both a value and its law, or neither; an `angle_law` in another
+mode; `reverse_laws` without a law; fewer than two positions, positions
+out of order or outside 0 to 1; a width of 0 or less; a closed chain whose
+law is not the same at 0 and at 1; a strip that folds over itself (wider
+than the edges' curve inwards). Without the new fields the feature is made
+as before.
+
+### variable_offset
+
+```json
+{"type": "variable_offset", "body": "F2.b0", "face": "F2:end(r{…})",
+ "corners": {"u0v0": 1, "u1v0": 2, "u0v1": -1, "u1v1": "t", "between": "smooth"}}
+{"type": "variable_offset", "body": "F2.b0", "face": "F2:end(r{…})", "along": "v",
+ "law": {"points": [{"at": 0, "value": 1}, {"at": 1, "value": 3}]}}
+```
+
+A new surface body: a face of a solid or a surface body (`face`; the
+body's only face without it) with every point moved along the face's
+normal by the distance there, against it where negative. The distances are
+given at the four `corners` of the face's range in its parameters U and V
+(`u0v0` the least of both, `u1v0` the greatest U and the least V, …), in
+proportion between them along U and V or `smooth` (level at the sides); or
+as a `law` `along` `u` (the default) or `v`, the same all across. The
+range is the box round the face's trims. The face keeps its trims: the
+same curves in its parameters. Its name is `<feature>:offset(<face>)`, in
+pieces (`#k`) where a linear law bends. The body is not changed.
+
+The surface is within 0.0001 mm of the distances, measured between the
+places it is fitted through. Refused in words: both or neither of
+`corners` and `law`; `along` with `corners`; a distance as large as the
+radius the face is curved with on that side; different distances where the
+face closes on itself (a whole tube along its round) or along a side that
+is one point (a sphere's pole); a face with a crease.
+
+### section_surface
+
+```json
+{"type": "section_surface", "shape": "arc", "spine": {"sketch": "F1", "curves": ["c1"], "chain": true},
+ "start": {"body": "F2.b0", "edges": ["E{…|…}"]}, "end": {"sketch": "F3", "curves": ["c2"]},
+ "radius": 12, "flip": false}
+{"type": "section_surface", "shape": "conic", "spine": {…}, "start": {…}, "end": {…}, "apex": {…}, "rho": 0.4}
+```
+
+A new surface body whose section in every plane square to the `spine` runs
+from the `start` to the `end` guide. The spine and the guides are chains
+as a [boundary_surface](commands-2.md#boundary_surface)'s curves: sketch
+curves (`sketch`, `curves`, `chain`), planar or 3D, or a body's edges
+(`body`, `edges`, `openings`, `face`); no points, `portions` or
+`continuity`. The `shape` of the sections:
+
+- `line`: straight;
+- `arc`: through a third guide `middle`, or of a `radius` (more than 0),
+  the shorter arc; `flip` the one that bulges to the other side;
+- `conic`: two of the `apex` guide (where the tangents at both ends meet),
+  the `shoulder` guide and `rho` (more than 0, less than 1: below 0.5 an
+  ellipse, 0.5 a parabola, above a hyperbola). With an apex the conic runs
+  through the shoulder; with `rho` the shoulder is its point farthest from
+  the line between its ends;
+- `cubic`: `start` and `end` are edges of a body, and the section leaves
+  each tangent to the face beside it (`face` where an edge lies between
+  two), each end pulled by a third of the distance between the guides.
+
+The guides may run on past the spine's ends, either way round. The
+surface's faces are `<feature>:section`, split (`#k`) where the spine's
+curvature jumps (a line into an arc) or a guide has a corner; none of the
+bodies is changed. The surface is within 0.0001 mm of its sections,
+measured between the places it is fitted through.
+
+Refused in words: a guide that ends before the spine, turns back or runs
+along a section's plane; a spine with a corner; guides that meet; sections
+that cross each other (on the inside of the spine's bend, farther from it
+than its radius); a middle guide in line with the others but not between
+them; a radius less than half the distance between the guides (the least
+one is named); an apex in line with the guides; a shoulder outside the
+triangle of the ends and the apex; fields of another shape.
+
+Code: `geometry/include/mitcad/geometry/law.hpp`, `variable_offset.hpp`,
+`section_surface.hpp` (`geometry/src/law_extension.cpp`,
+`variable_offset.cpp`, `section_surface.cpp`, `surface_fit.cpp`),
+`core/ffi/src/kernel/surface_laws.rs`, `core/cpp/bridge/surface_laws.cpp`,
+`core/model-base/src/surface_laws.rs`,
+`core/model/src/features/ruled_surface.rs`, `variable_offset.rs`,
+`section_surface.rs`. Tests: `geometry.law_extension`,
+`geometry.variable_offset`, `geometry.section_surface`,
+`core/model-tests/features-surface/src/surface_laws_tests.rs`,
+`cli.law_extension`, `cli.variable_offset`, `cli.section_surface`.

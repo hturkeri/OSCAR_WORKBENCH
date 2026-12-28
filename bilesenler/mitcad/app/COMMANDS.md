@@ -330,8 +330,8 @@ SURFACE tab (`registerSurfaceCommands` in `SurfaceCommands.cpp`), CREATE:
 |---|---|
 | `sketch` | Create Sketch (a second place) |
 | `profiles` | Surface Extrude, Surface Revolve, Surface Sweep, Surface Loft, Surface Helix |
-| `edges` | Patch, Ruled Surface, Boundary Surface, Blend Surface |
-| `offset` | Offset Surface |
+| `edges` | Patch, Ruled Surface, Boundary Surface, Blend Surface, Section Surface |
+| `offset` | Offset Surface, Variable Offset |
 
 Buttons: Create Sketch, Surface Extrude, Patch. MODIFY:
 
@@ -38669,3 +38669,44 @@ panel (`editRefusal`).
 
 Code: `app/commands/SurfacePoleCommands.cpp`,
 `app/MainWindowSurfacePoles.cpp`.
+
+## Laws, Variable Offset and Section Surface
+
+In the SURFACE tab's CREATE menu ([the
+features](../core/model-api/src/commands.md#laws-variable-offset-and-section-surface)).
+
+**A law in a panel** is a list of positions, each a share from 0 to 1 with
+its value, and *Between* (Linear, Smooth). A new list has a row at 0 and
+one at 1; the rows may be in any order, a position given twice is refused.
+
+**Ruled Surface** (`surface.ruled`) has *Distance Changes Along the Edges*
+and, with Direction Angle, *Angle Changes Along the Edges*: each shows a
+law in place of the value. *Positions From the Other End* counts them from
+the edges' other end. *Both Sides* makes a second strip opposite the first.
+
+**Variable Offset** (`surface.variable_offset`, `variable-offset`; after
+Offset Surface):
+
+| Input | |
+|---|---|
+| Face | one face of a solid or a surface body |
+| Distances | At the Corners, Along U, Along V |
+| U Start, V Start … U End, V End | the distances at the corners, with *Between* |
+| Distances Along the Face | a law (Along U, Along V) |
+
+**Section Surface** (`surface.section`, `section-surface`; after Blend
+Surface):
+
+| Input | |
+|---|---|
+| Sections | Lines, Arcs, Conics, Cubics |
+| Spine, Start Guide, End Guide | curves of one sketch or edges of one body each |
+| Face Beside the Start, Face Beside the End | Cubics: for edges between two faces |
+| Arcs By | Middle Guide, or Radius with Flip |
+| Conics By | Apex and Rho, Apex and Shoulder, Shoulder and Rho |
+| Chain Selection | the curves joined to the selected ones, for every sketch curve |
+
+Features that name no face (the body's only one) or whose curves chain
+differently open in no panel.
+
+Code: `app/commands/SurfaceLawCommands.cpp`, `app/commands/SurfaceLaws.hpp`.
