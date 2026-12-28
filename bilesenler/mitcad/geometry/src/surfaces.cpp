@@ -743,6 +743,15 @@ ShapePtr thick_solid(const std::string& feature, const Shape& sheet, double wall
                                "more tightly curved than the thickness, or the faces meet at an "
                                "inside corner the wall crosses)");
     }
+    // Edges between the pieces of a split face (split_at_creases) come
+    // without the flag that their curves run over one range, which they
+    // do; the check takes that for an error.
+    for (TopExp_Explorer it(maker->Shape(), TopAbs_EDGE); it.More(); it.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+      if (!BRep_Tool::SameRange(edge)) {
+        BRepLib::SameRange(edge);
+      }
+    }
     // Faces meeting at a crease that fades into a tangency along their
     // edge (a die formed transition's bands, sharp at a rectangle's corner
     // and smooth at the circle, mitcad#2584): the extended faces' walls
@@ -914,9 +923,13 @@ std::vector<ShapePtr> connected_parts(const Shape& sheet) {
 ShapePtr thick_part(const std::string& feature, const Shape& sheet, double thickness, bool symmetric) {
   if (!symmetric) {
     // Faces C0 by their knots alone made smooth (mitcad#2584); the
-    // offset refuses C0 faces.
+    // offset refuses C0 faces. Those that stay C0 (a tube as a B-spline
+    // surface with weights, Edit Surface's) in pieces, which keep their
+    // names.
     const ShapePtr smooth = on_own_ranges(sheet, true);
-    return thick_solid(feature, smooth ? *smooth : sheet, thickness);
+    const Shape& ranged = smooth ? *smooth : sheet;
+    const ShapePtr pieces = split_at_creases(ranged);
+    return thick_solid(feature, pieces ? *pieces : ranged, thickness);
   }
   // Half the wall behind the faces, then the whole wall from there.
   const double half = std::abs(thickness) / 2;

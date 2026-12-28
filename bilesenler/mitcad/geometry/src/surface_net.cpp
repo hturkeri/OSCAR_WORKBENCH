@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -25,6 +26,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <gp_Vec.hxx>
+#include <gp_Vec2d.hxx>
 
 #include "util.hpp"
 
@@ -79,6 +81,20 @@ std::vector<double> knots_of(const NCollection_Array1<double>& knots) {
 
 std::vector<int> multiplicities_of(const NCollection_Array1<int>& mults) {
   return std::vector<int>(mults.begin(), mults.end());
+}
+
+// Whether the weights change along u (or v). (OCCT's IsURational and
+// IsVRational tell the weights of the other direction apart.)
+bool weighted(const Geom_BSplineSurface& net, bool along_u) {
+  for (int i = 1; i <= net.NbUPoles(); ++i) {
+    for (int j = 1; j <= net.NbVPoles(); ++j) {
+      const double first = along_u ? net.Weight(1, j) : net.Weight(i, 1);
+      if (std::abs(net.Weight(i, j) - first) > 1.0e-12 * first) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 double net_size(const Geom_BSplineSurface& net) {
@@ -446,22 +462,48 @@ Fit fit_of(const Way& way) {
 }
 
 // One direction of the net rebuilt with `degree` and `spans` (0: its own).
-Way way_of(const Geom_BSplineSurface& net, bool u, int degree, int spans, bool mapped) {
+// More patches split the longest of the net's own, which keeps its curves
+// exactly, where the net is one smooth polynomial spline; else, and for
+// fewer patches, they are even and smooth across.
+Way way_of(const Geom_BSplineSurface& net, bool u, int degree, int spans) {
   const int own = u ? net.UDegree() : net.VDegree();
   const std::vector<double> knots = knots_of(u ? net.UKnots() : net.VKnots());
   const std::vector<int> mults = multiplicities_of(u ? net.UMultiplicities() : net.VMultiplicities());
   Way way;
   way.degree = degree > 0 ? degree : own;
   way.periodic = u ? net.IsUPeriodic() : net.IsVPeriodic();
-  way.exact = way.degree >= own;
   // As smooth at the net's own knots as it is there.
   const auto carried = [&](int m) { return std::clamp(way.degree - own + m, 1, way.degree); };
-  const std::size_t last = knots.size() - 1;
-  if (spans <= 0 || spans == static_cast<int>(last)) {
+  const int patches = static_cast<int>(knots.size()) - 1;
+  const bool smooth = !weighted(net, u) && std::all_of(mults.begin() + (way.periodic ? 0 : 1), mults.end() - 1,
+                                                       [](int m) { return m == 1; });
+  if (spans <= 0 || spans == patches) {
+    way.exact = way.degree >= own;
     way.knots = knots;
     for (const int m : mults) {
       way.mults.push_back(carried(m));
     }
+  } else if (spans > patches && way.degree >= own && smooth) {
+    way.exact = true;
+    std::vector<int> pieces(static_cast<std::size_t>(patches), 1);
+    for (int k = patches; k < spans; ++k) {
+      std::size_t longest = 0;
+      const auto length = [&](std::size_t i) { return (knots[i + 1] - knots[i]) / pieces[i]; };
+      for (std::size_t i = 1; i < pieces.size(); ++i) {
+        if (length(i) > length(longest) * (1.0 + 1.0e-9)) {
+          longest = i;
+        }
+      }
+      ++pieces[longest];
+    }
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      for (int k = 0; k < pieces[i]; ++k) {
+        way.knots.push_back(k == 0 ? knots[i] : knots[i] + (knots[i + 1] - knots[i]) * k / pieces[i]);
+        way.mults.push_back(k == 0 ? carried(mults[i]) : 1);
+      }
+    }
+    way.knots.push_back(knots.back());
+    way.mults.push_back(carried(mults.back()));
   } else {
     const double a = knots.front();
     const double b = knots.back();
@@ -469,32 +511,11 @@ Way way_of(const Geom_BSplineSurface& net, bool u, int degree, int spans, bool m
       way.knots.push_back(i == spans ? b : a + (b - a) * i / spans);
       way.mults.push_back(1);
     }
-    std::vector<int> found(static_cast<std::size_t>(spans) + 1, 0);
-    bool nested = true;
-    for (std::size_t k = 0; k <= last; ++k) {
-      const double at = (knots[k] - a) / (b - a) * spans;
-      const double nearest = std::round(at);
-      if (std::abs(at - nearest) > 1.0e-9 * spans) {
-        nested = false;
-        break;
-      }
-      found[static_cast<std::size_t>(nearest)] = carried(mults[k]);
-      way.knots[static_cast<std::size_t>(nearest)] = knots[k];
-    }
-    way.exact = way.exact && nested;
-    if (way.exact) {
-      for (std::size_t i = 0; i < found.size(); ++i) {
-        way.mults[i] = std::max(1, found[i]);
-      }
-    }
   }
   if (!way.periodic) {
     way.mults.front() = way.degree + 1;
     way.mults.back() = way.degree + 1;
   }
-  // The net's parameters are not the source's: the fit in the source's
-  // parameters is not the same space of curves.
-  way.exact = way.exact && !mapped;
   return way;
 }
 
@@ -737,6 +758,48 @@ double distance_from(const Geom_Surface& surface, const gp_Pnt& p, double u, dou
   return best;
 }
 
+// The largest distance of the face's edges on `net` from where they were:
+// the face can lie on its old surface and its edges slide along it.
+double edge_deviation(const TopoDS_Face& face, const FaceNet& net) {
+  double worst = 0.0;
+  const TopoDS_Face forward = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
+  for (TopExp_Explorer it(forward, TopAbs_EDGE); it.More(); it.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+    if (BRep_Tool::Degenerated(edge) || BRep_Tool::IsClosed(edge, forward)) {
+      continue;
+    }
+    double first = 0.0;
+    double last = 0.0;
+    const occ::handle<Geom2d_Curve> trim = BRep_Tool::CurveOnSurface(edge, forward, first, last);
+    constexpr int kSteps = 240;
+    for (int i = 0; i <= kSteps; ++i) {
+      double t = first + (last - first) * i / kSteps;
+      const gp_Pnt2d at = net.map(trim->Value(t));
+      const gp_Pnt p = net.net->Value(at.X(), at.Y());
+      // The nearest point of the old edge, from the same parameter on.
+      double best = std::numeric_limits<double>::infinity();
+      for (int round = 0; round < 12; ++round) {
+        gp_Pnt2d uv;
+        gp_Vec2d along;
+        trim->D1(t, uv, along);
+        gp_Pnt was;
+        gp_Vec du, dv;
+        net.source->D1(uv.X(), uv.Y(), was, du, dv);
+        const double distance = was.Distance(p);
+        const bool nearer = distance < best * (1.0 - 1.0e-6);
+        best = std::min(best, distance);
+        const gp_Vec slope = du * along.X() + dv * along.Y();
+        if (!nearer || slope.SquareMagnitude() <= 0.0) {
+          break;
+        }
+        t = std::clamp(t + gp_Vec(was, p).Dot(slope) / slope.SquareMagnitude(), first, last);
+      }
+      worst = std::max(worst, best);
+    }
+  }
+  return worst;
+}
+
 } // namespace
 
 gp_Pnt2d ParameterMap::operator()(const gp_Pnt2d& uv) const {
@@ -846,7 +909,7 @@ FaceNet face_net(const TopoDS_Face& face) {
   double best = map_error(*surface, *net, out.map, out.u1, out.u2, out.v1, out.v2);
   if (best > same && !own_net) {
     for (const auto& [u, v] : {std::pair(true, false), std::pair(false, true), std::pair(true, true)}) {
-      if ((u && !net->IsURational()) || (v && !net->IsVRational())) {
+      if ((u && !weighted(*net, true)) || (v && !weighted(*net, false))) {
         continue;
       }
       ParameterMap map = out.map;
@@ -903,8 +966,8 @@ Refit refit(const FaceNet& face, const NetFit& fit, const BorderHolds& holds) {
   }
   Refit out;
   out.face = face;
-  Way u = way_of(*face.net, true, fit.u_degree, fit.u_spans, false);
-  Way v = way_of(*face.net, false, fit.v_degree, fit.v_spans, false);
+  Way u = way_of(*face.net, true, fit.u_degree, fit.u_spans);
+  Way v = way_of(*face.net, false, fit.v_degree, fit.v_spans);
   if (u.exact && v.exact) {
     // The same surface: degrees raised, knots inserted, weights kept.
     const occ::handle<Geom_BSplineSurface> net = occ::down_cast<Geom_BSplineSurface>(face.net->Copy());
@@ -929,8 +992,8 @@ Refit refit(const FaceNet& face, const NetFit& fit, const BorderHolds& holds) {
     out.exact = true;
     return out;
   }
-  u.exact = u.exact && !face.map.u_angular && !face.net->IsURational();
-  v.exact = v.exact && !face.map.v_angular && !face.net->IsVRational();
+  u.exact = u.exact && !face.map.u_angular && !weighted(*face.net, true);
+  v.exact = v.exact && !face.map.v_angular && !weighted(*face.net, false);
   const std::array<bool, 4> points = collapsed_sides(*face.net);
   std::array<bool, 2> open_seam{};
   for (const bool along_u : {true, false}) {
@@ -1077,7 +1140,7 @@ double largest_deviation(const TopoDS_Face& face, const FaceNet& net) {
     }
     worst = std::max(worst, at.value);
   }
-  return worst;
+  return std::max(worst, edge_deviation(face, net));
 }
 
 } // namespace mitcad::geometry::detail

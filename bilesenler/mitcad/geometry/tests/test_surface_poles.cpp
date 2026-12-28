@@ -33,11 +33,15 @@
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomLProp_SLProps.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_SphericalSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
 #include <Geom_ToroidalSurface.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
@@ -51,6 +55,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Wire.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2d.hxx>
 #include <gp_Ax3.hxx>
 
@@ -108,6 +113,26 @@ occ::handle<Geom_BSplineSurface> wave() {
   NCollection_Array1<int> mv(1, 3);
   mv(1) = 4, mv(2) = 1, mv(3) = 4;
   return new Geom_BSplineSurface(poles, ku, kv, mu, mv, 3, 3);
+}
+
+// A freely curved Bezier surface of degree 6 by 5 over the same place.
+g::ShapePtr swell_sheet() {
+  NCollection_Array2<gp_Pnt> poles(1, 7, 1, 6);
+  for (int i = 1; i <= 7; ++i) {
+    for (int j = 1; j <= 6; ++j) {
+      const double x = 10.0 * (i - 1);
+      const double y = 8.0 * (j - 1);
+      poles(i, j) = gp_Pnt(x + 0.8 * std::sin(j), y + 0.5 * std::cos(2.0 * i),
+                           14.0 * std::sin(x / 14.0) * std::cos(y / 13.0) + 0.02 * x * y / 10.0);
+    }
+  }
+  NCollection_Array1<double> knots(1, 2);
+  knots(1) = 0.0, knots(2) = 1.0;
+  NCollection_Array1<int> mu(1, 2);
+  mu(1) = 7, mu(2) = 7;
+  NCollection_Array1<int> mv(1, 2);
+  mv(1) = 6, mv(2) = 6;
+  return sheet_of(new Geom_BSplineSurface(poles, knots, knots, mu, mv, 6, 5), 0.0, 1.0, 0.0, 1.0);
 }
 
 g::ShapePtr wave_sheet() { return sheet_of(wave(), 0.0, 3.0, 0.0, 2.0); }
@@ -397,6 +422,41 @@ void test_the_net_of_a_freeform_face_is_its_own() {
   CHECK(pole_gap(trimmed, poles) == 0.0);
 }
 
+occ::handle<Geom_Curve> moved_curve(const occ::handle<Geom_Curve>& curve, const gp_Vec& by) {
+  // In the plane y = 0, so that turned about Z it does not cross itself.
+  const occ::handle<Geom_BSplineCurve> flat = occ::down_cast<Geom_BSplineCurve>(curve->Translated(by));
+  for (int i = 1; i <= flat->NbPoles(); ++i) {
+    const gp_Pnt p = flat->Pole(i);
+    flat->SetPole(i, gp_Pnt(p.X(), 0.0, p.Z()));
+  }
+  return flat;
+}
+
+void test_the_nets_of_swept_and_offset_faces() {
+  // A freeform outline turned about Z, and the wave 2 mm off.
+  const occ::handle<Geom_Surface> turned =
+      new Geom_SurfaceOfRevolution(moved_curve(wave()->VIso(1.0), gp_Vec(20, 0, 0)), gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)));
+  const occ::handle<Geom_Surface> offset = new Geom_OffsetSurface(wave(), 2.0);
+  const occ::handle<Geom_Surface> swept = new Geom_SurfaceOfLinearExtrusion(wave()->UIso(1.0), gp_Dir(1, 0, 0.2));
+  const std::array<g::ShapePtr, 3> sheets{sheet_of(turned, 0.2, 1.9, 0.0, 3.0), sheet_of(offset, 0.0, 3.0, 0.0, 2.0),
+                                          sheet_of(swept, 0.0, 2.0, 0.0, 30.0)};
+  for (std::size_t i = 0; i < sheets.size(); ++i) {
+    const g::SurfacePoles net = g::surface_poles(*sheets[i], "", {});
+    const g::ShapePtr lifted =
+        g::edit_surface(*sheets[i], "", edit_of(*sheets[i], {move(net.u_count - 1, -1, gp_Vec(0, 0, 3))}));
+    CHECK(valid(*lifted));
+    // The row across stays, so does the face there.
+    const g::RebuiltSurface higher =
+        g::rebuild_surface(*sheets[i], "", {}, BorderHold::Free, {});
+    CHECK(higher.exact);
+    const double off = distance(face_of(*higher.body), face_of(*sheets[i]), 25);
+    std::printf("%s face: net %d by %d, told %.2e mm off, measured %.2e mm\n",
+                i == 0 ? "turned" : i == 1 ? "offset" : "swept", net.u_count, net.v_count, net.deviation, off);
+    CHECK(off <= (i == 1 ? 5e-4 : 1e-9));
+    CHECK(i == 1 ? net.deviation <= 5e-4 : net.deviation == 0.0);
+  }
+}
+
 // --- Edit
 
 void test_a_control_point_of_a_plane_lifts_a_known_bump() {
@@ -681,7 +741,8 @@ void test_raising_the_degree_is_exact() {
 }
 
 void check_deviation(const char* what, const g::Shape& was, const g::RebuiltSurface& is, double most) {
-  const double measured = distance(face_of(*is.body), face_of(was), 60);
+  const double measured = std::max(distance(face_of(*is.body), face_of(was), 60),
+                                   border(face_of(*is.body), face_of(was), everywhere).gap);
   std::printf("%s: %d by %d control points, reported %.3e mm, measured %.3e mm\n", what, is.u_count, is.v_count,
               is.deviation, measured);
   CHECK(!is.exact);
@@ -695,11 +756,11 @@ void check_deviation(const char* what, const g::Shape& was, const g::RebuiltSurf
 void test_analytic_faces_are_refitted_without_weights() {
   const g::ShapePtr tube =
       sheet_of(new Geom_CylindricalSurface(gp_Ax3(), 20.0), 0.0, 2.0 * kPi, 0.0, 30.0);
-  const g::RebuiltSurface round = g::rebuild_surface(*tube, "", net_fit(3, 1, 12, 1), BorderHold::G1, {});
+  const g::RebuiltSurface round = g::rebuild_surface(*tube, "", net_fit(3, 1, 16, 1), BorderHold::G1, {});
   check_deviation("cylinder", *tube, round, 1e-2);
   check_usable(round.body, "a refitted tube");
   const g::SurfacePoles net = g::surface_poles(*round.body, "", {});
-  CHECK(net.u_closed && !net.rational && net.u_degree == 3 && net.u_count == 12);
+  CHECK(net.u_closed && !net.rational && net.u_degree == 3 && net.u_count == 16);
   const Border kept = border(face_of(*tube), face_of(*round.body), everywhere);
   std::printf("cylinder borders: %.2e mm, %.2e deg\n", kept.gap, kept.angle);
   CHECK(kept.gap <= kGap && kept.angle <= kAngle);
@@ -734,18 +795,25 @@ void test_analytic_faces_are_refitted_without_weights() {
 void test_a_freeform_face_is_refitted_within_a_tolerance_or_refused() {
   const g::ShapePtr sheet = wave_sheet();
   const g::RebuiltSurface free = g::rebuild_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::Free, {});
-  check_deviation("wave with one patch", *sheet, free, 2.0);
+  check_deviation("wave with one patch", *sheet, free, 3.0);
   check_usable(free.body, "a wave with one patch");
   CHECK(free.u_count == 4 && free.v_count == 4);
   CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::Free, 0.001); },
                     "more than the tolerance of 0.001 mm"));
   CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::G0, {}); },
                     "would leave its borders"));
-  // Enough patches keep the borders with their tangents.
-  const g::RebuiltSurface kept = g::rebuild_surface(*sheet, "", net_fit(5, 5, 11, 7), BorderHold::G1, 0.01);
-  check_deviation("wave with 11 by 7 patches", *sheet, kept, 0.01);
-  check_usable(kept.body, "a wave with 11 by 7 patches");
-  const Border sides = border(face_of(*sheet), face_of(*kept.body), everywhere);
+  // More patches than its own split them: the same surface.
+  const g::RebuiltSurface split = g::rebuild_surface(*sheet, "", net_fit(0, 0, 11, 7), BorderHold::G2, 1e-6);
+  CHECK(split.exact && split.u_count == 14 && split.v_count == 10);
+  const double same = distance(face_of(*split.body), face_of(*sheet));
+  std::printf("wave split into 11 by 7 patches: %.2e mm\n", same);
+  CHECK(same < 1e-9);
+  // Enough patches of a lower degree keep the borders with their tangents.
+  const g::ShapePtr swell = swell_sheet();
+  const g::RebuiltSurface kept = g::rebuild_surface(*swell, "", net_fit(4, 4, 6, 5), BorderHold::G1, 0.01);
+  check_deviation("swell with 6 by 5 patches", *swell, kept, 0.01);
+  check_usable(kept.body, "a swell with 6 by 5 patches");
+  const Border sides = border(face_of(*swell), face_of(*kept.body), everywhere);
   std::printf("its borders: %.2e mm, %.2e deg\n", sides.gap, sides.angle);
   CHECK(sides.gap <= kGap && sides.angle <= kAngle);
   CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", net_fit(10, 0, 0, 0), BorderHold::Free, {}); }, "degree"));
@@ -762,6 +830,24 @@ void test_a_trimmed_and_a_joined_face_are_refitted() {
   std::printf("trimmed wave: reported %.3e mm, range measured %.3e mm, trims %.3e mm\n", fine.deviation, off, sides.gap);
   CHECK(fine.deviation <= 0.05);
   CHECK(sides.gap <= 0.1);
+  // Fewer patches fit it: its trims lie on the new surface, at the same
+  // places of it.
+  const g::RebuiltSurface fewer = g::rebuild_surface(*sheet, "", net_fit(3, 3, 2, 2), BorderHold::Free, 1.0);
+  check_usable(fewer.body, "a trimmed face with fewer patches");
+  CHECK(!fewer.exact && free_edges(*fewer.body) == 5);
+  double edges_off = 0.0;
+  for (TopExp_Explorer it(face_of(*fewer.body), TopAbs_EDGE); it.More(); it.Next()) {
+    const BRepAdaptor_Curve curve(TopoDS::Edge(it.Current()));
+    for (int i = 0; i <= 100; ++i) {
+      const double t = curve.FirstParameter() + (curve.LastParameter() - curve.FirstParameter()) * i / 100.0;
+      edges_off = std::max(edges_off, beside(face_of(*fewer.body), curve.Value(t)).gap);
+    }
+  }
+  const Border went = border(face_of(*sheet), face_of(*fewer.body), everywhere);
+  std::printf("trimmed wave with 2 by 2 patches: reported %.3e mm, trims %.3e mm off, %.2e mm from the surface\n",
+              fewer.deviation, went.gap, edges_off);
+  CHECK(edges_off <= 1e-5);
+  CHECK(went.gap > 1e-3 && went.gap <= 1.02 * fewer.deviation);
   // A joined face: refused where the shared edge would open, kept where
   // the borders hold.
   const g::ShapePtr pair = two_halves();
@@ -774,8 +860,8 @@ void test_a_trimmed_and_a_joined_face_are_refitted() {
 }
 
 void test_an_edit_of_a_rebuilt_net_tells_its_deviation() {
-  const g::ShapePtr sheet = wave_sheet();
-  g::SurfaceEdit edit = edit_of(*sheet, {move(4, 4, gp_Vec(0, 0, 2))}, {}, net_fit(5, 5, 11, 7));
+  const g::ShapePtr sheet = swell_sheet();
+  g::SurfaceEdit edit = edit_of(*sheet, {move(4, 4, gp_Vec(0, 0, 2))}, {}, net_fit(4, 4, 6, 5));
   const g::SurfacePoles net = g::surface_poles(*sheet, "", edit);
   CHECK(net.deviation > 0.0 && net.deviation < 0.01);
   const g::ShapePtr edited = g::edit_surface(*sheet, "", edit);
@@ -807,6 +893,7 @@ MITCAD_BUNDLED_TEST(surface_poles) {
 #define RUN(name) test::guarded(#name, test::name)
   RUN(test_the_net_of_a_cylinder_is_exact);
   RUN(test_the_net_of_a_freeform_face_is_its_own);
+  RUN(test_the_nets_of_swept_and_offset_faces);
   RUN(test_a_control_point_of_a_plane_lifts_a_known_bump);
   RUN(test_locked_borders_of_a_freeform_face_stay);
   RUN(test_the_falloff_fades_with_the_distance);

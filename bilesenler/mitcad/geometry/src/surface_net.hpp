@@ -55,7 +55,8 @@ struct Refit {
 Refit refit(const FaceNet& face, const NetFit& fit, const BorderHolds& holds);
 
 // The largest distance of the face on `net` (its parameters mapped by its
-// map) from the surface it came from, over the face alone.
+// map) from the surface it came from, over the face alone, and of its edges
+// from where they were.
 double largest_deviation(const TopoDS_Face& face, const FaceNet& net);
 
 // Which sides are collapsed to a point (never in a closed direction).

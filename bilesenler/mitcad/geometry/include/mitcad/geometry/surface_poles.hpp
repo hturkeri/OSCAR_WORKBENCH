@@ -103,7 +103,7 @@ ShapePtr edit_surface(const Shape& body, const std::string& face, const SurfaceE
 
 struct RebuiltSurface {
   ShapePtr body;
-  double deviation = 0.0; // the largest distance of the rebuilt face from the face
+  double deviation = 0.0; // the largest distance of the rebuilt face, and of its edges, from the face's
   bool exact = false;     // only degrees raised and patches split: the same surface
   int u_count = 0;
   int v_count = 0;
@@ -111,7 +111,7 @@ struct RebuiltSurface {
 
 // The surface body with its face refitted by least squares with the
 // degrees and patches of `fit` (the same surface where these only raise
-// degrees or split patches), `borders` kept at every side. A closed
+// degrees or split the patches of a smooth net without weights), `borders` kept at every side. A closed
 // direction stays closed. Refused in words, with the deviation reached: a
 // face farther than `tolerance` from the face as it was (when given),
 // borders that miss what they are to keep, and an edge that would come off
