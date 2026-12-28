@@ -1697,6 +1697,7 @@ void MainWindow::registerCommands() {
   registerSheetActions();
   // SURFACE (mitcad#455).
   registerSurfaceCommands(*m_registry, *this);
+  registerSurfacePoleActions();
   registerAssembleCommands(*m_registry, *this);
   // Let It Hang, its panel with the direction of gravity (mitcad#1713).
   registerGravityCommands();

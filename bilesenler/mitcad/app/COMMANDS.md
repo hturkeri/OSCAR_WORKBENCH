@@ -339,7 +339,7 @@ Buttons: Create Sketch, Surface Extrude, Patch. MODIFY:
 |---|---|
 | `edit` | Trim, Untrim, Extend |
 | `bodies` | Stitch, Unstitch, Reverse Normal |
-| `quality` | Match Surface, Fair Surface |
+| `quality` | Match Surface, Fair Surface, Edit Surface, Rebuild Surface |
 | `thicken` | Thicken, Boundary Fill (a second place, its home Solid › Create) |
 
 Buttons: Trim, Thicken.
@@ -1991,7 +1991,7 @@ Clear Selection, Undo, Set Orbit Center Here (over the model), Clear Orbit Cente
     any member's face).
   - `surfaceBodiesOnly`: offered only when every item is on a surface body
     (no solid): Stitch, Thicken, Extend, Trim, Untrim, Unstitch, Reverse
-    Normal, Match Surface, Fair Surface.
+    Normal, Match Surface, Fair Surface, Edit Surface, Rebuild Surface.
   - `takesSpread`, when set and it holds, offers the command although its
     first selection input does not take everything: the items go to the
     inputs that take them, as a selection made before a command does, and

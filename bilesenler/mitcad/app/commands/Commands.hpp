@@ -26,6 +26,9 @@ class CommandRegistry;
 class DocumentHost;
 struct CommandDef;
 
+namespace forms {
+struct Cage;
+}
 namespace sketch {
 class SketchController;
 }
@@ -117,6 +120,25 @@ void registerAutoConstrainCommands(CommandRegistry& registry, sketch::SketchCont
 // Trim, Untrim, Offset Surface; Match Surface, Fair Surface, Reverse
 // Normal; Stitch, Unstitch, Thicken.
 void registerSurfaceCommands(CommandRegistry& registry, const CommandContext& context);
+
+// Edit Surface and Rebuild Surface (SurfacePoleCommands.cpp; app/COMMANDS.md
+// the same), after Fair Surface in the SURFACE tab's MODIFY group: a face's
+// control points moved, a face refitted with other degrees and patches;
+// with what the main window gives Edit Surface (MainWindowSurfacePoles.cpp).
+struct SurfacePoleHooks {
+  // Where the face is seen in the design; none: the root's.
+  std::function<std::optional<gp_Trsf>(const SelectionItem& face)> placement;
+  // The face's control net drawn and picked over the view, with the picks
+  // (FormCage.hpp's pickedText).
+  std::function<void(const SelectionItem& face, const forms::Cage& net, const QString& picked)> show;
+  // The panel ended: the net is no longer drawn.
+  std::function<void()> ended;
+};
+// Its id: the main window passes the view's picks to its hidden input
+// "picked" and a control point's drag to "drag"
+// (DocumentHost::chooseInCommand).
+inline const char* const kEditSurfaceCommand = "surface.edit_poles";
+void registerSurfacePoleCommands(CommandRegistry& registry, DocumentHost& host, const SurfacePoleHooks& hooks);
 
 // Redefine Sketch Plane (mitcad#787, SketchPlaneCommands.cpp): a sketch
 // moved to another plane or face and placed there, from the sketch's
