@@ -54,7 +54,8 @@ struct CutCurve {
   double largest = 0.0;
   gp_Pnt largest_at;
   // Where the curve turns from bulging to hollow, straight stretches
-  // between them passed over; a corner (G0) is none.
+  // between them passed over, and ripples that stand off their chord by
+  // less than 0.0001 mm (a fitted surface's); a corner (G0) is none.
   std::vector<gp_Pnt> inflections;
   std::vector<CutJoint> joints;
 };

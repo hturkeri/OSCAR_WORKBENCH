@@ -47,6 +47,9 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kGrazing = 1e-7;
 // A curvature under this share of 1 / the faces' extent is straight.
 constexpr double kStraight = 1e-4;
+// A stretch that bends one way and stands off its chord by less than this
+// (mm) is a ripple of the surface's fit, not a bend.
+constexpr double kRipple = 1e-4;
 constexpr int kFirstPoints = 24;
 
 struct CutPoint {
@@ -358,20 +361,18 @@ private:
       std::size_t run;
       std::size_t i;
     };
-    const auto sign = [this](const CutPoint& p) {
-      return !(std::abs(p.curvature) > m_straight) ? 0 : p.curvature > 0.0 ? 1 : -1;
-    };
+    const std::vector<std::vector<int>> bends = bends_of(runs, before);
     std::optional<Mark> last; // the last point that bends, on this side of any corner
     const auto pass = [&](std::size_t r, bool count) {
       if (before[r] == ContinuityClass::G0 || before[r] == ContinuityClass::None) {
         last.reset();
       }
       for (std::size_t i = 0; i < runs[r].size(); ++i) {
-        const int now = sign(runs[r][i]);
+        const int now = bends[r][i];
         if (now == 0) {
           continue;
         }
-        if (last && count && sign(runs[last->run][last->i]) != now) {
+        if (last && count && bends[last->run][last->i] != now) {
           out.inflections.push_back(turning(runs, last->run, last->i, r, i));
         }
         last = Mark{r, i};
@@ -386,6 +387,52 @@ private:
     for (std::size_t r = 0; r < runs.size(); ++r) {
       pass(r, true);
     }
+  }
+
+  // Which way the curve bends at each point: 1 bulging, -1 hollow, 0
+  // straight or in a ripple (kRipple).
+  std::vector<std::vector<int>> bends_of(const std::vector<std::vector<CutPoint>>& runs,
+                                         const std::vector<ContinuityClass>& before) const {
+    // A stretch that bends one way: the angle it turns by and its length.
+    struct Stretch {
+      int way = 0;
+      double turn = 0.0;
+      double length = 0.0;
+    };
+    const auto corner = [&before](std::size_t r) {
+      return before[r] == ContinuityClass::G0 || before[r] == ContinuityClass::None;
+    };
+    std::vector<Stretch> stretches;
+    std::vector<std::vector<std::size_t>> of(runs.size());
+    for (std::size_t r = 0; r < runs.size(); ++r) {
+      const std::vector<CutPoint>& run = runs[r];
+      for (std::size_t i = 0; i < run.size(); ++i) {
+        const double k = run[i].curvature;
+        const int way = !(std::abs(k) > m_straight) ? 0 : k > 0.0 ? 1 : -1;
+        if (stretches.empty() || stretches.back().way != way || (i == 0 && corner(r))) {
+          stretches.push_back({way, 0.0, 0.0});
+        }
+        const double length = 0.5 * ((i > 0 ? run[i].point.Distance(run[i - 1].point) : 0.0) +
+                                     (i + 1 < run.size() ? run[i].point.Distance(run[i + 1].point) : 0.0));
+        stretches.back().length += length;
+        stretches.back().turn += way == 0 ? 0.0 : std::abs(k) * length;
+        of[r].push_back(stretches.size() - 1);
+      }
+    }
+    if (m_closed && stretches.size() > 1 && !corner(0) && stretches.front().way == stretches.back().way) {
+      // One stretch over the start.
+      stretches.front().length += stretches.back().length;
+      stretches.front().turn += stretches.back().turn;
+      stretches.back() = stretches.front();
+    }
+    std::vector<std::vector<int>> out(runs.size());
+    for (std::size_t r = 0; r < runs.size(); ++r) {
+      for (const std::size_t s : of[r]) {
+        // An arc of this angle and length stands off its chord by an eighth.
+        out[r].push_back(0.125 * stretches[s].turn * stretches[s].length < kRipple ? 0 : stretches[s].way);
+      }
+    }
+    return out;
   }
 
   // Where the curvature passes zero between two points that bend either way.
