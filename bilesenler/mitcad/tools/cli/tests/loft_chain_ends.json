@@ -28,7 +28,7 @@
   {"expect": {"query": {"query": "edge_continuity", "bodies": [{"body": "F4.b0"}], "samples": 40, "gap": 0.001, "angle": 0.05, "curvature": 1}, "result": {"counts": {"g2": 2}}}},
   {"comment": "A block's edge lies between two faces: Tangent there needs the section's face. Without it refused in words, with the top face named a loft."},
   {"cmd": "sketch.create", "plane": "xy"},
-  {"cmd": "sketch.add_rectangle", "sketch": "F8", "corner1": [100, 0], "corner2": [160, 40]},
+  {"cmd": "sketch.add_rectangle", "sketch": "F8", "corner": [100, 0], "width": 60, "height": 40},
   {"cmd": "add_feature", "def": {"type": "extrude", "profiles": [{"sketch": "F8", "region": "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}"}], "extent": {"type": "distance", "distance": 20}, "operation": "new_body"}},
   {"expect": {"feature": "F9", "status": "ok"}},
   {"cmd": "add_feature", "def": {"type": "loft", "surface": true, "operation": "new_body", "sections": [{"type": "edges", "body": "F9.b0", "edges": ["E{F9:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})|F9:side(c4[c3,c1])}"]}, {"type": "curves", "sketch": "F3", "curves": ["c8"]}], "start_condition": {"type": "tangent", "weight": 1}}},
