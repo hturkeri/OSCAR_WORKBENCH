@@ -463,7 +463,7 @@ fn trimmed_to_a_smooth_border() {
         f.net.counts, f.deviation.largest, border.deviation
     );
     assert_eq!((f.stop, f.holes), (Stop::Tolerance, 0));
-    assert!(border.deviation <= 0.0142, "{}", border.deviation);
+    assert!(border.deviation <= 0.01, "{}", border.deviation);
     let mut worst: f64 = 0.0;
     for p in border_points(&f) {
         worst = worst.max(((p[0] - 40.0).hypot(p[1] - 30.0) - 25.0).abs());
@@ -476,7 +476,9 @@ fn trimmed_to_a_smooth_border() {
         let mesh = sampled(place, even(100, 60));
         let f = fit_freeform(&mesh, &options).unwrap();
         let body = f.boundary().unwrap();
-        println!("{name}: border {:.5}", f.border.as_ref().unwrap().deviation);
+        let deviation = f.border.as_ref().unwrap().deviation;
+        println!("{name}: border {deviation:.5}");
+        assert!(deviation <= 0.01, "{name}: {deviation}");
         assert_eq!(body.edges.len(), 4, "{name}");
         // The corners are the sheet's.
         for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {

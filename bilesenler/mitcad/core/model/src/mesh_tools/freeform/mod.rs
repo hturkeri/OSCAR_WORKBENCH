@@ -143,8 +143,8 @@ struct Cloud<'a> {
     points: &'a [Point],
     weights: Vec<f64>,
     edges: Vec<[u32; 2]>,
-    /// The least and the greatest u, and v, that a vertex starts at, and the
-    /// vertices there.
+    /// The vertices that start at the least and at the greatest u, and v,
+    /// and where that is on average.
     ends: [[(f64, Vec<u32>); 2]; 2],
     smoothing: f64,
 }
@@ -316,11 +316,15 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
     let ends = [0, 1].map(|k| {
         let low = uv.iter().map(|t| t[k]).fold(f64::INFINITY, f64::min);
         let high = uv.iter().map(|t| t[k]).fold(f64::NEG_INFINITY, f64::max);
+        // Straight ends are a little uneven in a scan: those within five
+        // thousandths of the range.
+        let near = 5e-3 * (high - low);
         [low, high].map(|end| {
-            let at = (0..uv.len() as u32)
-                .filter(|v| (uv[*v as usize][k] - end).abs() < 1e-6)
+            let at: Vec<u32> = (0..uv.len() as u32)
+                .filter(|v| (uv[*v as usize][k] - end).abs() <= near)
                 .collect();
-            (end, at)
+            let mean = at.iter().map(|v| uv[*v as usize][k]).sum::<f64>() / at.len() as f64;
+            (mean, at)
         })
     });
     let cloud = Cloud {

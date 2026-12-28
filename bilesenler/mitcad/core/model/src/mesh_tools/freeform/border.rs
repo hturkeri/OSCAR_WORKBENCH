@@ -119,10 +119,12 @@ impl Metric {
 }
 
 /// The curve through a stretch of the border, within `tolerance` where a
-/// smooth curve can be; and how far the points lie from it.
+/// smooth curve can be; and how far the points lie from it, each `off` the
+/// surface itself already.
 fn smooth(
     points: &[Flat],
     metrics: &[Metric],
+    off: &[f64],
     closed: bool,
     tolerance: f64,
 ) -> Option<(Curve, f64)> {
@@ -149,7 +151,8 @@ fn smooth(
             let line: Vec<Flat> = (0..=samples)
                 .map(|i| curve.at(i as f64 / samples as f64))
                 .collect();
-            let mut largest: f64 = 0.0;
+            let mut largest: f64 = off.iter().copied().fold(0.0, f64::max);
+            let mut within = true;
             for (k, p) in points.iter().enumerate() {
                 // The nearest side of the sampled curve, near where the
                 // point was.
@@ -177,12 +180,15 @@ fn smooth(
                 if closed || (k > 0 && k + 1 < n) {
                     at[k] = near.1;
                     signed[k] = near.0.copysign(near.2);
-                    largest = largest.max(near.0);
+                    largest = largest.max(near.0.hypot(off[k]));
+                    // What the surface leaves of the tolerance.
+                    let left = (tolerance.powi(2) - off[k].powi(2)).max(0.0).sqrt();
+                    within &= near.0 <= left.max(0.3 * tolerance);
                 }
             }
-            fitted = Some((curve, largest));
+            fitted = Some((curve, largest, within));
         }
-        let (curve, largest) = fitted?;
+        let (curve, largest, within) = fitted?;
         let sum: f64 = signed.iter().map(|d| d * d).sum();
         let rms = (sum / (n as f64 - count as f64).max(1.0)).sqrt();
         let both: f64 = signed.windows(2).map(|w| w[0] * w[1]).sum();
@@ -190,10 +196,13 @@ fn smooth(
             && best
                 .as_ref()
                 .is_some_and(|(_, _, before)| rms > 0.85 * before);
-        if best.as_ref().is_none_or(|(_, before, _)| largest < *before) {
+        if best
+            .as_ref()
+            .is_none_or(|(_, before, _)| largest <= *before)
+        {
             best = Some((curve, largest, rms));
         }
-        if largest <= tolerance || rough {
+        if within || rough {
             break;
         }
     }
@@ -389,7 +398,13 @@ pub(super) fn trimmed(
             .iter()
             .map(|q| Metric::at(net, [q[0] / size[0], q[1] / size[1]], size))
             .collect();
-        let (curve, largest) = smooth(&part, &metrics, closed, tolerance)?;
+        let off: Vec<f64> = (from..to)
+            .map(|i| {
+                let v = outer[i % n] as usize;
+                norm(sub(points[v], net.at(uv[v])[0]))
+            })
+            .collect();
+        let (curve, largest) = smooth(&part, &metrics, &off, closed, tolerance)?;
         deviation = deviation.max(largest);
         Some(curve)
     };
@@ -448,19 +463,7 @@ pub(super) fn trimmed(
         reversed: false,
         loops: vec![(0..count).map(|k| (k, true)).collect()],
     });
-    // How far the mesh's border itself lies from the curves: across the
-    // surface as measured, and off it.
-    let off = outer
-        .iter()
-        .map(|&v| {
-            let v = v as usize;
-            norm(sub(points[v], net.at(uv[v])[0]))
-        })
-        .fold(0.0, f64::max);
-    Ok(Border {
-        body,
-        deviation: deviation.hypot(off),
-    })
+    Ok(Border { body, deviation })
 }
 
 impl Border {
