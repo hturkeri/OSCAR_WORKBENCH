@@ -178,6 +178,7 @@ search: type the start of a command's name and press Enter.
 - [More features](#more-features)
   - [Surface modeling](#surface-modeling)
   - [Shape a surface by its control points](#shape-a-surface-by-its-control-points)
+  - [Make values change along a surface](#make-values-change-along-a-surface)
   - [Patch, Stitch and Thicken](#patch-stitch-and-thicken)
   - [Midsurface](#midsurface)
   - [Reference Geometry and Reference Edges](#reference-geometry-and-reference-edges)
