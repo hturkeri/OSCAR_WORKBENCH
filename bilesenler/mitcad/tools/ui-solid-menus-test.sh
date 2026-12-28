@@ -74,11 +74,11 @@ INSERT="Insert Component | Insert from Library"
 INSERT="$INSERT | - | Insert Mesh | Insert DXF | Insert SVG | Insert Points | Insert Board… | From an Open Design… | Component from Web… | Import…"
 INSERT="$INSERT | Image Reference | Point Cloud | Decal"
 SURFACE_CREATE="Create Sketch | - | Surface Extrude | Surface Revolve | Surface Sweep | Surface Loft | Surface Helix"
-SURFACE_CREATE="$SURFACE_CREATE | - | Patch | Ruled Surface | Boundary Surface | Blend Surface | - | Offset Surface | Midsurface"
+SURFACE_CREATE="$SURFACE_CREATE | - | Patch | Ruled Surface | Boundary Surface | Blend Surface | Face Blend | - | Offset Surface | Midsurface"
 # Reference Geometry (mitcad#3360, formerly Reference Faces) and Reference
 # Edges (mitcad#3200).
 SURFACE_CREATE="$SURFACE_CREATE | - | Reference Geometry | Reference Edges"
-SURFACE_MODIFY="Trim | Untrim | Extend | - | Stitch | Unstitch | Reverse Normal | - | Match Surface | Fair Surface | Edit Surface | Rebuild Surface"
+SURFACE_MODIFY="Trim | Untrim | Extend | - | Stitch | Unstitch | Reverse Normal | - | Match Surface | Fair Surface | Edit Surface | Rebuild Surface | Deform Body"
 SURFACE_MODIFY="$SURFACE_MODIFY | - | Thicken | Boundary Fill"
 SHEET_CREATE="Create Sketch | - | Face | Flange | Contour Flange | Hem | Convert to Sheet Metal | Lofted Flange | Contour Roll | - | Bend | Fold"
 SHEET_MODIFY="Sheet Cut | Perforate | Bead | Extend | Punch"

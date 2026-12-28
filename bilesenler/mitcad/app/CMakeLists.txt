@@ -2699,6 +2699,8 @@ target_sources(mitcad PRIVATE commands/FormCommands.cpp commands/FormCage.cpp co
 # Edit Surface and Rebuild Surface (app/COMMANDS.md the same): a face's
 # control net drawn and picked over the view as a Form's cage is.
 target_sources(mitcad PRIVATE commands/SurfacePoleCommands.cpp MainWindowSurfacePoles.cpp)
+# Face Blend and Deform Body (app/COMMANDS.md the same).
+target_sources(mitcad PRIVATE commands/FaceBlendCommands.cpp commands/DeformBodyCommands.cpp)
 # The orbit's center (mitcad#1791, GitHub mitcad/Mitcad#300,
 # app/COMMANDS.md "The orbit's center"): Preferences › Navigation's Orbit
 # center (Model or Cursor) and a fixed center set from the view's context

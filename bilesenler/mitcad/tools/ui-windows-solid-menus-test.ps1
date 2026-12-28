@@ -75,9 +75,9 @@ $menus = [ordered]@{
     ' | - | Insert Mesh | Insert DXF | Insert SVG | Insert Points | Insert Board... | From an Open Design... | Component from Web... | Import...' +
     ' | Image Reference | Point Cloud | Decal').Replace('...', $e)
   'SURFACE/CREATE' = 'Create Sketch | - | Surface Extrude | Surface Revolve | Surface Sweep | Surface Loft | Surface Helix' +
-    ' | - | Patch | Ruled Surface | Boundary Surface | Blend Surface | - | Offset Surface | Midsurface' +
+    ' | - | Patch | Ruled Surface | Boundary Surface | Blend Surface | Face Blend | - | Offset Surface | Midsurface' +
     ' | - | Reference Geometry | Reference Edges'
-  'SURFACE/MODIFY' = 'Trim | Untrim | Extend | - | Stitch | Unstitch | Reverse Normal | - | Match Surface | Fair Surface | Edit Surface | Rebuild Surface' +
+  'SURFACE/MODIFY' = 'Trim | Untrim | Extend | - | Stitch | Unstitch | Reverse Normal | - | Match Surface | Fair Surface | Edit Surface | Rebuild Surface | Deform Body' +
     ' | - | Thicken | Boundary Fill'
   'SURFACE/CONSTRUCT' = $construct + ' | - | New Construction Set | Deactivate Construction Set'
   'SHEET PARTS/CREATE' = 'Create Sketch | - | Face | Flange | Contour Flange | Hem | Convert to Sheet Metal | Lofted Flange | Contour Roll | - | Bend | Fold'

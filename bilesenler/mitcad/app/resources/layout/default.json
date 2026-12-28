@@ -231,6 +231,7 @@
             "surface.ruled",
             "surface.boundary",
             "surface.blend",
+            "surface.face_blend",
             "-",
             "surface.offset",
             "surface.midsurface",
@@ -254,6 +255,7 @@
             "surface.fair",
             "surface.edit_poles",
             "surface.rebuild",
+            "surface.deform_body",
             "-",
             {"command": "surface.thicken", "button": true},
             {"command": "solid.boundary_fill", "repeat": true}

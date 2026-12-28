@@ -141,6 +141,12 @@ inline const char* const kEditSurfaceCommand = "surface.edit_poles";
 void registerSurfacePoleCommands(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
                                  const SurfacePoleHooks& hooks);
 
+// Face Blend (FaceBlendCommands.cpp), after Blend Surface in the SURFACE
+// tab's CREATE group, and Deform Body (DeformBodyCommands.cpp), after
+// Rebuild Surface in its MODIFY group (app/COMMANDS.md the same).
+void registerFaceBlendCommands(CommandRegistry& registry, const CommandContext& context);
+void registerDeformBodyCommands(CommandRegistry& registry, const CommandContext& context);
+
 // Redefine Sketch Plane (mitcad#787, SketchPlaneCommands.cpp): a sketch
 // moved to another plane or face and placed there, from the sketch's
 // context menus; in the sketch `controller` edits it always takes that
