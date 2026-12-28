@@ -83,3 +83,6 @@ mod measure_click_3551_tests;
 mod curvature_comb_3702_tests;
 // Symmetry Check kept in the document and its query (mitcad#3867).
 mod symmetry_check_tests;
+// Highlight Lines, Section Curvature and Surface Deviation kept in the
+// document and their queries.
+mod surface_inspection_tests;

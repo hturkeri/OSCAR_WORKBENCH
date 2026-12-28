@@ -971,29 +971,14 @@ pub(crate) fn turn_analysis(def: &mut AnalysisDef, ctx: &Turned<'_>) -> bool {
         AnalysisDef::MinimumDistance(_) => false,
         // A Zebra's direction (mitcad#2517) turns as Draft Analysis' pull.
         AnalysisDef::Zebra(zebra) => {
-            if zebra.direction.is_none() {
-                let z = GeomRef::Origin(OriginDatum::Z);
-                let turned = ctx.of(ComponentUid::ROOT).reference(&z);
-                if turned == z {
-                    return false;
-                }
-                zebra.direction = Some(turned);
-                return true;
-            }
-            let Some(direction) = &mut zebra.direction else {
-                return false;
-            };
-            let component = match &zebra.occurrence {
-                Some(path) => ctx
-                    .end(ComponentUid::ROOT, path)
-                    .unwrap_or(ComponentUid::ROOT),
-                None => ComponentUid::ROOT,
-            };
-            let turned = ctx.of(component).reference(direction);
-            let changed = turned != *direction;
-            *direction = turned;
-            changed
+            turned_direction(ctx, &mut zebra.direction, zebra.occurrence.as_ref())
         }
+        // The lights' and the planes' directions turn the same way.
+        AnalysisDef::Highlight(a) => turned_direction(ctx, &mut a.direction, a.occurrence.as_ref()),
+        AnalysisDef::SectionCurvature(a) => {
+            turned_direction(ctx, &mut a.direction, a.occurrence.as_ref())
+        }
+        AnalysisDef::SurfaceDeviation(_) => false,
         // Bodies and faces by their names (mitcad#2517): nothing turns.
         AnalysisDef::Curvature(_) | AnalysisDef::Isocurve(_) | AnalysisDef::Environment(_) => false,
         // An Accessibility Analysis' direction turns as Draft Analysis'
@@ -1068,6 +1053,35 @@ pub(crate) fn turn_point_cloud(cloud: &mut crate::document::PointCloud, ctx: &Tu
         None => ComponentUid::ROOT,
     };
     cloud.placement = ctx.of(component).before(&cloud.placement);
+}
+
+/// An analysis' direction (a Zebra's stripes, a Highlight's lights, a
+/// Section Curvature's planes) turned with its occurrence's component; the
+/// design's +Z when it has none. Whether it changed.
+fn turned_direction(
+    ctx: &Turned<'_>,
+    direction: &mut Option<GeomRef>,
+    occurrence: Option<&OccurrencePath>,
+) -> bool {
+    let Some(given) = direction else {
+        let z = GeomRef::Origin(OriginDatum::Z);
+        let turned = ctx.of(ComponentUid::ROOT).reference(&z);
+        if turned == z {
+            return false;
+        }
+        *direction = Some(turned);
+        return true;
+    };
+    let component = match occurrence {
+        Some(path) => ctx
+            .end(ComponentUid::ROOT, path)
+            .unwrap_or(ComponentUid::ROOT),
+        None => ComponentUid::ROOT,
+    };
+    let turned = ctx.of(component).reference(given);
+    let changed = turned != *given;
+    *given = turned;
+    changed
 }
 
 /// An image reference's plane, in the component its occurrence ends in, as

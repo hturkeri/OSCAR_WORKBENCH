@@ -438,10 +438,66 @@ fn analysis_def() -> Value {
         "required": ["type", "bodies", "references"],
         "additionalProperties": false
     });
+    // Highlight Lines, Section Curvature and Surface Deviation.
+    let toward = |what: &str| json!({"type": ["string", "object", "null"], "description": format!("{what}: a plane's normal or a line's direction, as a zebra's; null: the design's +Z")});
+    let highlight = json!({
+        "type": "object",
+        "description": "Highlight Lines: a row of parallel light lines over the faces; a point is lit where the line along its normal passes a light. The bands show a surface's flow more sharply than Zebra: they jump across a tangent break and kink where only the curvature jumps",
+        "properties": {
+            "type": {"const": "highlight"},
+            "bodies": bodies(),
+            "faces": faces(),
+            "direction": toward("From the bodies to the lights"),
+            "occurrence": text("The direction reference's occurrence, a path from the root (O1/O4)"),
+            "angle": {"type": "number", "default": 0, "description": "The light lines turned about the direction, degrees"},
+            "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 12, "description": "How many light lines"},
+            "spacing": positive("Between two light lines, mm; left out: they cover the bodies' extent"),
+            "distance": positive("The lights' distance from the middle of the bodies' box, mm; left out: the box's diagonal"),
+            "width": positive("The width of a light's band, mm, less than the spacing; left out: half the spacing")
+        },
+        "required": ["type"],
+        "additionalProperties": false
+    });
+    let section_curvature = json!({
+        "type": "object",
+        "description": "Section Curvature: the faces cut by parallel planes, each curve with a curvature comb, its largest curvature, its inflections and how smoothly it passes from face to face",
+        "properties": {
+            "type": {"const": "section_curvature"},
+            "bodies": bodies(),
+            "faces": faces(),
+            "direction": toward("The planes' normal"),
+            "occurrence": text("The direction reference's occurrence, a path from the root (O1/O4)"),
+            "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 5, "description": "How many planes"},
+            "spacing": positive("Between two planes, mm; left out: evenly over the bodies' extent"),
+            "start": {"type": "number", "description": "The first plane's place along the direction from the design's origin, mm; left out: the planes are centred on the bodies"},
+            "teeth": {"type": "integer", "minimum": 2, "maximum": 1000, "default": 50, "description": "The comb's teeth on each curve"},
+            "size": {"type": "number", "exclusiveMinimum": 0, "default": 1, "description": "The longest tooth, times a quarter of the bodies' size"}
+        },
+        "required": ["type"],
+        "additionalProperties": false
+    });
+    let surface_deviation = json!({
+        "type": "object",
+        "description": "Surface Deviation: the faces colored by their signed distance from the nearest point of another body's faces, positive outside its material, with tolerance bands",
+        "properties": {
+            "type": {"const": "surface_deviation"},
+            "bodies": bodies(),
+            "faces": faces(),
+            "against": text("The body they are measured to (uid, F4.b0), another one"),
+            "against_faces": {"type": "array", "items": {"type": "object"}, "description": "Only to these faces of it, each {\"body\", \"face\"}; left out: to all"},
+            "tolerance": {"type": "number", "exclusiveMinimum": 0, "default": 0.1, "description": "The deviation allowed either way, mm"},
+            "bands": {"type": "array", "maxItems": 10, "items": {"type": "number", "exclusiveMinimum": 0}, "description": "Further deviations, mm, that part the area into bands, either way"},
+            "limit": positive("The colors' full strength at this deviation either way, mm; left out: the largest found"),
+            "spacing": positive("The longest distance between measured points, mm; left out: a fortieth of the faces' extent. A feature narrower than this can be missed"),
+            "accuracy": positive("How well the deviation is resolved between the points, mm; left out: a twentieth of the tolerance")
+        },
+        "required": ["type", "against"],
+        "additionalProperties": false
+    });
     json!({
         "type": "object",
-        "description": "What the analysis is, by its type: section, print, draft, point_cloud_deviation, min_radius, minimum_distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb or symmetry",
-        "oneOf": [section, print, draft, deviation, min_radius, distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry]
+        "description": "What the analysis is, by its type: section, print, draft, point_cloud_deviation, min_radius, minimum_distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, highlight, section_curvature or surface_deviation",
+        "oneOf": [section, print, draft, deviation, min_radius, distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, highlight, section_curvature, surface_deviation]
     })
 }
 
@@ -710,10 +766,10 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "rename_group", "name": "Base", "new_name": "Housing"}]
         }),
         "add_analysis" => json!({
-            "description": "Adds a section, print, draft, point cloud deviation, minimum radius, minimum distance, zebra, curvature, isocurve, environment, accessibility or thickness analysis, a curvature comb or a symmetry check, shown (the others hidden), or an interference check, which is never shown (the others left as they are); no geometry changes. Result: name.",
+            "description": "Adds a section, print, draft, point cloud deviation, minimum radius, minimum distance, zebra, curvature, isocurve, environment, accessibility, thickness, highlight, section curvature or surface deviation analysis, a curvature comb or a symmetry check, shown (the others hidden), or an interference check, which is never shown (the others left as they are); no geometry changes. Result: name.",
             "properties": {
                 "def": analysis_def(),
-                "name": text("Its name; the next free Section<n>, Print<n>, Draft<n>, Deviation<n>, MinRadius<n>, MinDistance<n>, Zebra<n>, Curvature<n>, Isocurves<n>, Environment<n>, Accessibility<n>, Interference<n>, Thickness<n>, CurvatureComb<n> or Symmetry<n> when left out")
+                "name": text("Its name; the next free Section<n>, Print<n>, Draft<n>, Deviation<n>, MinRadius<n>, MinDistance<n>, Zebra<n>, Curvature<n>, Isocurves<n>, Environment<n>, Accessibility<n>, Interference<n>, Thickness<n>, CurvatureComb<n>, Symmetry<n>, Highlight<n>, SectionCurvature<n> or SurfaceDeviation<n> when left out")
             },
             "required": ["def"],
             "examples": [

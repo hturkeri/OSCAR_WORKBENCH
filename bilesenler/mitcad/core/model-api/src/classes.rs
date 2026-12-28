@@ -1105,6 +1105,8 @@ const QUERIES: &[(&str, ApiClass)] = &[
     ("edge_continuity", Model),
     // Surface quality analyses (mitcad#2517).
     ("surface_analysis", Model),
+    // Surface Deviation.
+    ("surface_deviation", Model),
     // Curvature combs of sketch curves and edges (mitcad#2520).
     ("curvature_comb", Model),
     // A cut sheet's cutting paths (mitcad#2553).

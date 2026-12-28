@@ -3189,6 +3189,47 @@ pub trait Kernel: Send {
     ) -> Result<Self::Shape, KernelError> {
         Err(KernelError::Unsupported("deformed bodies"))
     }
+
+    // Highlight lines, section curvature and surface deviation
+    // (`crate::surface_inspection`).
+
+    /// The highlight lines of a row of light lines on the faces named
+    /// (every face when none is named), within `deviation` mm: the points
+    /// whose normal line meets a light line.
+    fn highlight_lines(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _row: &crate::surface_inspection::LightRow,
+        _deviation: f64,
+    ) -> Result<crate::surface_inspection::HighlightLines, KernelError> {
+        Err(KernelError::Unsupported("highlight lines"))
+    }
+
+    /// The curves planes (a point and the unit normal each) cut out of the
+    /// faces named (every face when none is named), joined across them,
+    /// with their curvature, within `deviation` mm.
+    fn section_curvature(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _planes: &[(Vec3, Vec3)],
+        _deviation: f64,
+    ) -> Result<Vec<crate::surface_inspection::CutCurve>, KernelError> {
+        Err(KernelError::Unsupported("the curvature of sections"))
+    }
+
+    /// The signed distances from the faces named (every face when none is
+    /// named) to another shape's faces.
+    fn surface_deviation(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _reference: &Self::Shape,
+        _spec: &crate::surface_inspection::DeviationSpec<'_>,
+    ) -> Result<crate::surface_inspection::SurfaceDeviation, KernelError> {
+        Err(KernelError::Unsupported("the deviation of surfaces"))
+    }
 }
 
 /// A corner's setback (mitcad#3952): the vertex and how far from it the

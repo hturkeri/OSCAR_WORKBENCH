@@ -157,6 +157,8 @@ pub mod surface_laws;
 // twisted, tapered, stretched or pulled.
 pub mod deform_body;
 pub mod face_blend;
+// Highlight lines, section curvature and surface deviation.
+pub mod surface_inspection;
 // SpaceClaim documents (.scdoc, .scdocx, .dsco).
 mod scdoc;
 
@@ -4524,6 +4526,45 @@ impl Kernel for OcctKernel {
         spec: &mitcad_model::deform_body::DeformSpec,
     ) -> Result<Self::Shape, KernelError> {
         deform_body::ffi::deform_body(occt(body)?, &deform_body::data(spec)).map_err(failed)
+    }
+
+    // Highlight lines, section curvature and surface deviation
+    // (surface_inspection.rs).
+
+    fn highlight_lines(
+        &self,
+        shape: &Self::Shape,
+        faces: &[FaceName],
+        row: &mitcad_model::surface_inspection::LightRow,
+        deviation: f64,
+    ) -> Result<mitcad_model::surface_inspection::HighlightLines, KernelError> {
+        surface_inspection::highlight_lines(occt(shape)?, &face_names(faces), row, deviation)
+    }
+
+    fn section_curvature(
+        &self,
+        shape: &Self::Shape,
+        faces: &[FaceName],
+        planes: &[(Vec3, Vec3)],
+        deviation: f64,
+    ) -> Result<Vec<mitcad_model::surface_inspection::CutCurve>, KernelError> {
+        surface_inspection::section_curvature(occt(shape)?, &face_names(faces), planes, deviation)
+    }
+
+    fn surface_deviation(
+        &self,
+        shape: &Self::Shape,
+        faces: &[FaceName],
+        reference: &Self::Shape,
+        spec: &mitcad_model::surface_inspection::DeviationSpec<'_>,
+    ) -> Result<mitcad_model::surface_inspection::SurfaceDeviation, KernelError> {
+        surface_inspection::surface_deviation(
+            occt(shape)?,
+            &face_names(faces),
+            occt(reference)?,
+            &face_names(spec.reference_faces),
+            spec,
+        )
     }
 }
 

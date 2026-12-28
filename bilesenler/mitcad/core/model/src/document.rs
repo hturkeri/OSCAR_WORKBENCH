@@ -7132,3 +7132,11 @@ pub use body_clone::{BodyTimeline, ClonedBody};
 // Flexible placements between it and the active component (mitcad#4005).
 mod joint_holder_reach;
 pub use joint_holder_reach::{FlexRoute, HolderReach, linked_owner};
+// Highlight Lines, Section Curvature and Surface Deviation kept in the
+// document.
+mod surface_inspections;
+pub use surface_inspections::{
+    DEFAULT_CURVATURE_SECTIONS, DEFAULT_LIGHTS, DEFAULT_SURFACE_TOLERANCE, HighlightAnalysis,
+    MAX_CURVATURE_SECTIONS, MAX_DEVIATION_BANDS, MAX_LIGHTS, SectionCurvatureAnalysis,
+    SurfaceDeviationAnalysis,
+};

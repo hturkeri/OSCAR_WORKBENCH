@@ -268,6 +268,8 @@ mod continuity;
 // Surface quality analyses: Zebra, Curvature Map, Isocurve Analysis and
 // Environment Map (mitcad#2517).
 mod surface_quality;
+// Highlight Lines, Section Curvature and Surface Deviation.
+mod surface_inspection;
 // Curvature combs of sketch curves and edges (mitcad#2520).
 mod curvature_comb;
 // Gear Drive: a planetary set, a gear train, a rack and pinion or a bevel
@@ -1943,6 +1945,9 @@ named_enum! {
         // values, an Isocurve Analysis' curves or an Environment Map's mesh
         // (mitcad#2517, `surface_quality.rs`).
         "surface_analysis" => SurfaceAnalysis(Box<surface_quality::SurfaceQuery>),
+        // Surface Deviation of a definition given field by field
+        // (`surface_inspection.rs`).
+        "surface_deviation" => SurfaceDeviation(Box<surface_inspection::DeviationQuery>),
         // Curvature combs of sketch curves and edges with their inflection
         // points (mitcad#2520, `curvature_comb.rs`).
         "curvature_comb" => CurvatureComb(curvature_comb::CombQuery),
@@ -3120,6 +3125,8 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::EdgeContinuity(query) => continuity::query(self, &query)?,
             // Surface quality analyses (mitcad#2517).
             Query::SurfaceAnalysis(query) => self.surface_analysis_json(&query)?,
+            // Surface Deviation.
+            Query::SurfaceDeviation(query) => surface_inspection::query(self, *query)?,
             // Curvature combs (mitcad#2520).
             Query::CurvatureComb(query) => curvature_comb::query(self, &query)?,
             // A cut sheet's cutting paths (mitcad#2553).
