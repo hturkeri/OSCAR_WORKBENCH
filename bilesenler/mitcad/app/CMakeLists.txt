@@ -4132,3 +4132,8 @@ target_sources(mitcad PRIVATE view/ViewToolTip.cpp view/ViewToolTip.hpp)
 # imported bodies made again as sketches, features and parameters
 # (make_parametric, core/recognize), then its report.
 target_sources(mitcad PRIVATE files/MainWindowParametric.cpp)
+
+# Boundary Surface's Network continuing the faces beside its outer curves
+# (app/COMMANDS.md "Networks and lofts that continue the faces beside
+# them"); read by the unit test network_borders.
+target_sources(mitcad PRIVATE commands/NetworkBorders.cpp commands/NetworkBorders.hpp)

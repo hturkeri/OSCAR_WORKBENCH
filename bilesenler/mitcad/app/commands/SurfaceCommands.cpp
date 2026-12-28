@@ -29,6 +29,7 @@
 #include "CommandSupport.hpp"
 #include "Commands.hpp"
 #include "LoftEnds.hpp"
+#include "NetworkBorders.hpp"
 #include "PlaceInputs.hpp"
 
 // The labels of this file's fixed choices for the catalogues: the panel
@@ -992,8 +993,12 @@ CommandDef surfaceLoftCommand(const CommandContext& context) {
                            {QStringLiteral("sections"), sections},
                            {QStringLiteral("surface"), true},
                            {QStringLiteral("operation"), QStringLiteral("new_body")}};
-    // Start and End Condition (mitcad#2345).
+    // Start and End Condition (mitcad#2345), and the face beside a chain of
+    // edges that a Tangent or Smooth end continues.
     addLoftEnds(definition, state);
+    if (!addLoftFacesBeside(definition, state, result)) {
+      return result;
+    }
     if (!rails.isEmpty()) {
       definition.insert(kLoftRails, rails);
     }
@@ -1028,6 +1033,7 @@ CommandDef surfaceLoftCommand(const CommandContext& context) {
     state.setChecked(kLoftWholeOpening, wholeOpeningsIn(entries));
     // Start and End Condition (mitcad#2345).
     loadLoftEnds(feature, state, context);
+    loadLoftFacesBeside(feature, state);
     const QJsonArray rails = feature.value(kLoftRails).toArray();
     state.setRows(kLoftRails, static_cast<int>(rails.size()));
     bool chain = rails.isEmpty();
@@ -2543,6 +2549,8 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
           .withFreeEdges()
           .withVisible(network),
   };
+  // How the network meets the faces beside its outer curves.
+  def.inputs += networkBorderInputs();
   // Any sketch, 3D sketches too (mitcad#2198), or a body.
   def.enabled = [&context] { return hasSketches(context, true) || hasBodies(context); };
   def.build = [](const CommandState& state, const CommandContext& context) {
@@ -2560,6 +2568,9 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
       definition.insert(QStringLiteral("u"), u);
       if (!v.isEmpty()) {
         definition.insert(QStringLiteral("v"), v);
+      }
+      if (!addNetworkBorders(definition, state, result)) {
+        return result;
       }
       return Built::of(definition);
     }
@@ -2645,12 +2656,13 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
     if (feature.contains(QStringLiteral("u"))) {
       state.setChoice(QStringLiteral("mode"), kNetwork);
-      if (const auto u = singleCurveItems(feature.value(QStringLiteral("u")).toArray(), context)) {
+      if (const auto u = singleCurveItems(withoutNetworkBorders(feature.value(QStringLiteral("u")).toArray()), context)) {
         state.setItems(QStringLiteral("u"), *u);
       }
-      if (const auto v = singleCurveItems(feature.value(QStringLiteral("v")).toArray(), context)) {
+      if (const auto v = singleCurveItems(withoutNetworkBorders(feature.value(QStringLiteral("v")).toArray()), context)) {
         state.setItems(QStringLiteral("v"), *v);
       }
+      loadNetworkBorders(feature, state);
       return;
     }
     state.setChoice(QStringLiteral("mode"), kLoop);
@@ -2715,8 +2727,8 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
   // edges too since mitcad#3534).
   def.canEdit = [&context](const QJsonObject& feature) {
     if (feature.contains(QStringLiteral("u"))) {
-      return singleCurveItems(feature.value(QStringLiteral("u")).toArray(), context).has_value() &&
-             singleCurveItems(feature.value(QStringLiteral("v")).toArray(), context).has_value();
+      return singleCurveItems(withoutNetworkBorders(feature.value(QStringLiteral("u")).toArray()), context).has_value() &&
+             singleCurveItems(withoutNetworkBorders(feature.value(QStringLiteral("v")).toArray()), context).has_value();
     }
     QStringList sketches;
     std::optional<bool> chain;
