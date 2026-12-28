@@ -46133,3 +46133,126 @@ Code: `geometry/include/mitcad/geometry/surface_poles.hpp`
 (`geometry/tests/test_surface_poles.cpp`),
 `core/model-tests/features-surface/src/surface_poles_tests.rs`,
 `cli.edit_surface`, `cli.rebuild_surface`.
+
+## Face Blend and Deform Body
+
+Two features: a sheet a ball sweeps rolling between faces that need not
+share an edge (`face_blend`), and a whole body carried through a
+deformation of space (`deform_body`).
+
+### face_blend
+
+```json
+{"type": "face_blend",
+ "first": {"body": "F2.b0", "faces": ["F2:offset(F1:top)"]},
+ "second": {"body": "F4.b0", "faces": ["F4:offset(F3:side0)"], "side": "front"},
+ "radius": 4, "trim": true, "stitch": true}
+{"type": "face_blend", "first": {…}, "second": {…},
+ "law": [{"position": 0, "radius": 3}, {"position": 0.5, "radius": "r"}, {"position": 1, "radius": 3}],
+ "smooth": true, "rho": 0.4}
+```
+
+- `first`, `second`: a `body` and one or more of its `faces`, the same body
+  or two. Several faces are a chain: beside each other, and tangent where
+  the ball passes from one to the next.
+- `side`: the side of the faces the ball rolls on: `auto` (the default: the
+  one most of the other faces lie on), `front` (the one their normals
+  point to) or `back`.
+- `radius` (a parameter, mm), or `law`: two or more radii at rising
+  `position`s, shares from 0 to 1 of the length of the path of the ball's
+  centre (that of a ball of the mean radius); before the first and after
+  the last the radius stays. It changes evenly between two positions, or
+  with `smooth` softly, level at each. `reverse` counts the positions from
+  the path's other end. A path that closes on itself needs the same radius
+  at both ends of the law.
+- `rho` (a parameter, above 0 and below 1): the sections are conics
+  tangent to the faces at the ball's contacts, instead of arcs; 0.5 is a
+  parabola.
+- `trim`: the faces are cut along the blend, and what lies past it, seen
+  from the blend, goes. Surface bodies only. `stitch` (needs `trim`): all
+  becomes the first body; a second body is consumed.
+- Fields left out are not saved: `side` auto, no `smooth`, `reverse`,
+  `rho`, `trim`, `stitch`.
+
+Without `stitch` the blend is a new surface body `<feature>.b0`; with
+`trim` alone the bodies keep their ids. Its faces are `<feature>:blend`
+(`#2`, … for more than one).
+
+The blend ends where the ball runs off the faces: from where it leaves the
+one side to where it leaves the other, when these lie at most three radii
+apart; farther apart it ends square to the path, which the feature's
+information tells and `trim` refuses. Where the ball has several paths
+between the faces the longest is taken, and told.
+
+The sheet meets the faces within 0.001 mm and 0.05 degrees; the
+geometry tests measure below 0.00001 mm.
+
+Refused in words: a radius with which no ball touches both faces, too
+large or too small; a ball that does not fit into a hollow of a face, or
+passes over an edge where two faces of a chain meet at an angle; faces of
+one body that would need the ball on their front and on their back; a trim
+of a solid, or where the blend does not reach across the faces; the same
+face on both sides.
+
+### deform_body
+
+```json
+{"type": "deform_body", "body": "F1.b0",
+ "shape": {"type": "bend", "axis": "z", "toward": "x", "angle": "30 deg"}}
+{"type": "deform_body", "body": "F1.b0",
+ "shape": {"type": "pull", "points": [
+   {"point": {"point": [30, 20, 0]}, "offset": [0, 0, 1], "distance": "lift", "radius": 18, "falloff": "round"}]},
+ "keep": [{"low": [44, 0, -1], "high": [60, 40, 1], "transition": 6}]}
+```
+
+- `body`: a surface or a solid body. It keeps its id, its faces keep their
+  names and their neighbours.
+- `shape`, one of:
+  - `pull`: `points`, each a `point` (a vertex, a construction or sketch
+    point, or a fixed point) moved by `offset` (mm, numbers in the
+    component's coordinates), or by `distance` (a parameter) in the
+    direction of `offset`. What lies within `radius` (a parameter) follows
+    by a share that ends there with its curvature: `falloff` `smooth` (the
+    default: half of it at half the radius), `round` (most of it kept until
+    near the radius) or `sharp` (gone soon beside the point). Pulls add up.
+  - `bend`: the axis becomes an arc of `angle` toward the direction
+    `toward` (a line; its part square to the axis). The plane through the
+    axis square to `toward` keeps its lengths.
+  - `twist`: turned about the axis, by `angle` at the end.
+  - `taper`: `scale` times as large across the axis at the end.
+  - `stretch`: `scale` times as long along the axis.
+- `axis`: as a pattern's, a free straight edge of a surface body too.
+- `from`, `to` (parameters, mm along the axis from its point; both or
+  none): the part deformed; none: from where the body begins to where it
+  ends. What lies before it stays, what lies behind it moves as its end
+  does.
+- The amount grows evenly over the range, or with `smooth` softly from and
+  to nothing. An even twist, taper or stretch would crease a body where
+  its range starts or ends inside it: refused, `smooth` makes it. An even
+  bend may start and end inside: it is tangent there.
+- `keep`: boxes along the axes (`low` to `high`, mm) in which nothing
+  moves; the deformation sets in over `transition` (a parameter) round
+  each.
+
+Every face is made anew within 0.001 mm of the exact image and with it its
+edges; a face that moves as a whole keeps its surface, a plane that stays
+plane stays one. A larger deviation than 0.0001 mm is told in the
+feature's information.
+
+Refused in words, with the place: a deformation that folds the body or
+turns it inside out (too tight a bend, a pull too steep for its radius);
+one no face follows within 0.001 mm; a bend of a full turn or more; a
+`toward` along the axis; a range that does not reach the body.
+
+When a design is turned (`reorient_design`) offsets and kept boxes turn
+with it.
+
+Code: `geometry/include/mitcad/geometry/face_blend.hpp`, `deform_body.hpp`
+(`geometry/src/face_blend.cpp`, `deform_body.cpp`, `smooth_fit.cpp`),
+`core/ffi/src/kernel/face_blend.rs`, `deform_body.rs`,
+`core/cpp/bridge/face_blend.cpp`, `deform_body.cpp`,
+`core/model-base/src/face_blend.rs`, `deform_body.rs`,
+`core/model/src/features/face_blend.rs`, `deform_body.rs`. Tests:
+`geometry.face_blend`, `geometry.deform_body`,
+`core/model-tests/features-surface/src/face_blend_tests.rs`,
+`deform_body_tests.rs`, `cli.face_blend`, `cli.deform_body`.

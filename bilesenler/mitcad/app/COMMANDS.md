@@ -330,7 +330,7 @@ SURFACE tab (`registerSurfaceCommands` in `SurfaceCommands.cpp`), CREATE:
 |---|---|
 | `sketch` | Create Sketch (a second place) |
 | `profiles` | Surface Extrude, Surface Revolve, Surface Sweep, Surface Loft, Surface Helix |
-| `edges` | Patch, Ruled Surface, Boundary Surface, Blend Surface |
+| `edges` | Patch, Ruled Surface, Boundary Surface, Blend Surface, Face Blend |
 | `offset` | Offset Surface |
 
 Buttons: Create Sketch, Surface Extrude, Patch. MODIFY:
@@ -339,7 +339,7 @@ Buttons: Create Sketch, Surface Extrude, Patch. MODIFY:
 |---|---|
 | `edit` | Trim, Untrim, Extend |
 | `bodies` | Stitch, Unstitch, Reverse Normal |
-| `quality` | Match Surface, Fair Surface, Edit Surface, Rebuild Surface |
+| `quality` | Match Surface, Fair Surface, Edit Surface, Rebuild Surface, Deform Body |
 | `thicken` | Thicken, Boundary Fill (a second place, its home Solid › Create) |
 
 Buttons: Trim, Thicken.
@@ -38669,3 +38669,39 @@ panel (`editRefusal`).
 
 Code: `app/commands/SurfacePoleCommands.cpp`,
 `app/MainWindowSurfacePoles.cpp`.
+
+## Face Blend and Deform Body
+
+[The features](../core/model-api/src/commands.md#face-blend-and-deform-body).
+
+**Face Blend** (`surface.face_blend`, the SURFACE tab's CREATE menu, after
+Blend Surface) rolls a ball between two faces or chains of faces:
+
+| Input | |
+|---|---|
+| First Faces, Second Faces | faces of one body each; the same body or two |
+| First Side, Second Side | the side the ball rolls on: Automatic, Front or Back |
+| Radius Type | Constant (Radius) or Law (Radii: rows of Position 0 to 1 and Radius) |
+| Smooth, Reverse | of a law: soft between two positions; counted from the other end |
+| Section | Arc or Conic (Rho) |
+| Trim Faces, Stitch | on at first; Trim Faces off for faces of solids |
+
+**Deform Body** (`surface.deform_body`, the MODIFY menu, after Rebuild
+Surface) takes a surface or solid Body and a Deformation:
+
+| Deformation | Inputs |
+|---|---|
+| Pull Points | rows of Point, X, Y, Z Distance (with arrows at the point), Set Total Distance, Radius, Falloff |
+| Bend | Axis, Toward, Angle |
+| Twist | Axis, Angle |
+| Taper, Stretch | Axis, Scale |
+
+All but Pull Points have Limit the Range (From, To along the axis) and
+Smooth. Kept Boxes hold boxes along the axes in which nothing moves, each
+with its Transition. X, Y and Z Distance and the boxes' sides are saved as
+numbers; Total Distance, Radius, Angle, Scale, From, To and Transition may
+be expressions. A feature with a fixed point or axis, which the command
+interface makes, opens in no panel (`editRefusal`).
+
+Code: `app/commands/FaceBlendCommands.cpp`,
+`app/commands/DeformBodyCommands.cpp`.
