@@ -141,6 +141,11 @@ inline const char* const kEditSurfaceCommand = "surface.edit_poles";
 void registerSurfacePoleCommands(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
                                  const SurfacePoleHooks& hooks);
 
+// Variable Offset and Section Surface (SurfaceLawCommands.cpp;
+// app/COMMANDS.md "Laws, Variable Offset and Section Surface"), in the
+// SURFACE tab's CREATE group.
+void registerSurfaceLawCommands(CommandRegistry& registry, const CommandContext& context);
+
 // Redefine Sketch Plane (mitcad#787, SketchPlaneCommands.cpp): a sketch
 // moved to another plane or face and placed there, from the sketch's
 // context menus; in the sketch `controller` edits it always takes that

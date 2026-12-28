@@ -31,6 +31,7 @@
 #include "LoftEnds.hpp"
 #include "NetworkBorders.hpp"
 #include "PlaceInputs.hpp"
+#include "SurfaceLaws.hpp"
 
 // The labels of this file's fixed choices for the catalogues: the panel
 // looks them up in the context Choice (mitcad#2737).
@@ -1854,14 +1855,21 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
   CommandDef def = surfaceCommand("surface.ruled", QObject::tr("Ruled Surface"), "ruled-surface",
                                   QObject::tr("A strip of surface off a chain of edges"));
   def.featureType = QStringLiteral("ruled_surface");
-  def.keywords << QStringLiteral("flange surface") << QStringLiteral("strip");
+  def.keywords << QStringLiteral("flange surface") << QStringLiteral("strip")
+               << QStringLiteral("law extension");
   const auto angled = choiceIs(QStringLiteral("mode"), QStringLiteral("angle"));
   def.inputs = sheetEdgeInputs();
   def.inputs += {
       selectionInput(QStringLiteral("face"), QObject::tr("Face Beside"), SelectKind::Face, 0, 1)
           .withTooltip(QObject::tr("For edges between two faces: the face the strip leaves"))
           .withoutMeshes(),
-      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("5 mm")).withStepMinimum(0.0, true),
+      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("5 mm"))
+          .withStepMinimum(0.0, true)
+          .withVisible([](const CommandState& state) { return !ruledWidthChanges(state); }),
+  };
+  // The width and the angle along the edges (SurfaceLaws.hpp).
+  def.inputs += ruledWidthInputs();
+  def.inputs += {
       choiceInput(QStringLiteral("mode"), QObject::tr("Direction"),
                   {{QStringLiteral("normal"), QStringLiteral("Normal")},
                    {QStringLiteral("tangent"), QStringLiteral("Tangent")},
@@ -1870,13 +1878,18 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("Along the face's normal, continuing the face, or at an angle from the "
                                    "normal")),
       valueInput(QStringLiteral("angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("45 deg"))
-          .withVisible(angled),
+          .withVisible([angled](const CommandState& state) { return angled(state) && !ruledAngleChanges(state); }),
+  };
+  def.inputs += ruledAngleInputs(angled);
+  def.inputs += {
       flipInput(QStringLiteral("flip"), QObject::tr("Flip")),
       choiceInput(QStringLiteral("corners"), QObject::tr("Corners"),
                   {{QStringLiteral("mitre"), QStringLiteral("Miter")}, {QStringLiteral("round"), QStringLiteral("Round")}},
                   QStringLiteral("mitre")),
   };
+  def.inputs += ruledSideInputs(angled);
   def.enabled = [&context] { return hasBodies(context); };
+  def.init = [](CommandState& state, const CommandContext&) { startRuledLaws(state); };
   def.build = [](const CommandState& state, const CommandContext&) {
     Built result;
     QJsonObject definition{{QStringLiteral("type"), QStringLiteral("ruled_surface")}};
@@ -1891,12 +1904,14 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
       }
       definition.insert(QStringLiteral("face"), face.first().name);
     }
-    definition.insert(QStringLiteral("distance"), state.expression(QStringLiteral("distance")));
+    if (!ruledWidthChanges(state)) {
+      definition.insert(QStringLiteral("distance"), state.expression(QStringLiteral("distance")));
+    }
     const QString mode = state.choice(QStringLiteral("mode"));
     if (mode != QStringLiteral("normal")) {
       definition.insert(QStringLiteral("mode"), mode);
     }
-    if (mode == QStringLiteral("angle")) {
+    if (mode == QStringLiteral("angle") && !ruledAngleChanges(state)) {
       definition.insert(QStringLiteral("angle"), state.expression(QStringLiteral("angle")));
     }
     if (state.checked(QStringLiteral("flip"))) {
@@ -1904,6 +1919,9 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
     }
     if (state.choice(QStringLiteral("corners")) == QStringLiteral("round")) {
       definition.insert(QStringLiteral("corners"), QStringLiteral("round"));
+    }
+    if (!addRuledLaws(definition, state, mode == QStringLiteral("angle"), result)) {
+      return result;
     }
     return Built::of(definition);
   };
@@ -1920,6 +1938,7 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
     state.setChecked(QStringLiteral("flip"), feature.value(QStringLiteral("flip")).toBool());
     const QString corners = str(feature, "corners");
     state.setChoice(QStringLiteral("corners"), corners.isEmpty() ? QStringLiteral("mitre") : corners);
+    loadRuledLaws(feature, state, context);
   };
   // A fixed direction has no input.
   def.canEdit = [](const QJsonObject& feature) {
@@ -3130,6 +3149,8 @@ void registerSurfaceCommands(CommandRegistry& registry, const CommandContext& co
   // linked to their sources (mitcad#3200).
   registry.add(referenceFacesCommand(context));
   registry.add(referenceEdgesCommand(context));
+  // Variable Offset and Section Surface (SurfaceLawCommands.cpp).
+  registerSurfaceLawCommands(registry, context);
 }
 
 } // namespace mitcad

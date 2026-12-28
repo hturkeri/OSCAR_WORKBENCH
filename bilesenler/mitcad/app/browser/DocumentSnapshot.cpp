@@ -1106,6 +1106,8 @@ QString featureIcon(const QString& type) {
       {QStringLiteral("fair_surface"), QStringLiteral("fair-surface")},
       {QStringLiteral("edit_surface"), QStringLiteral("edit-surface")},
       {QStringLiteral("rebuild_surface"), QStringLiteral("rebuild-surface")},
+      {QStringLiteral("variable_offset"), QStringLiteral("variable-offset")},
+      {QStringLiteral("section_surface"), QStringLiteral("section-surface")},
       // Plastic part features (mitcad#459).
       {QStringLiteral("plastic_rule"), QStringLiteral("plastic")},
       {QStringLiteral("boss"), QStringLiteral("plastic")},
