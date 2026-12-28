@@ -31,7 +31,7 @@
   {"cmd": "edit_feature", "uid": "F3", "def": {"type": "edit_surface", "body": "F2.b0", "net": [6, 5],
     "rebuild": {"v_degree": 3, "v_patches": 2}, "moves": [{"v": 1, "offset": [6, 0, 0]}],
     "locks": {"v_start": "g1", "v_end": "g0"}}},
-  {"expect": {"feature": "EditSurface1", "status": "error", "error_contains": "locked border"}},
+  {"expect": {"feature": "EditSurface1", "status": "error", "error_contains": "u 0, v 1, which is locked"}},
   {"cmd": "edit_feature", "uid": "F3", "def": {"type": "edit_surface", "body": "F2.b0", "net": [6, 5],
     "rebuild": {"v_degree": 3, "v_patches": 3}, "moves": [{"v": 2, "offset": [6, 0, 0]}],
     "locks": {"v_start": "g1", "v_end": "g0"}}},

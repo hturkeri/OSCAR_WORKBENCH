@@ -139,8 +139,11 @@ fn defaults_are_not_saved_and_a_design_opens_as_saved() {
         assert!(rebuilt.get(field).is_none(), "{field}: {rebuilt}");
     }
     let text = doc.to_json();
-    let opened = Document::from_json(&text, MockKernel::default()).unwrap();
+    let mut opened = Document::from_json(&text, MockKernel::default()).unwrap();
     assert_eq!(opened.to_json(), text);
+    opened
+        .command(&json!({"cmd": "recompute"}).to_string())
+        .unwrap();
     ok(&opened, "F3");
     ok(&opened, "F4");
 }
