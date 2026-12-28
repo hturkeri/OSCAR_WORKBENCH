@@ -1,0 +1,17 @@
+[
+  {"comment": "The design of cli.section_surface reopened: as saved; then L = 40 and r = 15: the sections follow, the step stays tangent."},
+  {"expect": {"query": {"query": "properties", "bodies": ["F2.b0"]}, "tolerance": 1e-06, "result": {"bodies": [{"uid": "F2.b0", "area": 709.279764003177}]}}},
+  {"expect": {"query": {"query": "properties", "bodies": ["F5.b0"]}, "tolerance": 1e-06, "result": {"bodies": [{"uid": "F5.b0", "area": 688.6761448177914}]}}},
+  {"expect": {"query": {"query": "properties", "bodies": ["F13.b0"]}, "tolerance": 1e-06, "result": {"bodies": [{"uid": "F13.b0", "area": 478.53981633974485}]}}},
+  {"cmd": "set_parameter", "name": "L", "value": 40},
+  {"cmd": "set_parameter", "name": "r", "value": 15},
+  {"expect": {"feature": "F2", "status": "ok"}},
+  {"expect": {"body": "F2.b0", "tolerance": 0.001}},
+  {"expect": {"query": {"query": "properties", "bodies": ["F2.b0"]}, "tolerance": 1e-06, "result": {"bodies": [{"uid": "F2.b0", "area": 875.6731874723596}]}}},
+  {"expect": {"feature": "F5", "status": "ok"}},
+  {"expect": {"query": {"query": "properties", "bodies": ["F5.b0"]}, "tolerance": 1e-06, "result": {"bodies": [{"uid": "F5.b0", "area": 918.2348597570552}]}}},
+  {"expect": {"feature": "F10", "status": "ok"}},
+  {"expect": {"body": "F8.b0", "max": [90, 20, 16], "faces": 3, "edges": 10, "tolerance": 0.001}},
+  {"expect": {"query": {"query": "edge_continuity", "bodies": [{"body": "F8.b0"}], "samples": 40, "gap": 0.001, "angle": 0.05}, "result": {"counts": {"g1": 2}}}},
+  {"expect": {"feature": "F19", "status": "ok"}}
+]
