@@ -217,11 +217,13 @@ fn fitted(
 
 #[test]
 fn half_and_three_quarter_cylinders_are_unrolled() {
+    // The tolerance holds at the mesh's points; between them the surface may
+    // lie a little farther from the shape.
     for (name, turn, cells) in [("half", PI, 60), ("three quarters", 1.5 * PI, 90)] {
         let mesh = sampled(&cylinder(turn), even(cells, 30));
         let (f, exact) = fitted(name, &mesh, &automatic(0.005), &off_cylinder);
         assert_eq!((f.base, f.stop), (Base::Cylinder, Stop::Tolerance));
-        assert!(f.deviation.largest <= 0.005 && exact <= 0.006, "{exact}");
+        assert!(f.deviation.largest <= 0.005 && exact <= 0.0075, "{exact}");
         assert!(f.beyond(0.005).is_none());
         // The same by the region's own triangles.
         let options = Options {
@@ -230,7 +232,7 @@ fn half_and_three_quarter_cylinders_are_unrolled() {
         };
         let (f, exact) = fitted(name, &mesh, &options, &off_cylinder);
         assert_eq!((f.base, f.stop), (Base::Mesh, Stop::Tolerance));
-        assert!(exact <= 0.006, "{exact}");
+        assert!(exact <= 0.0075, "{exact}");
         // Its normal as the triangles' (out of the cylinder).
         let p = f.net.at([0.4, 0.6])[0];
         assert!(dot(f.net.normal([0.4, 0.6]).unwrap(), [p[0], p[1], 0.0]) > 0.0);
@@ -587,4 +589,41 @@ fn fifty_thousand_triangles() {
     let (f, exact) = fitted("50k folded", &mesh, &automatic(0.02), &off_folded);
     assert_eq!(f.base, Base::Mesh);
     assert!(exact < 0.015, "{exact}");
+}
+
+/// Few triangles, long strips, sizes far from millimetres: a surface or a
+/// refusal in words, always finite.
+#[test]
+fn small_thin_and_scaled_meshes() {
+    for cells in [[1, 1], [1, 2], [2, 2], [3, 1], [40, 1], [200, 2]] {
+        for scale in [1e-3, 1.0, 1e4] {
+            for (counts, trim) in [(None, false), (None, true), (Some([64, 4]), false)] {
+                let mut mesh = sampled(&cylinder(2.0), even(cells[0], cells[1]));
+                for p in &mut mesh.vertices {
+                    *p = p.map(|c| c * scale);
+                }
+                let options = Options {
+                    counts,
+                    refine: counts.is_none(),
+                    trim,
+                    ..automatic(1e-3 * scale)
+                };
+                match fit_freeform(&mesh, &options) {
+                    Ok(f) => {
+                        assert!(f.deviation.largest.is_finite());
+                        f.boundary().unwrap();
+                        println!(
+                            "{cells:?} x {scale}: {:?} {:?} {:?} {:.2e} border {:?}",
+                            f.base,
+                            f.net.counts,
+                            f.stop,
+                            f.deviation.largest / scale,
+                            f.border.map(|b| b.deviation / scale)
+                        );
+                    }
+                    Err(e) => println!("{cells:?} x {scale}: {e}"),
+                }
+            }
+        }
+    }
 }

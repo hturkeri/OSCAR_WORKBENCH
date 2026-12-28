@@ -162,6 +162,7 @@ impl Cloud<'_> {
         rounds: usize,
     ) -> Option<State> {
         let mut best: Option<State> = None;
+        let mut before = f64::INFINITY;
         for _ in 0..rounds {
             let net = net::fit(self.points, &uv, &self.weights, counts, self.smoothing)?;
             let mut largest: f64 = 0.0;
@@ -179,8 +180,8 @@ impl Cloud<'_> {
                     distance.copysign(side)
                 })
                 .collect();
-            let gain = best.as_ref().map_or(1.0, |b| 1.0 - largest / b.largest);
-            if gain > 0.0 {
+            let sum: f64 = signed.iter().map(|d| d * d).sum();
+            if best.as_ref().is_none_or(|b| largest < b.largest) {
                 best = Some(State {
                     net,
                     uv: uv.clone(),
@@ -188,9 +189,11 @@ impl Cloud<'_> {
                     largest,
                 });
             }
-            if gain < 0.03 || largest <= tolerance {
+            // A hundredth less (RMS) is worth another round.
+            if largest <= tolerance || sum > 0.98 * before {
                 break;
             }
+            before = sum;
         }
         best
     }
@@ -298,7 +301,7 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
 
     let (mut state, stop) = match options.counts {
         Some(counts) if !options.refine => (
-            cloud.settle(uv, counts, 0.0, 12).ok_or(NOT_FITTED)?,
+            cloud.settle(uv, counts, 0.0, 40).ok_or(NOT_FITTED)?,
             Stop::Chosen,
         ),
         from => refined(&cloud, uv, size, from, options.tolerance)?,
