@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: MIT
+//! Free-form fits on exact shapes sampled as meshes: every fitted surface
+//! is measured against the shape itself, not only against the mesh.
+
+use std::f64::consts::{PI, TAU};
+
+use mitcad_vec3::{add_scaled, cross, dot, norm, sub, unit};
+
+use super::super::synthetic::noisy_sphere;
+use super::super::{Point, TriangleMesh};
+use super::*;
+use crate::boundary::BoundaryCurve;
+
+/// An even number in 0..1 of a seed.
+fn chance(seed: u64) -> f64 {
+    let mut z = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x2545_f491_4f6c_dd1d;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// How a shape is sampled.
+#[derive(Clone, Copy)]
+struct Sampling {
+    cells: [usize; 2],
+    /// Up to this far along the normal, either way, evenly spread.
+    noise: f64,
+    /// The inner vertices moved by up to this share of a cell.
+    uneven: f64,
+    /// Cells left out round a place (in the parameters, 0..1), within a
+    /// radius.
+    hole: Option<([f64; 2], f64)>,
+}
+
+fn even(nu: usize, nv: usize) -> Sampling {
+    Sampling {
+        cells: [nu, nv],
+        noise: 0.0,
+        uneven: 0.0,
+        hole: None,
+    }
+}
+
+type Place<'a> = &'a dyn Fn(f64, f64) -> Point;
+
+fn sampled(place: Place, s: Sampling) -> TriangleMesh {
+    let [nu, nv] = s.cells;
+    let mut mesh = TriangleMesh::default();
+    for i in 0..=nu {
+        for j in 0..=nv {
+            let seed = (i * (nv + 1) + j) as u64;
+            let shift = |k: u64, at: usize, n: usize| {
+                if at == 0 || at == n {
+                    0.0
+                } else {
+                    s.uneven * (2.0 * chance(4 * seed + k) - 1.0)
+                }
+            };
+            let u = (i as f64 + shift(0, i, nu)) / nu as f64;
+            let v = (j as f64 + shift(1, j, nv)) / nv as f64;
+            let p = place(u, v);
+            let h = 1e-5;
+            let n = unit(cross(
+                sub(place(u + h, v), place(u - h, v)),
+                sub(place(u, v + h), place(u, v - h)),
+            ))
+            .unwrap();
+            mesh.vertices.push(add_scaled(
+                p,
+                n,
+                s.noise * (2.0 * chance(4 * seed + 2) - 1.0),
+            ));
+        }
+    }
+    let at = |i: usize, j: usize| (i * (nv + 1) + j) as u32;
+    for i in 0..nu {
+        for j in 0..nv {
+            let middle = [(i as f64 + 0.5) / nu as f64, (j as f64 + 0.5) / nv as f64];
+            if s.hole
+                .is_some_and(|(c, r)| (middle[0] - c[0]).hypot(middle[1] - c[1]) < r)
+            {
+                continue;
+            }
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            if (i + j) % 2 == 0 {
+                mesh.triangles.extend([[a, b, c], [a, c, d]]);
+            } else {
+                mesh.triangles.extend([[a, b, d], [b, c, d]]);
+            }
+        }
+    }
+    super::super::joined(&mesh)
+}
+
+fn cylinder(turn: f64) -> impl Fn(f64, f64) -> Point {
+    move |u, v| {
+        let a = turn * u;
+        [10.0 * a.cos(), 10.0 * a.sin(), 30.0 * v]
+    }
+}
+
+fn off_cylinder(p: Point) -> f64 {
+    (p[0].hypot(p[1]) - 10.0).abs()
+}
+
+/// A torus of radii 30 and 8: 100 degrees round, 250 degrees of its tube.
+fn torus_piece(u: f64, v: f64) -> Point {
+    let (a, b) = (100f64.to_radians() * u, 250f64.to_radians() * v);
+    let r = 30.0 + 8.0 * b.cos();
+    [r * a.cos(), r * a.sin(), 8.0 * b.sin()]
+}
+
+fn off_torus(p: Point) -> f64 {
+    ((p[0].hypot(p[1]) - 30.0).hypot(p[2]) - 8.0).abs()
+}
+
+fn saddle(u: f64, v: f64) -> Point {
+    let (x, y) = (40.0 * u - 20.0, 30.0 * v - 15.0);
+    [x, y, x * y / 40.0 + x * x / 100.0]
+}
+
+fn off_saddle(p: Point) -> f64 {
+    let [x, y, z] = p;
+    let (fx, fy) = (y / 40.0 + x / 50.0, x / 40.0);
+    (z - x * y / 40.0 - x * x / 100.0).abs() / (1.0 + fx * fx + fy * fy).sqrt()
+}
+
+/// A wavy sheet 80 by 60.
+fn wavy(u: f64, v: f64) -> Point {
+    let (x, y) = (80.0 * u, 60.0 * v);
+    [x, y, 3.0 * (x / 9.0).sin() * (y / 11.0).cos()]
+}
+
+fn off_wavy(p: Point) -> f64 {
+    let [x, y, z] = p;
+    let (fx, fy) = (
+        3.0 / 9.0 * (x / 9.0).cos() * (y / 11.0).cos(),
+        3.0 / 11.0 * (x / 9.0).sin() * (y / 11.0).sin(),
+    );
+    (z - 3.0 * (x / 9.0).sin() * (y / 11.0).cos()).abs() / (1.0 + fx * fx + fy * fy).sqrt()
+}
+
+/// Two arcs of radius 10 and 220 degrees that turn opposite ways, 25 wide:
+/// a sheet folded like an S.
+fn folded(u: f64, v: f64) -> Point {
+    let turn = 220f64.to_radians();
+    let a = 2.0 * turn * u;
+    let [x, y] = if a <= turn {
+        [10.0 * a.sin(), 10.0 - 10.0 * a.cos()]
+    } else {
+        let b = turn - (a - turn);
+        // The second centre: beyond the arcs' common point.
+        let centre = [20.0 * turn.sin(), 10.0 - 20.0 * turn.cos()];
+        [centre[0] - 10.0 * b.sin(), centre[1] + 10.0 * b.cos()]
+    };
+    [x, y, 25.0 * v]
+}
+
+fn off_folded(p: Point) -> f64 {
+    let turn = 220f64.to_radians();
+    let first = (p[0].hypot(p[1] - 10.0) - 10.0).abs();
+    let second = ((p[0] - 20.0 * turn.sin()).hypot(p[1] - 10.0 + 20.0 * turn.cos()) - 10.0).abs();
+    first.min(second)
+}
+
+fn automatic(tolerance: f64) -> Options {
+    Options {
+        tolerance,
+        counts: None,
+        refine: true,
+        base: Base::Auto,
+        smoothing: 1.0,
+        trim: false,
+    }
+}
+
+/// The distances of the surface, all over its parameters, from the shape.
+fn off_shape(net: &Net, off: &dyn Fn(Point) -> f64) -> Deviation {
+    Deviation::of(
+        (0..=150).flat_map(|i| {
+            (0..=150).map(move |j| off(net.at([i, j].map(|k| f64::from(k) / 150.0))[0]))
+        }),
+    )
+}
+
+/// Fits, prints and returns the surface and its largest distance from the
+/// shape.
+fn fitted(
+    name: &str,
+    mesh: &TriangleMesh,
+    options: &Options,
+    off: &dyn Fn(Point) -> f64,
+) -> (Freeform, f64) {
+    let begin = std::time::Instant::now();
+    let f = fit_freeform(mesh, options).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let time = begin.elapsed();
+    let Deviation {
+        largest: exact,
+        rms,
+        ..
+    } = off_shape(&f.net, off);
+    println!(
+        "{name}: {} triangles, {:?}, {:?} poles, mesh {:.5} / {:.5} / {:.5} (largest/mean/RMS), \
+         exact shape {exact:.5} (RMS {rms:.5}), {:?}, border {:?}, {time:.2?}",
+        mesh.triangles.len(),
+        f.base,
+        f.net.counts,
+        f.deviation.largest,
+        f.deviation.mean,
+        f.deviation.rms,
+        f.stop,
+        f.border.as_ref().map(|b| b.deviation),
+    );
+    f.boundary().unwrap();
+    (f, exact)
+}
+
+#[test]
+fn half_and_three_quarter_cylinders_are_unrolled() {
+    for (name, turn, cells) in [("half", PI, 60), ("three quarters", 1.5 * PI, 90)] {
+        let mesh = sampled(&cylinder(turn), even(cells, 30));
+        let (f, exact) = fitted(name, &mesh, &automatic(0.005), &off_cylinder);
+        assert_eq!((f.base, f.stop), (Base::Cylinder, Stop::Tolerance));
+        assert!(f.deviation.largest <= 0.005 && exact <= 0.006, "{exact}");
+        assert!(f.beyond(0.005).is_none());
+        // The same by the region's own triangles.
+        let options = Options {
+            base: Base::Mesh,
+            ..automatic(0.005)
+        };
+        let (f, exact) = fitted(name, &mesh, &options, &off_cylinder);
+        assert_eq!((f.base, f.stop), (Base::Mesh, Stop::Tolerance));
+        assert!(exact <= 0.006, "{exact}");
+        // Its normal as the triangles' (out of the cylinder).
+        let p = f.net.at([0.4, 0.6])[0];
+        assert!(dot(f.net.normal([0.4, 0.6]).unwrap(), [p[0], p[1], 0.0]) > 0.0);
+    }
+}
+
+#[test]
+fn torus_piece_saddle_wavy_and_folded_sheets() {
+    let mesh = sampled(&torus_piece, even(80, 60));
+    let (f, exact) = fitted("torus piece", &mesh, &automatic(0.01), &off_torus);
+    assert_eq!(f.stop, Stop::Tolerance);
+    assert!(exact <= 0.012, "{exact}");
+
+    let mesh = sampled(&saddle, even(50, 40));
+    let (f, exact) = fitted("saddle", &mesh, &automatic(0.001), &off_saddle);
+    assert_eq!((f.base, f.stop), (Base::Plane, Stop::Tolerance));
+    assert!(exact <= 0.0012, "{exact}");
+
+    let mesh = sampled(&wavy, even(100, 80));
+    let (f, exact) = fitted("wavy", &mesh, &automatic(0.005), &off_wavy);
+    assert_eq!((f.base, f.stop), (Base::Plane, Stop::Tolerance));
+    assert!(exact <= 0.006, "{exact}");
+    // More than the twelve control points the small fit stops at.
+    assert!(f.net.counts[0] > 12, "{:?}", f.net.counts);
+
+    let mesh = sampled(&folded, even(140, 40));
+    let (f, exact) = fitted("folded", &mesh, &automatic(0.01), &off_folded);
+    assert_eq!((f.base, f.stop), (Base::Mesh, Stop::Tolerance));
+    assert!(exact <= 0.012, "{exact}");
+}
+
+/// Noise of a known size: the fit stops at it, says how large it is, and
+/// lies much nearer the shape than the noisy points do.
+#[test]
+fn noise_stops_the_refinement() {
+    let noise = 0.05;
+    for (name, place, off, cells) in [
+        (
+            "noisy wavy",
+            &wavy as Place,
+            &off_wavy as &dyn Fn(Point) -> f64,
+            [100, 80],
+        ),
+        ("noisy folded", &folded, &off_folded, [140, 40]),
+        ("noisy torus", &torus_piece, &off_torus, [80, 60]),
+        (
+            "noisy cylinder",
+            &cylinder(1.5 * PI),
+            &off_cylinder,
+            [90, 40],
+        ),
+    ] {
+        let mesh = sampled(
+            place,
+            Sampling {
+                noise,
+                ..even(cells[0], cells[1])
+            },
+        );
+        let (f, exact) = fitted(name, &mesh, &automatic(0.01), off);
+        let Stop::Noise(size) = f.stop else {
+            panic!("{name}: {:?}", f.stop);
+        };
+        // Evenly spread noise has an RMS of its limit over the root of 3.
+        let rms = noise / 3f64.sqrt();
+        assert!((size / rms - 1.0).abs() < 0.12, "{name}: {size} for {rms}");
+        // The largest at the sheet's rim, where points hold it from one
+        // side only.
+        assert!(exact < 1.2 * noise, "{name}: {exact}");
+        let near = off_shape(&f.net, off).rms;
+        assert!(near < 0.35 * rms, "{name}: {near}");
+        assert!(f.beyond(0.01).unwrap().contains("the mesh's own noise"));
+        // Within the noise nothing is refined.
+        let (f, _) = fitted(name, &mesh, &automatic(0.08), off);
+        assert_eq!(f.stop, Stop::Tolerance);
+    }
+}
+
+#[test]
+fn uneven_triangles_and_a_hole() {
+    let rough = Sampling {
+        uneven: 0.45,
+        hole: Some(([0.55, 0.45], 0.12)),
+        ..even(90, 70)
+    };
+    for (name, place, off, limit) in [
+        (
+            "uneven wavy",
+            &wavy as Place,
+            &off_wavy as &dyn Fn(Point) -> f64,
+            0.35,
+        ),
+        ("uneven folded", &folded, &off_folded, 0.1),
+        ("uneven cylinder", &cylinder(1.5 * PI), &off_cylinder, 0.05),
+    ] {
+        let mesh = sampled(place, rough);
+        let (f, exact) = fitted(name, &mesh, &automatic(0.01), off);
+        assert_eq!((f.holes, f.stop), (1, Stop::Tolerance), "{name}");
+        // The hole is bridged smoothly, near the shape no point tells of.
+        assert!(exact < limit, "{name}: {exact}");
+    }
+    // Many control points where a coarse mesh has few points: still tame,
+    // and smoother with more smoothing.
+    let coarse = sampled(
+        &wavy,
+        Sampling {
+            hole: Some(([0.5, 0.5], 0.2)),
+            noise: 0.05,
+            ..even(24, 18)
+        },
+    );
+    let bending = |net: &Net| -> f64 {
+        let at = |i: usize, j: usize| net.poles[i * net.counts[1] + j][2];
+        (1..net.counts[0] - 1)
+            .flat_map(|i| (0..net.counts[1]).map(move |j| (i, j)))
+            .map(|(i, j)| (at(i - 1, j) - 2.0 * at(i, j) + at(i + 1, j)).powi(2))
+            .sum()
+    };
+    let mut last = f64::INFINITY;
+    for smoothing in [1.0, 100.0, 10000.0] {
+        let options = Options {
+            counts: Some([50, 40]),
+            refine: false,
+            smoothing,
+            ..automatic(0.01)
+        };
+        let (f, exact) = fitted("coarse, 50 by 40", &coarse, &options, &off_wavy);
+        assert_eq!((f.net.counts, f.stop), ([50, 40], Stop::Chosen));
+        assert!(exact < 3.0, "{exact}");
+        let now = bending(&f.net);
+        assert!(now < last, "{now} after {last}");
+        last = now;
+    }
+}
+
+#[test]
+fn chosen_counts_are_kept_and_may_be_refined() {
+    let mesh = sampled(&wavy, even(100, 80));
+    let mut last = f64::INFINITY;
+    for counts in [[10, 8], [20, 16], [64, 64]] {
+        let options = Options {
+            counts: Some(counts),
+            refine: false,
+            ..automatic(0.001)
+        };
+        let (f, exact) = fitted("chosen", &mesh, &options, &off_wavy);
+        assert_eq!((f.net.counts, f.stop), (counts, Stop::Chosen));
+        assert!(exact < last);
+        last = exact;
+    }
+    assert!(last < 0.001, "{last}");
+    let options = Options {
+        counts: Some([10, 10]),
+        ..automatic(0.005)
+    };
+    let (f, _) = fitted("from 10 by 10", &mesh, &options, &off_wavy);
+    assert_eq!(f.stop, Stop::Tolerance);
+    assert_eq!(f.net.counts[0], f.net.counts[1]);
+}
+
+/// Points along the border curves.
+fn border_points(f: &Freeform) -> Vec<Point> {
+    let body = f.boundary().unwrap();
+    let mut out = Vec::new();
+    for curve in &body.curves {
+        let BoundaryCurve::BSpline { knots, poles, .. } = curve else {
+            panic!("a border curve is a B-spline");
+        };
+        let mut full = vec![0.0; DEGREE];
+        full.extend(knots);
+        full.extend([1.0; DEGREE]);
+        for i in 0..=200 {
+            let (first, values) = net::basis(&full, poles.len(), f64::from(i) / 200.0);
+            let mut p = [0.0; 3];
+            for k in 0..4 {
+                p = add_scaled(p, poles[first + k], values[0][k]);
+            }
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// A round blank of the wavy sheet, its border on a circle seen from above;
+/// and a rectangular one, with its corners.
+#[test]
+fn trimmed_to_a_smooth_border() {
+    let disc = |u: f64, v: f64| {
+        let a = TAU * v;
+        let r = 25.0 * (0.02 + 0.98 * u);
+        let (x, y) = (40.0 + r * a.cos(), 30.0 + r * a.sin());
+        wavy(x / 80.0, y / 60.0)
+    };
+    let mut mesh = sampled(&disc, even(30, 120));
+    // Its middle closed.
+    let sheet = map::Sheet::of(&mesh).unwrap();
+    let inner = sheet.loops[1].clone();
+    let centre = mesh.vertices.len() as u32;
+    mesh.vertices.push(wavy(0.5, 0.5));
+    for i in 0..inner.len() {
+        let of = |k: usize| sheet.vertex[inner[k % inner.len()] as usize];
+        mesh.triangles.push([of(i + 1), of(i), centre]);
+    }
+    let options = Options {
+        trim: true,
+        ..automatic(0.01)
+    };
+    let f = fit_freeform(&mesh, &options).unwrap();
+    let border = f.border.as_ref().unwrap();
+    println!(
+        "disc: {:?} poles, mesh {:.5}, border {:.5}",
+        f.net.counts, f.deviation.largest, border.deviation
+    );
+    assert_eq!((f.stop, f.holes), (Stop::Tolerance, 0));
+    assert!(border.deviation <= 0.0142, "{}", border.deviation);
+    let mut worst: f64 = 0.0;
+    for p in border_points(&f) {
+        worst = worst.max(((p[0] - 40.0).hypot(p[1] - 30.0) - 25.0).abs());
+        assert!(off_wavy(p) < 0.012, "{}", off_wavy(p));
+    }
+    println!("disc: border up to {worst:.5} from the circle");
+    assert!(worst < 0.02, "{worst}");
+
+    for (name, place) in [("sheet", &wavy as Place), ("folded sheet", &folded)] {
+        let mesh = sampled(place, even(100, 60));
+        let f = fit_freeform(&mesh, &options).unwrap();
+        let body = f.boundary().unwrap();
+        println!("{name}: border {:.5}", f.border.as_ref().unwrap().deviation);
+        assert_eq!(body.edges.len(), 4, "{name}");
+        // The corners are the sheet's.
+        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let near = body
+                .vertices
+                .iter()
+                .map(|p| norm(sub(*p, place(u, v))))
+                .fold(f64::INFINITY, f64::min);
+            assert!(near < 0.011, "{name}: {near}");
+        }
+    }
+}
+
+#[test]
+fn regions_that_cannot_be_laid_flat_are_refused() {
+    let refused = |mesh: &TriangleMesh, base: Base| {
+        fit_freeform(
+            mesh,
+            &Options {
+                base,
+                ..automatic(0.01)
+            },
+        )
+        .unwrap_err()
+    };
+    // Closed, a tube, a ring with a window, two pieces, nearly closed.
+    let ball = noisy_sphere([0.0; 3], 10.0, 40, 20, 0.0);
+    let e = refused(&ball, Base::Auto);
+    assert!(e.contains("the region is closed"), "{e}");
+    let tube = sampled(&cylinder(TAU), even(60, 30));
+    let e = refused(&tube, Base::Auto);
+    assert!(e.contains("open at two ends"), "{e}");
+    let e = refused(&tube, Base::Cylinder);
+    assert!(e.contains("all the way round the cylinder"), "{e}");
+    let ring = super::super::synthetic::torus(20.0, 6.0, 40, 20);
+    let window = super::super::submesh(&ring, |t| t > 8);
+    let e = refused(&window, Base::Auto);
+    assert!(e.contains("has a handle"), "{e}");
+    let half = sampled(&cylinder(PI), even(30, 10));
+    let mut away = half.clone();
+    for p in &mut away.vertices {
+        p[2] += 100.0;
+    }
+    let e = refused(&super::super::merged(&[half, away]), Base::Auto);
+    assert!(e.contains("in 2 pieces"), "{e}");
+    let nearly = super::super::submesh(&ball, |t| t > 2);
+    let e = refused(&nearly, Base::Auto);
+    println!("{e}");
+    assert!(e.contains("closes in on itself"), "{e}");
+    // A chosen base the region folds over.
+    let sheet = sampled(&folded, even(100, 20));
+    let e = refused(&sheet, Base::Plane);
+    assert!(e.contains("folds over"), "{e}");
+    let e = refused(&sheet, Base::Cylinder);
+    assert!(e.contains("folds over"), "{e}");
+}
+
+/// 50 000 triangles: how long each way of laying flat takes.
+#[test]
+fn fifty_thousand_triangles() {
+    let noise = Sampling {
+        noise: 0.01,
+        uneven: 0.3,
+        ..even(200, 125)
+    };
+    let mesh = sampled(&wavy, noise);
+    assert_eq!(mesh.triangles.len(), 50_000);
+    let (_, exact) = fitted("50k wavy", &mesh, &automatic(0.02), &off_wavy);
+    assert!(exact < 0.015, "{exact}");
+    let mesh = sampled(&folded, noise);
+    let (f, exact) = fitted("50k folded", &mesh, &automatic(0.02), &off_folded);
+    assert_eq!(f.base, Base::Mesh);
+    assert!(exact < 0.015, "{exact}");
+}
