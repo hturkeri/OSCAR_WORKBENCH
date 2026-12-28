@@ -70,6 +70,7 @@
 #include "mitcad/geometry/naming.hpp"
 #include "sheet_edges.hpp"
 #include "spine.hpp"
+#include "surface_chains.hpp"
 #include "util.hpp"
 
 namespace mitcad::geometry {
@@ -428,12 +429,18 @@ TopoDS_Face plane_face(const gp_Pln& plane, const TopoDS_Shape& around) {
   return BRepBuilderAPI_MakeFace(plane, -size, size, -size, size).Face();
 }
 
+constexpr const char* kNoG3 =
+    "boundary surface: a border meets the face beside it up to G2 (the same curvature); G3 is for Match Surface and "
+    "Blend Surface";
+
 GeomAbs_Shape order_of(Continuity continuity) {
   switch (continuity) {
   case Continuity::G1:
     return GeomAbs_G1;
   case Continuity::G2:
     return GeomAbs_G2;
+  case Continuity::G3:
+    throw std::invalid_argument(kNoG3);
   case Continuity::G0:
     break;
   }
@@ -1223,9 +1230,6 @@ TopoDS_Face matched_face(const TopoDS_Face& face, const Chain& target, Continuit
   const std::vector<Station> ends = stations(target, 1, false);
   const bool reverse = start.Distance(ends[1].point) + end.Distance(ends[0].point) <
                        start.Distance(ends[0].point) + end.Distance(ends[1].point);
-  if (closed(target)) {
-    throw std::invalid_argument("unsupported: match surface to a closed chain of edges");
-  }
   const std::vector<Station> seam = stations(target, n, with_face, reverse ? 1.0 : 0.0, reverse);
   std::vector<double> s_params;
   std::vector<double> t_params;
@@ -1382,9 +1386,7 @@ TopoDS_Face faired_face(const Shape& body, int f, const Fairing& fairing) {
     return TopoDS_Face();
   }
   if (!natural(face)) {
-    const std::string why = ", which is not bounded by its surface's parameter range alone";
-    throw std::invalid_argument(face_error(detail::primary_name(body, f), "unsupported: fair surface of a face" + why,
-                                           "unsupported: fair surface of face " + detail::primary_name(body, f) + why));
+    return detail::faired_trimmed_face(body, f, fairing);
   }
   TopLoc_Location location;
   const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(face, location);
@@ -1443,7 +1445,12 @@ ShapePtr blend_surface(const std::string& feature, const BlendEnd& from, const B
       throw std::invalid_argument("blend surface: a bulge must be more than -1");
     }
   }
-  return detail::run("blend surface", [&] { return blend(feature, from, to, reverse_pairing); });
+  return detail::run("blend surface", [&] {
+    if (from.continuity == Continuity::G3 || to.continuity == Continuity::G3) {
+      return one_face(feature, "blend", detail::blended_g3_face(from, to, reverse_pairing));
+    }
+    return blend(feature, from, to, reverse_pairing);
+  });
 }
 
 ShapePtr boundary_fill(const std::string& feature, const std::vector<BoundaryCurve>& loop,
@@ -1461,11 +1468,18 @@ ShapePtr boundary_fill(const std::string& feature, const std::vector<BoundaryCur
 
 ShapePtr boundary_network(const std::string& feature, const std::vector<BoundaryCurve>& u,
                           const std::vector<BoundaryCurve>& v) {
+  for (const std::vector<BoundaryCurve>* curves : {&u, &v}) {
+    for (const BoundaryCurve& curve : *curves) {
+      if (curve.continuity == Continuity::G3) {
+        throw std::invalid_argument(kNoG3);
+      }
+    }
+  }
   return detail::run("boundary surface", [&] { return network(feature, u, v); });
 }
 
 ShapePtr match_surface(const Shape& body, const std::string& face, const EdgeChain& target,
-                       Continuity continuity) {
+                       Continuity continuity, const MatchEdges& edges) {
   require_sheet(body, "match surface");
   return detail::run("match surface", [&] {
     int f = 0;
@@ -1483,14 +1497,11 @@ ShapePtr match_surface(const Shape& body, const std::string& face, const EdgeCha
       }
       f = found.front();
     }
-    if (!natural(body.face(f))) {
-      const std::string why = ", which is not bounded by its surface's parameter range alone";
-      const std::string name = detail::primary_name(body, f);
-      throw std::invalid_argument(face_error(name, "unsupported: match surface of a face" + why,
-                                             "unsupported: match surface of face " + name + why));
-    }
     const Chain chain = chain_of(target, continuity != Continuity::G0, "match surface");
-    return replaced(body, {{f, matched_face(body.face(f), chain, continuity)}});
+    if (edges.whole() && continuity != Continuity::G3 && !closed(chain) && natural(body.face(f))) {
+      return replaced(body, {{f, matched_face(body.face(f), chain, continuity)}});
+    }
+    return replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges)}});
   });
 }
 
@@ -1524,6 +1535,13 @@ ShapePtr fair_surface(const Shape& body, const std::vector<std::string>& faces, 
     }
     return replaced(body, faired);
   });
+}
+
+// What the sources beside this one share of it (surface_chains.hpp).
+
+detail::JoinedChain detail::joined_chain(const EdgeChain& input, bool faces_needed, const char* what) {
+  const Chain chain = chain_of(input, faces_needed, what);
+  return {chain.body, chain.wire, chain.face_of};
 }
 
 } // namespace mitcad::geometry

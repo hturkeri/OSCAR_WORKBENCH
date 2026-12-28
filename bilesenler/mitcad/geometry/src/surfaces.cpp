@@ -253,6 +253,9 @@ GeomAbs_Shape order_of(Continuity continuity) {
     return GeomAbs_G1;
   case Continuity::G2:
     return GeomAbs_G2;
+  case Continuity::G3:
+    throw std::invalid_argument("patch: a patch meets the face beside an edge up to G2 (the same curvature); G3 is for "
+                                "Match Surface and Blend Surface");
   case Continuity::G0:
     break;
   }

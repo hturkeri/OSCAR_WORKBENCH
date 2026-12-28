@@ -5,6 +5,7 @@
 // Surface and Fair Surface. None changes its inputs. Lengths are
 // millimetres.
 
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,7 +32,7 @@ struct EdgeChain {
 
 // One end of a blend: its chain, how much of the face beside the chain the
 // blend repeats (G0 through the edges, G1 tangent, G2 also curved as the
-// face) and how full it leaves (0 the plain bridge; > -1).
+// face, G3 its curvature also changing across the edge as the face's) and how full it leaves (0 the plain bridge; > -1).
 struct BlendEnd {
   EdgeChain chain;
   Continuity continuity = Continuity::G1;
@@ -40,8 +41,9 @@ struct BlendEnd {
 
 // A new surface body of one face "<feature>:blend" bridging the two
 // chains (open or both closed), each end meeting its face as asked. The
-// blend is cubic across (quintic with a G2 end) and fitted through points
-// along the chains. Two open chains meet at the nearer corners (the sum of
+// blend is cubic across (quintic with a G2 end, of degree seven with a G3
+// end, which is measured before it is returned and refused in words where
+// it misses) and fitted through points along the chains. Two open chains meet at the nearer corners (the sum of
 // the distances between their paired ends the smaller); `reverse_pairing`
 // meets the other corners instead (mitcad#3464). A closed pair keeps its
 // seam matching either way.
@@ -95,13 +97,44 @@ ShapePtr boundary_fill(const std::string& feature, const std::vector<BoundaryCur
 ShapePtr boundary_network(const std::string& feature, const std::vector<BoundaryCurve>& u,
                           const std::vector<BoundaryCurve>& v);
 
-// The surface body with its face `face` (its only face when empty; one
-// bounded by its surface's parameter range alone) rebuilt: the side
-// nearest the target's chain moved onto it and meeting the target's face
-// beside the chain with `continuity`, the opposite side kept. The face
-// keeps its name; the body's faces are sewn again.
+// Which part of the face Match Surface moves (every field empty: the side
+// of the face nearest the target's chain, the whole of it).
+struct MatchEdges {
+  // Edges of the face that join into one chain, open or closed: references
+  // and free edges of openings.
+  std::vector<std::string> edges;
+  std::vector<OpeningEdges> openings;
+  // The part of an open chain that is matched, from and to a share of its
+  // length (0 to 1, the first the smaller), counted along the face's
+  // boundary with the face on the left seen against its normal. Beyond it
+  // the face returns to where it was over at most a quarter of the chain.
+  std::optional<std::array<double, 2>> range;
+  // The part of the target's chain that part meets, counted the same way
+  // along (the ends that lie nearer each other are paired); `range` when
+  // empty.
+  std::optional<std::array<double, 2>> target_range;
+
+  bool whole() const { return edges.empty() && openings.empty() && !range && !target_range; }
+};
+
+// The surface body with its face `face` (its only face when empty)
+// rebuilt: a chain of its edges moved onto the target's chain and meeting
+// the target's face beside it with `continuity`. The face keeps its name;
+// the body's faces are sewn again.
+//
+// A face bounded by its surface's parameter range alone whose nearest side
+// meets an open chain up to G2 is rebuilt across to the opposite side,
+// which is kept. Every other request (a trimmed face, chosen edges, a
+// closed chain, a range, G3) bends the face's surface by the smoothest
+// field that meets the target and trims it by the same curves in its
+// parameters: holes and the trims beside the chain keep their place in the
+// parameters and ride along; the edges shared with other faces and the
+// outer edges that do not touch the chain stay where they are. The result
+// is measured against the target and the edges kept before it is returned;
+// a request that cannot be met is refused in words (placed_error, the
+// values measured in the detail).
 ShapePtr match_surface(const Shape& body, const std::string& face, const EdgeChain& target,
-                       Continuity continuity);
+                       Continuity continuity, const MatchEdges& edges = {});
 
 // How Fair Surface moves a B-spline face's control points.
 struct Fairing {
@@ -112,10 +145,12 @@ struct Fairing {
 };
 
 // The body with its B-spline faces among `faces` (references; every face
-// when empty; each bounded by its surface's parameter range alone)
-// faired: inner control points moved towards a net of less bending,
-// boundary rows kept. Faces of other surface types stay as they are; the
-// faces keep their names.
+// when empty) faired: inner control points moved towards a net of less
+// bending, boundary rows kept. On a trimmed face every control point that
+// shapes the surface along an edge is held, so the face keeps its edges
+// and its tangents there exactly, and the net is refined where too few are
+// left to move; refused in words when none is. Faces of other surface
+// types stay as they are; the faces keep their names.
 ShapePtr fair_surface(const Shape& body, const std::vector<std::string>& faces, const Fairing& fairing);
 
 } // namespace mitcad::geometry
