@@ -3145,6 +3145,29 @@ pub trait Kernel: Send {
     ) -> Result<crate::surface_poles::RebuiltSurface<Self::Shape>, KernelError> {
         Err(KernelError::Unsupported("rebuilt surfaces"))
     }
+
+    // Face Blend (`crate::face_blend`) and Deform Body
+    // (`crate::deform_body`).
+
+    /// The sheet a ball sweeps rolling between two sets of faces, faces
+    /// `<feature>:blend`, ending where it leaves them; with `trim` the
+    /// faces cut along it, with `stitch` all in one body.
+    fn face_blend(
+        &self,
+        _spec: &crate::face_blend::FaceBlendSpec<'_, Self::Shape>,
+    ) -> Result<crate::face_blend::FaceBlendShapes<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("face blends"))
+    }
+
+    /// The surface or solid body carried through the deformation, face by
+    /// face: its faces keep their names and their neighbours.
+    fn deform_body(
+        &self,
+        _body: &Self::Shape,
+        _spec: &crate::deform_body::DeformSpec,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("deformed bodies"))
+    }
 }
 
 /// A corner's setback (mitcad#3952): the vertex and how far from it the

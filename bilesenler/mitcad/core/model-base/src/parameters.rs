@@ -557,6 +557,8 @@ pub fn slot_unit(slot: &str) -> Unit {
         // Decimate Mesh's share of the triangles to keep, in percent
         // (mitcad#3528).
         || slot == "keep"
+        // A Face Blend's conic sections, a Deform Body's taper and stretch.
+        || matches!(slot, "rho" | "shape.scale")
     {
         Unit::NONE
     } else {
@@ -867,6 +869,8 @@ mod tests {
             "teeth",
             "set_screws.count",
             "count",
+            "rho",
+            "shape.scale",
         ] {
             assert!(slot_unit(slot).is_unitless(), "{slot}");
         }

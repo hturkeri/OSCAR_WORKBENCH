@@ -339,6 +339,8 @@ pub(super) fn links_of(def: &FeatureDef) -> Links {
         D::PrintRegions(_) => Links::None,
         // Edit Surface's and Rebuild Surface's body is their component's.
         D::EditSurface(_) | D::RebuildSurface(_) => Links::None,
+        // So are Face Blend's and Deform Body's.
+        D::FaceBlend(_) | D::DeformBody(_) => Links::None,
     }
 }
 

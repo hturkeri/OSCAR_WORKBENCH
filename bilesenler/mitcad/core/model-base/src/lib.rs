@@ -100,3 +100,7 @@ pub mod flex_drape;
 pub mod surface_quality;
 // Edit Surface and Rebuild Surface: a face's control net moved or refitted.
 pub mod surface_poles;
+// Face Blend (a ball rolled between two faces) and Deform Body (a body
+// carried through a deformation of space).
+pub mod deform_body;
+pub mod face_blend;

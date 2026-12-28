@@ -491,6 +491,13 @@ pub use edit_surface::EditSurfaceDef;
 pub mod rebuild_surface;
 pub use rebuild_surface::RebuildSurfaceDef;
 
+// Face Blend and Deform Body: a ball rolled between faces, a body bent,
+// twisted, tapered, stretched or pulled as a whole.
+pub mod face_blend;
+pub use face_blend::{BlendFacesRef, FaceBlendDef, RadiusAt};
+pub mod deform_body;
+pub use deform_body::{DeformBodyDef, DeformShape, KeepBox, PullPoint};
+
 // Chamfer's vertex form: corners cut off (mitcad#3943).
 pub use chamfer::{ChamferEdgeDistanceDef, ChamferVertexDef, ChamferVertexSizeDef};
 
@@ -748,6 +755,8 @@ feature_types! {
     PrintRegions(PrintRegionsDef),
     // Edit Surface and Rebuild Surface.
     EditSurface(EditSurfaceDef), RebuildSurface(RebuildSurfaceDef),
+    // Face Blend and Deform Body.
+    FaceBlend(FaceBlendDef), DeformBody(DeformBodyDef),
 }
 
 /// Brings a feature definition in an earlier form up to date before it is

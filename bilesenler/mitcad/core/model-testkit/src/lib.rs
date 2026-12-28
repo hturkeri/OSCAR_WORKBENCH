@@ -9934,6 +9934,141 @@ impl Kernel for MockKernel {
             ],
         })
     }
+
+    // Face Blend and Deform Body: what is asked for in words; bodies keep
+    // their faces, a blend is a sheet of one face.
+
+    fn face_blend(
+        &self,
+        spec: &mitcad_model_base::face_blend::FaceBlendSpec<'_, MockShape>,
+    ) -> Result<mitcad_model_base::face_blend::FaceBlendShapes<MockShape>, KernelError> {
+        self.call("face_blend")?;
+        let mut sides = Vec::new();
+        for side in [&spec.first, &spec.second] {
+            if let Some(face) = side.faces.iter().find(|f| !side.body.has_face(f)) {
+                return Err(KernelError::failed(format!("the body has no face {face}")));
+            }
+            let faces: Vec<String> = side.faces.iter().map(ToString::to_string).collect();
+            sides.push(format!("{} {}", faces.join("+"), side.side.as_str()));
+        }
+        let radii: Vec<String> = spec
+            .radii
+            .iter()
+            .map(|(at, radius)| format!("{} at {}", number(*radius), number(*at)))
+            .collect();
+        self.specs.borrow_mut().push(format!(
+            "face_blend({}, radius {}{}{}{}{}{}{})",
+            sides.join(", "),
+            radii.join(" "),
+            if spec.smooth { " smooth" } else { "" },
+            if spec.reverse { " reverse" } else { "" },
+            spec.rho
+                .map(|rho| format!(" rho {}", number(rho)))
+                .unwrap_or_default(),
+            if spec.one_body { " one body" } else { "" },
+            if spec.trim { " trim" } else { "" },
+            if spec.stitch { " stitch" } else { "" },
+        ));
+        let blend = one_face_sheet(spec.feature, "blend");
+        let cut = |body: &MockShape| {
+            let mut cut = body.clone();
+            cut.history = format!("trimmed({})", body.history);
+            cut
+        };
+        if spec.stitch {
+            let mut all = cut(spec.first.body);
+            if !spec.one_body {
+                all.faces.extend(spec.second.body.faces.iter().cloned());
+                all.edges.extend(spec.second.body.edges.iter().cloned());
+            }
+            all.faces.extend(blend.faces);
+            all.history = format!("blended({})", all.history);
+            return Ok(mitcad_model_base::face_blend::FaceBlendShapes {
+                blend: None,
+                first: Some(all),
+                second: None,
+            });
+        }
+        Ok(mitcad_model_base::face_blend::FaceBlendShapes {
+            blend: Some(blend),
+            first: spec.trim.then(|| cut(spec.first.body)),
+            second: (spec.trim && !spec.one_body).then(|| cut(spec.second.body)),
+        })
+    }
+
+    /// The body with its history marked deformed.
+    fn deform_body(
+        &self,
+        body: &MockShape,
+        spec: &mitcad_model_base::deform_body::DeformSpec,
+    ) -> Result<MockShape, KernelError> {
+        use mitcad_model_base::deform_body::{DeformKind, DeformRange};
+        self.call("deform_body")?;
+        let vector = |v: &[f64; 3]| v.map(number).join(",");
+        let along = |along: &DeformRange| {
+            format!(
+                "along {} from {}{}{}",
+                vector(&along.direction),
+                vector(&along.origin),
+                along
+                    .range
+                    .map(|[a, b]| format!(" over {} to {}", number(a), number(b)))
+                    .unwrap_or_default(),
+                if along.smooth { " smooth" } else { "" }
+            )
+        };
+        let mut text = match &spec.kind {
+            DeformKind::Pull(points) => {
+                let points: Vec<String> = points
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} by {} within {} {}",
+                            vector(&p.point),
+                            vector(&p.offset),
+                            number(p.radius),
+                            p.falloff.as_str()
+                        )
+                    })
+                    .collect();
+                format!("pull {}", points.join("; "))
+            }
+            DeformKind::Bend {
+                along: range,
+                toward,
+                angle,
+            } => format!(
+                "bend {} toward {} {}",
+                number(*angle),
+                vector(toward),
+                along(range)
+            ),
+            DeformKind::Twist {
+                along: range,
+                angle,
+            } => format!("twist {} {}", number(*angle), along(range)),
+            DeformKind::Taper {
+                along: range,
+                scale,
+            } => format!("taper {} {}", number(*scale), along(range)),
+            DeformKind::Stretch {
+                along: range,
+                scale,
+            } => format!("stretch {} {}", number(*scale), along(range)),
+        };
+        for kept in &spec.kept {
+            text += &format!(
+                ", keep {} to {} within {}",
+                vector(&kept.low),
+                vector(&kept.high),
+                number(kept.transition)
+            );
+        }
+        self.specs.borrow_mut().push(format!("deform_body({text})"));
+        let mut deformed = body.clone();
+        deformed.history = format!("deformed({})", body.history);
+        Ok(deformed)
+    }
 }
 
 /// The mock's corners of dressed edges (mitcad#3952): each three faces of
