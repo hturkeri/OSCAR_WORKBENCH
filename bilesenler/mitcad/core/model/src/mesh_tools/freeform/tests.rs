@@ -472,6 +472,61 @@ fn trimmed_to_a_smooth_border() {
     }
 }
 
+/// Regions cut out of a grid along its cells: a disc and an L with teeth
+/// of a cell for a border, over the plane and folded. The border is smooth
+/// all the same, runs within a cell of the teeth, and the teeth are told.
+#[test]
+fn a_jagged_border_is_smoothed_and_told() {
+    let cut = |place: Place, inside: &dyn Fn(f64, f64) -> bool| -> TriangleMesh {
+        let flat = sampled(&|u, v| [u, v, 0.0], even(100, 70));
+        let bent = sampled(place, even(100, 70));
+        assert_eq!(flat.triangles, bent.triangles);
+        super::super::submesh(&bent, |t| {
+            let c = flat.triangles[t].map(|v| flat.vertices[v as usize]);
+            let m = super::super::centroid(&c);
+            inside(m[0], m[1])
+        })
+    };
+    let disc = |u: f64, v: f64| (u - 0.5).hypot((v - 0.5) * 0.75) < 0.33;
+    let angle = |u: f64, v: f64| (0.1..0.45).contains(&u) || (u < 0.9 && (0.1..0.5).contains(&v));
+    for (name, place, off, inside) in [
+        (
+            "disc",
+            &wavy as Place,
+            &off_wavy as &dyn Fn(Point) -> f64,
+            &disc as &dyn Fn(f64, f64) -> bool,
+        ),
+        ("L", &wavy, &off_wavy, &angle),
+        ("folded disc", &folded, &off_folded, &disc),
+        ("folded L", &folded, &off_folded, &angle),
+    ] {
+        let mesh = cut(place, inside);
+        let options = Options {
+            trim: true,
+            ..automatic(0.02)
+        };
+        let f = fit_freeform(&mesh, &options).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let border = f.border.as_ref().unwrap();
+        let worst = border_points(&f).into_iter().map(off).fold(0.0, f64::max);
+        println!(
+            "jagged {name}: {:?} {:?} poles, mesh {:.5}, {:?}, border {:.4} from the teeth, \
+             {worst:.5} off the shape, {} edges",
+            f.base,
+            f.net.counts,
+            f.deviation.largest,
+            f.stop,
+            border.deviation,
+            f.boundary().unwrap().edges.len(),
+        );
+        assert_eq!(f.stop, Stop::Tolerance, "{name}");
+        assert!(border.deviation < 1.2, "{name}: {}", border.deviation);
+        assert!(worst < 0.1, "{name}: {worst}");
+        if border.deviation > 0.02 {
+            assert!(border.beyond(0.02).unwrap().contains("too jagged"));
+        }
+    }
+}
+
 #[test]
 fn regions_that_cannot_be_laid_flat_are_refused() {
     let refused = |mesh: &TriangleMesh, base: Base| {

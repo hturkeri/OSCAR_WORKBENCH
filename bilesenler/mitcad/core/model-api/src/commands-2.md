@@ -25087,7 +25087,9 @@ otherwise), `plane`, `cylinder`, `cone`, `sphere` or `bspline`.
 - B-spline: a bicubic surface (4 to 12 control points each way) over the
   vertices' mean plane, fitted by least squares to their heights over it
   with a little smoothing, untrimmed; the region must face one side of
-  that plane (`the region folds over …`).
+  that plane (`the region folds over …`). With one of the free-form
+  settings it is fitted as [Free-form fits of a
+  scan](commands.md#free-form-fits-of-a-scan) say.
 - The deviation is the largest distance of a vertex from the surface.
   `auto` takes the first of plane, cylinder, sphere, cone and B-spline
   within `tolerance` and is refused when none is (`no surface lies within

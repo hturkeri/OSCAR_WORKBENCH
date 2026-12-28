@@ -52,9 +52,7 @@ pub(super) fn basis(knots: &[f64], poles: usize, t: f64) -> (usize, [[f64; 4]; 3
         out[1][k] = lower(&values[2], 3, k);
         quadratic[k] = lower(&values[1], 2, k);
     }
-    for k in 0..4 {
-        out[2][k] = lower(&quadratic, 3, k);
-    }
+    out[2] = std::array::from_fn(|k| lower(&quadratic, 3, k));
     (first, out)
 }
 
@@ -219,11 +217,11 @@ pub(super) fn fit(
                 for (d, of) in b.iter_mut().enumerate() {
                     of[k] += wk * p[d];
                 }
-                for o2 in 0..=o {
-                    for i2 in 0..4 {
+                for (o2, along) in bo[0].iter().enumerate().take(o + 1) {
+                    for (i2, across) in bi[0].iter().enumerate() {
                         let l = number(fo + o2, fi + i2);
                         if l <= k {
-                            a.add(k, l, wk * bo[0][o2] * bi[0][i2]);
+                            a.add(k, l, wk * along * across);
                         }
                     }
                 }

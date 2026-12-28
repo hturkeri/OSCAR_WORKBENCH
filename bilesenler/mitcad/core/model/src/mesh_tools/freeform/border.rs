@@ -264,17 +264,18 @@ fn in_space(net: &Net, curve: &Curve, size: Flat, from: f64, to: f64) -> Option<
         let end = |i: usize| (i == 0 || i == poles - 1).then(|| ends[usize::from(i != 0)]);
         for i in [0, poles - 1] {
             a.add(i, i, 1.0);
-            for d in 0..3 {
-                b[d][i] = end(i)?[d];
+            let place = end(i)?;
+            for (of, value) in b.iter_mut().zip(place) {
+                of[i] = value;
             }
         }
         for s in 0..=samples {
             let t = s as f64 / samples as f64;
             let (first, values) = basis(&knots, poles, t);
             let mut p = place(t);
-            for k in 0..4 {
+            for (k, value) in values[0].iter().enumerate() {
                 if let Some(e) = end(first + k) {
-                    p = add_scaled(p, e, -values[0][k]);
+                    p = add_scaled(p, e, -value);
                 }
             }
             for k in 0..4 {

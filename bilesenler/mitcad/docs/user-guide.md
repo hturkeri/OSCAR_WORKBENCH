@@ -22963,10 +22963,43 @@ example "Removed 48 triangles; filled 1 hole".
   face as a sketch plane. The timeline says what was fitted and how close
   the mesh lies to it, for example "Fitted a cylinder of radius 10.002
   mm; the mesh lies within 0.012 mm of it".
+  Free-form regions are fitted with **B-Spline** (see below).
 
 Scripts, `mitcad-cli run` and MCP use the same features and the
 `mesh_section` command
 ([commands.md](../core/model-api/src/commands-2.md#mesh-tools-for-reverse-engineering)).
+
+#### Fitting a free-form region
+
+Choose **B-Spline** as the **Surface** to put a smooth free-form surface on
+a region of a scan. It may be wavy, wrap round like three quarters of a
+tube, or fold over like an S.
+
+- **Control Points**: **Automatic** uses as many as the **Tolerance**
+  needs, up to 64 each way. It stops earlier when what is left is the
+  scan's own noise, and says how large that noise is: more control points
+  would only copy it into the surface. **Chosen** takes your **Points Along
+  U** and **Points Along V** (4 to 64); **Chosen, Refined** starts there
+  and adds more where the tolerance needs them. **Up to 12, Flat Regions**
+  is the simple fit of earlier versions, for regions that face one side.
+- **Lay Flat Over**: the region is laid flat before the fit. **Auto** picks
+  the region's mean plane, a cylinder or a cone where the region does not
+  fold over it, and else spreads the region out by its own triangles.
+- **Smoothing**: 1 follows the mesh closely. Larger values (100, 10000)
+  bend the surface less, which calms it across holes and where the scan
+  has few points. Holes in the region are always bridged.
+- **Trim to Border** cuts the surface along a smooth curve that follows the
+  region's outer border and keeps its corners. Without it the surface goes
+  on to the rectangle round the region laid flat.
+
+The timeline tells the largest, the mean and the RMS distance of the
+mesh's points from the surface. If the largest is more than the tolerance,
+the surface is still made, with a warning that says what stopped it: the
+noise, too few points in the mesh, or the most control points reached.
+
+A region that cannot be laid flat is refused: a closed one, a tube open at
+both ends, one with a handle, or one in several pieces. Split it with
+Segment Mesh or Remove Region first.
 
 ### Mesh tools: Smooth, Combine, Offset, Align and Plane Cut
 

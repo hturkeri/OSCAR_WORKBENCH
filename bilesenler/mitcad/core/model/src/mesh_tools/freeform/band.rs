@@ -6,20 +6,15 @@
 
 /// The sum of products of two slices of one length.
 fn product(a: &[f64], b: &[f64]) -> f64 {
+    let ((fours, rest), (others, other)) = (a.as_chunks::<4>(), b.as_chunks::<4>());
     let mut sums = [0.0f64; 4];
-    let (ca, cb) = (a.chunks_exact(4), b.chunks_exact(4));
-    let rest: f64 = ca
-        .remainder()
-        .iter()
-        .zip(cb.remainder())
-        .map(|(x, y)| x * y)
-        .sum();
-    for (x, y) in ca.zip(cb) {
+    for (x, y) in fours.iter().zip(others) {
         for k in 0..4 {
             sums[k] += x[k] * y[k];
         }
     }
-    rest + sums[0] + sums[1] + sums[2] + sums[3]
+    let last: f64 = rest.iter().zip(other).map(|(x, y)| x * y).sum();
+    last + sums[0] + sums[1] + sums[2] + sums[3]
 }
 
 /// The lower triangle, each row from its first entry to the diagonal.

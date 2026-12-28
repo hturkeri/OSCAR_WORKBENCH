@@ -732,19 +732,19 @@ fn let_go(
         rhs[held] = flat[held];
         for ((t, cot), x) in triangles.iter().zip(cots).zip(&own) {
             let (mut c, mut s) = (0.0, 0.0);
-            for k in 0..3 {
+            for (k, weight) in cot.iter().enumerate() {
                 let (a, b) = ((k + 1) % 3, (k + 2) % 3);
                 let e = minus(x[b], x[a]);
                 let f = minus(flat[t[b] as usize], flat[t[a] as usize]);
-                c += cot[k] * (e[0] * f[0] + e[1] * f[1]);
-                s += cot[k] * turn(e, f);
+                c += weight * (e[0] * f[0] + e[1] * f[1]);
+                s += weight * turn(e, f);
             }
             let r = c.hypot(s).max(1e-300);
             let (c, s) = (c / r, s / r);
-            for k in 0..3 {
+            for (k, weight) in cot.iter().enumerate() {
                 let (a, b) = ((k + 1) % 3, (k + 2) % 3);
                 let e = minus(x[b], x[a]);
-                let w = 0.5 * cot[k];
+                let w = 0.5 * weight;
                 let turned = [w * (c * e[0] - s * e[1]), w * (s * e[0] + c * e[1])];
                 for d in 0..2 {
                     rhs[t[b] as usize][d] += turned[d];

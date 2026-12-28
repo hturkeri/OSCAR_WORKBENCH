@@ -8,7 +8,7 @@
 //!    a cylinder or a cone, or by its own triangles where it folds.
 //! 2. A bicubic surface is fitted to the vertices at their places by least
 //!    squares with a bending energy ([`net`]), each vertex weighed by the
-//!    area round it; the vertices then move to their nearest points of the
+//!    size of the triangles round it; the vertices then move to their nearest points of the
 //!    surface and it is fitted again, until that no longer helps.
 //! 3. Unless the control points are chosen, their number grows until every
 //!    vertex lies within the tolerance. It stops earlier, and says so, when
@@ -262,13 +262,19 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
         .map(|p| [0, 1].map(|k| (p[k] - low[k]) / size[k]))
         .collect();
 
-    // Each vertex weighed by the area round it, within limits.
+    // Each vertex weighed by the size of the triangles round it, within
+    // limits: one on the border as one inside.
     let mut weights = vec![0.0; points.len()];
+    let mut round = vec![0.0f64; points.len()];
     for tri in &sheet.triangles {
         let a = norm(area_normal(&tri.map(|v| points[v as usize])));
         for v in tri {
             weights[*v as usize] += a;
+            round[*v as usize] += 1.0;
         }
+    }
+    for (w, n) in weights.iter_mut().zip(&round) {
+        *w /= n.max(1.0);
     }
     let mean = weights.iter().sum::<f64>() / weights.len() as f64;
     for w in &mut weights {
