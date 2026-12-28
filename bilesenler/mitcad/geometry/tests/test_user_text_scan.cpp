@@ -222,6 +222,8 @@ const Allowed kAllowed[] = {
     {"faceops.cpp", "\", through removed face \"",
      "own_thickness_shell(): the faces, depth and point of a wall reaching through an opening, for the detail of "
      "placed_error() below (mitcad#2914)"},
+    {"surface_chains.cpp", "std::snprintf(text, sizeof text, \"%.4g\", value)",
+     "short_number(): a measured value for an error's detail, placed_error()"},
 };
 
 bool allowed(const std::string& file, const std::string& text) {

@@ -33,7 +33,9 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GCE2d_MakeSegment.hxx>
+#include <GeomAPI_PointsToBSplineSurface.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <GeomAbs_Shape.hxx>
 #include <Geom2d_BezierCurve.hxx>
 #include <Geom2d_Circle.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
@@ -710,6 +712,226 @@ void test_matches_that_cannot_be_are_refused() {
   CHECK(throws_with([&] { g::boundary_fill("F5", {ring}); }, "G3"));
 }
 
+// ---- Faces of splines, whole sides, joined bodies --------------------------
+
+using Place = std::function<gp_Pnt(double, double)>;
+
+// The bicubic (C2) spline through n x m places of the function over 0..1.
+occ::handle<Geom_BSplineSurface> spline(const Place& f, int n, int m) {
+  NCollection_Array2<gp_Pnt> points(1, n, 1, m);
+  for (int i = 1; i <= n; ++i) {
+    for (int j = 1; j <= m; ++j) {
+      points(i, j) = f((i - 1.0) / (n - 1), (j - 1.0) / (m - 1));
+    }
+  }
+  return GeomAPI_PointsToBSplineSurface(points, 3, 3, GeomAbs_C2, 1.0e-6).Surface();
+}
+
+g::ShapePtr whole(const std::string& name, const occ::handle<Geom_Surface>& surface) {
+  double u1 = 0, u2 = 0, v1 = 0, v2 = 0;
+  surface->Bounds(u1, u2, v1, v2);
+  return patch(name, surface, u1, u2, v1, v2);
+}
+
+g::ShapePtr upright_cylinder() {
+  return patch("F2:round", new Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, -25), gp_Dir(0, 1, 0), gp_Dir(0, 0, 1)), 25.0),
+               -1.2, 0.0, 0.0, 30.0);
+}
+
+gp_Pnt wavy(double u, double v) {
+  return gp_Pnt(6 + 40 * u + 2 * v, 30 * v + 3 * u, 5 + 3 * std::sin(4 * u + 2 * v));
+}
+
+// Bends the other way along its border: the curvature across passes 0.
+gp_Pnt turning(double u, double v) {
+  return gp_Pnt(-40 + 40 * u + 3 * std::sin(3 * v), 30 * v, 4 * std::sin(2 * u + 1) + 3 * std::cos(3 * v) + 2 * u * v);
+}
+
+int joined(const g::Shape& body) {
+  int count = 0;
+  for (int e = 0; e < body.edge_count(); ++e) {
+    count += body.edge_faces(e)[1] >= 0 ? 1 : 0;
+  }
+  return count;
+}
+
+// A whole side of an untrimmed face is measured like any other match.
+void test_a_whole_side_meets_what_was_asked() {
+  const Place ripple = [](double u, double v) {
+    return gp_Pnt(-40 + 40 * u, 30 * v, 1.5 * std::sin(18 * v) * u + 3 * u * u);
+  };
+  const Place flat = [](double u, double v) { return gp_Pnt(5 + 40 * u, 30 * v, 2); };
+  struct Case {
+    const char* name;
+    g::ShapePtr face;
+    g::ShapePtr target;
+    gp_Pnt rim;
+    Continuity most;
+  };
+  const std::vector<Case> cases{
+      {"flat to a cylinder", whole("F1:flat", spline(flat, 4, 4)), upright_cylinder(), gp_Pnt(0, 15, 0), Continuity::G2},
+      {"free-form to free-form", whole("F1:free", spline(wavy, 9, 9)), whole("F2:free", spline(turning, 9, 9)),
+       turning(1, 0.5), Continuity::G2},
+      {"flat to ripples", whole("F1:flat", spline(flat, 5, 5)), whole("F2:ripples", spline(ripple, 7, 41)),
+       ripple(1, 0.5), Continuity::G1}};
+  for (const Case& one : cases) {
+    for (const Continuity c : {Continuity::G0, Continuity::G1, Continuity::G2}) {
+      if (c > one.most) {
+        continue;
+      }
+      const g::ShapePtr made = g::match_surface(*one.face, "", chain(one.target, {one.rim}), c);
+      check_border((std::string("whole side, ") + one.name + " " + named(c)).c_str(),
+                   across(*made, free_edge(*made, one.rim), *one.target, {free_edge(*one.target, one.rim)}), c);
+      check_usable(*made, *one.target, 0.0);
+      CHECK(made->notes().empty());
+    }
+  }
+  // What cannot be met: refused, but kept with a warning in words for a
+  // design built before it was measured.
+  const Case& ripples = cases.back();
+  const g::EdgeChain rim = chain(ripples.target, {ripples.rim});
+  CHECK(throws_with([&] { g::match_surface(*ripples.face, "", rim, Continuity::G2); }, "match surface: "));
+  g::MatchEdges before;
+  before.keep_unmet = true;
+  const g::ShapePtr kept = g::match_surface(*ripples.face, "", rim, Continuity::G2, before);
+  CHECK(BRepCheck_Analyzer(kept->occt()).IsValid());
+  CHECK(kept->notes().size() == 1);
+  if (kept->notes().size() == 1) {
+    std::printf("%s\n", kept->notes().front().c_str());
+    CHECK(kept->notes().front().find("the target") != std::string::npos);
+    CHECK(kept->notes().front().find("F1") == std::string::npos);
+  }
+}
+
+// A match never takes the faces of a body apart without a word.
+void test_a_joined_body_stays_joined() {
+  const occ::handle<Geom_Surface> plane = new Geom_Plane(gp_Ax3(gp_Pnt(0, 0, 3), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)));
+  const g::ShapePtr face = patch("F1:face", plane, 6, 26, 0, 30);
+  const g::ShapePtr behind = patch("F1:behind", plane, 26, 46, 0, 30);
+  const g::ShapePtr beside = patch("F1:beside", plane, 6, 26, 30, 50);
+  const g::ShapePtr target = upright_cylinder();
+  const gp_Pnt rim(0, 15, 0);
+  const g::ShapePtr two = g::stitch({face.get(), behind.get()}, 1.0e-3);
+  const g::ShapePtr corner = g::stitch({face.get(), beside.get()}, 1.0e-3);
+  CHECK(joined(*two) == 1 && joined(*corner) == 1);
+  for (const Continuity c : {Continuity::G0, Continuity::G1, Continuity::G2}) {
+    const g::ShapePtr made = g::match_surface(*two, "F1:face", chain(target, {rim}), c);
+    CHECK(joined(*made) == 1);
+    check_border((std::string("a face joined behind ") + named(c)).c_str(),
+                 across(*made, free_edge(*made, rim), *target, {free_edge(*target, rim)}), c);
+    // The edge beside the side starts where the side has to leave.
+    CHECK(throws_with([&] { g::match_surface(*corner, "F1:face", chain(target, {rim}), c); }, "keep its other edges"));
+  }
+  // The side nearest the target is the one that joins the faces.
+  CHECK(throws_with([&] { g::match_surface(*two, "F1:behind", chain(target, {rim}), Continuity::G1); },
+                    "joins another face of the body"));
+  g::MatchEdges before;
+  before.keep_unmet = true;
+  const g::ShapePtr apart = g::match_surface(*corner, "F1:face", chain(target, {rim}), Continuity::G1, before);
+  CHECK(apart->face_count() == 2);
+  CHECK(apart->notes().size() == 1 && apart->notes().front().find("came apart") != std::string::npos);
+}
+
+// The same smooth face with other knots gives the same smooth match: no
+// refusal for its knots, no swinging inside.
+void test_a_faces_knots_hardly_matter() {
+  const g::ShapePtr target = upright_cylinder();
+  const gp_Pnt rim(0, 15, 0);
+  struct Case {
+    std::string name;
+    occ::handle<Geom_BSplineSurface> surface;
+    Continuity most;
+  };
+  std::vector<Case> cases;
+  for (const int n : {4, 5, 6, 8, 12, 20}) {
+    cases.push_back({"cubic of " + std::to_string(n), spline(wavy, n, n), Continuity::G3});
+  }
+  // A quadratic with C1 knots.
+  NCollection_Array2<gp_Pnt> poles(1, 7, 1, 7);
+  for (int i = 1; i <= 7; ++i) {
+    for (int j = 1; j <= 7; ++j) {
+      poles(i, j) = wavy((i - 1) / 6.0, (j - 1) / 6.0);
+    }
+  }
+  NCollection_Array1<double> knots(1, 6);
+  NCollection_Array1<int> times(1, 6);
+  for (int k = 1; k <= 6; ++k) {
+    knots(k) = (k - 1) / 5.0;
+    times(k) = k == 1 || k == 6 ? 3 : 1;
+  }
+  cases.push_back({"C1 quadratic", new Geom_BSplineSurface(poles, knots, knots, times, times, 2, 2), Continuity::G2});
+  for (const Case& one : cases) {
+    const g::ShapePtr face = whole("F1:free", one.surface);
+    for (const Continuity c : {Continuity::G1, Continuity::G2, Continuity::G3}) {
+      if (c > one.most) {
+        continue;
+      }
+      const g::ShapePtr made =
+          g::match_surface(*face, "", chain(target, {rim}), c, moved(face, {one.surface->Value(0.0, 0.5)}));
+      check_border((one.name + " to a cylinder " + named(c)).c_str(),
+                   across(*made, free_edge(*made, rim), *target, {free_edge(*target, rim)}), c);
+      const BRepAdaptor_Surface surface(made->face(0));
+      double border = 0.0;
+      double inside = 0.0;
+      for (int i = 0; i <= 40; ++i) {
+        for (int j = 0; j <= 40; ++j) {
+          const double off =
+              surface.Value(i / 40.0, j / 40.0).Distance(one.surface->Value(i / 40.0, j / 40.0));
+          (i == 0 ? border : inside) = std::max(i == 0 ? border : inside, off);
+        }
+      }
+      std::printf("  border moved %.2f mm, inside at most %.2f mm\n", border, inside);
+      CHECK(inside <= 1.3 * border);
+    }
+  }
+}
+
+// G3 between plain shapes, open and closed, and where the target's
+// curvature passes through 0.
+void test_plain_shapes_meet_g3() {
+  const occ::handle<Geom_Surface> plane = new Geom_Plane(gp_Ax3(gp_Pnt(0, 0, 3), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)));
+  const occ::handle<Geom_Surface> ball =
+      new Geom_SphericalSurface(gp_Ax3(gp_Pnt(-30, 15, -10), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0)), 30.0);
+  const g::ShapePtr flat = patch("F1:flat", plane, 6, 46, 0, 30);
+  const g::ShapePtr free = whole("F1:free", spline(wavy, 9, 9));
+  const g::ShapePtr zone = patch("F2:zone", ball, -0.4, 0.4, 0.3, 1.2);
+  const g::ShapePtr turned = whole("F2:free", spline(turning, 9, 9));
+  struct Case {
+    const char* name;
+    g::ShapePtr face;
+    g::ShapePtr target;
+    gp_Pnt rim;
+    Continuity most; // the turning face's own rate jumps at its knots
+  };
+  for (const Case& one : std::vector<Case>{{"a plane to a sphere patch", flat, zone, ball->Value(0.0, 1.2), Continuity::G3},
+                                           {"a free-form face to a sphere patch", free, zone, ball->Value(0.0, 1.2),
+                                            Continuity::G3},
+                                           {"a plane to a face that turns", flat, turned, turning(1, 0.5),
+                                            Continuity::G2}}) {
+    for (const Continuity c : {Continuity::G2, Continuity::G3}) {
+      if (c > one.most) {
+        continue;
+      }
+      const g::ShapePtr made = g::match_surface(*one.face, "", chain(one.target, {one.rim}), c);
+      check_border((std::string(one.name) + " " + named(c)).c_str(),
+                   across(*made, free_edge(*made, one.rim), *one.target, {free_edge(*one.target, one.rim)}), c);
+    }
+  }
+}
+
+// A hole's rim onto a sphere's circle that lies off its middle, G3.
+void test_a_rim_off_its_middle_meets_g3() {
+  const occ::handle<Geom_Surface> plane = new Geom_Plane(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)));
+  const occ::handle<Geom_Surface> ball = new Geom_SphericalSurface(gp_Ax3(gp_Pnt(1, 0, -20), gp_Dir(0, 0, 1)), 25.0);
+  const g::ShapePtr face = sheet("F1:flat", plane, {box2d(-40, 40, -40, 40), {circle2d(0, 0, 20)}});
+  const g::ShapePtr target = patch("F2:zone", ball, 0, 2 * kPi, 0.9, 1.3);
+  const gp_Pnt rim = ball->Value(1.0, 0.9);
+  const g::ShapePtr made = g::match_surface(*face, "", chain(target, {rim}), Continuity::G3);
+  check_border("a rim off its middle to a sphere G3",
+               across(*made, free_edge(*made, rim), *target, {free_edge(*target, rim)}), Continuity::G3);
+  check_usable(*made, *target, 0.0);
+}
+
 // ---- Blend ----------------------------------------------------------------
 
 void test_blends_are_g3() {
@@ -897,6 +1119,30 @@ void test_a_trimmed_face_is_faired() {
   CHECK(throws_with([&] { g::fair_surface(*sieve, {}, fairing); }, "leave no control points free"));
 }
 
+// Many steps on a face whose edges only stay in place do not bend it more.
+void test_an_untrimmed_face_is_faired_no_worse() {
+  const g::ShapePtr face = whole("F1:bumps", spline([](double u, double v) {
+                                   return gp_Pnt(100 * u, 80 * v,
+                                                 10 * std::sin(2 * u + v) + 0.3 * std::sin(37 * u) * std::cos(31 * v));
+                                 }, 24, 24));
+  const double was = bending(*face, 0.02, 0.98, 0.02, 0.98);
+  for (const bool keep : {true, false}) {
+    double few = 0.0;
+    for (const int iterations : {10, 300, 2000000000}) {
+      g::Fairing fairing;
+      fairing.tolerance = 5.0;
+      fairing.iterations = iterations;
+      fairing.keep_edges = keep;
+      const double now = bending(*g::fair_surface(*face, {}, fairing), 0.02, 0.98, 0.02, 0.98);
+      std::printf("faired untrimmed face, %d steps%s: bending %.3e to %.3e 1/mm^2\n", iterations,
+                  keep ? "" : ", edges free to turn", was, now);
+      CHECK(now < 0.6 * was);
+      few = iterations == 10 ? now : few;
+      CHECK(now <= 1.05 * few);
+    }
+  }
+}
+
 } // namespace
 } // namespace test
 
@@ -912,6 +1158,12 @@ MITCAD_BUNDLED_TEST(surface_trimmed_match) {
   test::guarded("refused", test::test_matches_that_cannot_be_are_refused);
   test::guarded("blends", test::test_blends_are_g3);
   test::guarded("faired", test::test_a_trimmed_face_is_faired);
+  test::guarded("faired_whole", test::test_an_untrimmed_face_is_faired_no_worse);
+  test::guarded("whole_side", test::test_a_whole_side_meets_what_was_asked);
+  test::guarded("joined_body", test::test_a_joined_body_stays_joined);
+  test::guarded("knots", test::test_a_faces_knots_hardly_matter);
+  test::guarded("rim_off_middle", test::test_a_rim_off_its_middle_meets_g3);
+  test::guarded("plain_shapes", test::test_plain_shapes_meet_g3);
   // No operation changed its inputs.
   CHECK(mitcad::geometry::input_changes().empty());
   if (test::failures == 0) {
