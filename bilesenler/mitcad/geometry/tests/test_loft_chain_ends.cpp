@@ -13,7 +13,9 @@
 #include <vector>
 
 #include <BRepCheck_Analyzer.hxx>
+#include <GeomConvert.hxx>
 #include <Geom_CylindricalSurface.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
@@ -198,6 +200,34 @@ void test_a_chain_along_two_faces_and_three_sections() {
   }
 }
 
+void test_a_trimmed_face() {
+  // From an edge along which a waved face is trimmed, slanting across its
+  // parameters, to a waved face's own side.
+  const Net net = waved(-40, 80, -30, 60);
+  const g::ShapePtr below =
+      sheet_of({trimmed(net, {gp_Pnt2d(-30, -25), gp_Pnt2d(55, -25), gp_Pnt2d(50, 6), gp_Pnt2d(-10, -6)})}, {"F1:cut"});
+  const g::ShapePtr above = sheet_of({part_of(net, -10, 50, 30, 60)}, {"F2:above"});
+  const gp_Pnt a = net->Value(20, 0);
+  const gp_Pnt b = net->Value(20, 30);
+  for (const Kind kind : {Kind::Tangent, Kind::Smooth}) {
+    g::LoftSpec spec;
+    spec.feature = "F3";
+    spec.solid = false;
+    const TopoDS_Edge cut = edge_near(below->occt(), a);
+    double first = 0, last = 0;
+    const occ::handle<Geom_Curve> along = BRep_Tool::Curve(cut, first, last);
+    spec.sections = {chain({spline_piece("a", GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(along, first, last)))}),
+                     chain({spline_piece("b", v_part(net, 30, -10, 50))})};
+    spec.start = end_at(kind, below, {a});
+    spec.end = end_at(kind, above, {b});
+    const g::ShapePtr made = g::loft(spec);
+    CHECK(valid(*made));
+    const bool curved = kind == Kind::Smooth;
+    check_end(curved ? "trimmed start, smooth" : "trimmed start, tangent", *made, *below, cut, curved);
+    check_end(curved ? "trimmed end, smooth" : "trimmed end, tangent", *made, *above, edge_near(above->occt(), b), curved);
+  }
+}
+
 void test_a_blocks_corner() {
   // Two edges of a block's top, round a corner: its top continued outward.
   g::Region region = g::rectangle_region(0, 0, 40, 30);
@@ -321,6 +351,7 @@ MITCAD_BUNDLED_TEST(loft_chain_ends) {
   test::guarded("test_two_edges_of_waved_surfaces", test::test_two_edges_of_waved_surfaces);
   test::guarded("test_a_chain_along_two_faces_and_three_sections",
                 test::test_a_chain_along_two_faces_and_three_sections);
+  test::guarded("test_a_trimmed_face", test::test_a_trimmed_face);
   test::guarded("test_a_blocks_corner", test::test_a_blocks_corner);
   test::guarded("test_a_crease_across_the_chain_is_refused", test::test_a_crease_across_the_chain_is_refused);
   for (const std::string& change : mitcad::geometry::input_changes()) {

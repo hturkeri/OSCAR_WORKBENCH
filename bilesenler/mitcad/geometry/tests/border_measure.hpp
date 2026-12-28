@@ -17,10 +17,16 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepLib.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <GCE2d_MakeSegment.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -33,7 +39,10 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pnt2d.hxx>
 #include <gp_Vec.hxx>
 
 #include "check.hpp"
@@ -226,6 +235,25 @@ inline mitcad::geometry::ShapePtr sheet_of(const std::vector<TopoDS_Face>& faces
 // The part of the surface in the parameter range.
 inline TopoDS_Face part_of(const occ::handle<Geom_Surface>& surface, double u0, double u1, double v0, double v1) {
   return BRepBuilderAPI_MakeFace(surface, u0, u1, v0, v1, 1.0e-7).Face();
+}
+
+// A part of the surface trimmed along slanting lines of its parameters,
+// corner to corner: its edges are no parameter lines, their curves in space
+// approximated as a trim's are.
+inline TopoDS_Face trimmed(const occ::handle<Geom_Surface>& surface, const std::vector<gp_Pnt2d>& corners) {
+  BRepBuilderAPI_MakeWire wire;
+  std::vector<TopoDS_Vertex> vertices;
+  for (const gp_Pnt2d& corner : corners) {
+    vertices.push_back(BRepBuilderAPI_MakeVertex(surface->Value(corner.X(), corner.Y())).Vertex());
+  }
+  for (std::size_t i = 0; i < corners.size(); ++i) {
+    const std::size_t j = (i + 1) % corners.size();
+    const occ::handle<Geom2d_TrimmedCurve> line = GCE2d_MakeSegment(corners[i], corners[j]).Value();
+    wire.Add(BRepBuilderAPI_MakeEdge(line, surface, vertices[i], vertices[j]).Edge());
+  }
+  TopoDS_Face face = BRepBuilderAPI_MakeFace(surface, wire.Wire()).Face();
+  BRepLib::BuildCurves3d(face, 1.0e-6);
+  return face;
 }
 
 // The edge of the shape whose middle is nearest to p.

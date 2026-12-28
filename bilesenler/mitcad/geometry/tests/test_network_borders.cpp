@@ -278,6 +278,23 @@ void test_a_border_along_two_faces() {
   check_border("two faces, second", *made, *below, edge_near(below->occt(), o.at(48, 0)), true, 0.0, 23.0 / 63.0);
 }
 
+void test_a_border_along_a_trim() {
+  // The face below is trimmed along a line slanting across its parameters.
+  const Opening o;
+  const g::ShapePtr below =
+      sheet_of({trimmed(o.net, {gp_Pnt2d(-30, -25), gp_Pnt2d(55, -25), gp_Pnt2d(50, 6), gp_Pnt2d(-10, -6)})}, {"F5:cut"});
+  const auto cut = [](double x) { return -6.0 + (x + 10.0) * 0.2; };
+  const auto across = [&](double x) { return u_line(o.net, x, cut(x), 30); };
+  const g::Continuity g2 = g::Continuity::G2;
+  const g::ShapePtr made =
+      g::boundary_network("F9", {edges(below, {o.at(20, cut(20))}, g2), edges(o.above, {o.at(20, 30)}, g2)},
+                          {sketch("c1", across(0)), sketch("c2", across(18)), sketch("c3", across(40))});
+  CHECK(valid(*made));
+  check_border("trimmed below", *made, *below, edge_near(below->occt(), o.at(20, cut(20))), true, 10.5 / 60.0, 49.5 / 60.0);
+  check_border("trimmed above", *made, *o.above, edge_near(o.above->occt(), o.at(20, 30)), true);
+  CHECK(g::stitch({made.get(), below.get(), o.above.get()}, 1.0e-3)->face_count() == 3);
+}
+
 void test_a_closed_border() {
   // Two cylinders on one axis, 40 apart, of radii 20 and 30: a network of
   // their rims and four curves between them, tangent and curved as the
@@ -433,6 +450,7 @@ MITCAD_BUNDLED_TEST(network_borders) {
   test::guarded("test_an_opening_in_a_cylinder", test::test_an_opening_in_a_cylinder);
   test::guarded("test_an_opening_in_a_sphere", test::test_an_opening_in_a_sphere);
   test::guarded("test_a_border_along_two_faces", test::test_a_border_along_two_faces);
+  test::guarded("test_a_border_along_a_trim", test::test_a_border_along_a_trim);
   test::guarded("test_a_closed_border", test::test_a_closed_border);
   test::guarded("test_sketch_curves_tangent_to_their_plane", test::test_sketch_curves_tangent_to_their_plane);
   test::guarded("test_what_cannot_be_met_is_refused", test::test_what_cannot_be_met_is_refused);

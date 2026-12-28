@@ -12,8 +12,10 @@
 use serde_json::{Value, json};
 
 use mitcad_model::ids::{BodyUid, FeatureUid};
+use mitcad_model::kernel::Curve3;
 use mitcad_model::test_support::{Block, block, def, side, top_edge};
 use mitcad_model::testing::MockKernel;
+use mitcad_model::topo::TopoName;
 use mitcad_model::{Document, FeatureStatus};
 use mitcad_model_api::DocumentApi;
 
@@ -89,6 +91,25 @@ fn scene() -> Scene {
         )
     };
     let lines = [line(0.0), line(60.0)];
+    // The free edge of the surface body's opening, for the lofts.
+    b.doc.kernel().free_edge_curves.borrow_mut().insert(
+        0,
+        vec![Curve3::Line {
+            start: [0.0, 0.0, 10.0],
+            end: [60.0, 0.0, 10.0],
+        }],
+    );
+    // The curves of the top's front and back edge, for the lofts.
+    for (i, y) in [(0, 0.0), (2, 40.0)] {
+        let edge = top_edge(b.extrude, 1, &b.region, i);
+        b.doc.kernel().named_curves.borrow_mut().insert(
+            TopoName::Edge(edge).to_string(),
+            Curve3::Line {
+                start: [0.0, y, 20.0],
+                end: [60.0, y, 20.0],
+            },
+        );
+    }
     Scene {
         b,
         walls: format!("{walls}.b0").parse().unwrap(),
@@ -281,13 +302,11 @@ fn a_lofts_tangent_and_smooth_ends_continue_the_faces_beside_edge_sections() {
 
     // Free ends ask for no faces, and a section without `face` has none in
     // the file.
-    let uid = add(
-        &mut s.b.doc,
-        loft(
-            &[chain(&s, 0, json!({})), chain(&s, 2, json!({}))],
-            json!({}),
-        ),
+    let value = loft(
+        &[chain(&s, 0, json!({})), chain(&s, 2, json!({}))],
+        json!({}),
     );
+    let uid = add(&mut s.b.doc, value);
     let spec = last_spec(&s.b.doc, "loft");
     assert!(!spec.contains("beside"), "{spec}");
     assert!(
@@ -298,13 +317,11 @@ fn a_lofts_tangent_and_smooth_ends_continue_the_faces_beside_edge_sections() {
 
     // A Perpendicular end without a face of its own leaves the section's.
     let wall = side(s.b.extrude, 1, 0).to_string();
-    add(
-        &mut s.b.doc,
-        loft(
-            &[chain(&s, 0, json!({"face": wall})), chain(&s, 2, json!({}))],
-            json!({"start_condition": {"type": "perpendicular", "weight": 1}}),
-        ),
+    let value = loft(
+        &[chain(&s, 0, json!({"face": wall})), chain(&s, 2, json!({}))],
+        json!({"start_condition": {"type": "perpendicular", "weight": 1}}),
     );
+    add(&mut s.b.doc, value);
     let spec = last_spec(&s.b.doc, "loft");
     assert!(spec.contains(&format!(" face {wall}")), "{spec}");
 }
@@ -314,28 +331,24 @@ fn a_loft_end_on_edges_is_refused_in_words_where_it_does_not_fit() {
     let mut s = scene();
     let tangent = json!({"start_condition": {"type": "tangent", "weight": 1}});
     // A face the body does not have.
-    let error = refused(
-        &mut s.b.doc,
-        loft(
-            &[
-                chain(&s, 0, json!({"face": "F1:side(c99)"})),
-                chain(&s, 2, json!({})),
-            ],
-            tangent.clone(),
-        ),
+    let value = loft(
+        &[
+            chain(&s, 0, json!({"face": "F1:side(c99)"})),
+            chain(&s, 2, json!({})),
+        ],
+        tangent.clone(),
     );
+    let error = refused(&mut s.b.doc, value);
     assert!(error.contains("face"), "{error}");
     // Sketch curves have no face beside them.
-    let error = refused(
-        &mut s.b.doc,
-        loft(
-            &[
-                merged(s.curve(0, json!({})), json!({"type": "curves"})),
-                chain(&s, 2, json!({})),
-            ],
-            tangent,
-        ),
+    let value = loft(
+        &[
+            merged(s.curve(0, json!({})), json!({"type": "curves"})),
+            chain(&s, 2, json!({})),
+        ],
+        tangent,
     );
+    let error = refused(&mut s.b.doc, value);
     assert!(
         error.contains("the start condition tangent does not fit a curves section"),
         "{error}"
