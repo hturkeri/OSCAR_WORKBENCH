@@ -57,8 +57,9 @@ struct BoundaryCurve {
   gp_Pln plane;
   EdgeChain edges;
   gp_Pnt point;
-  // How a boundary loop meets the face beside the edges (the plane along
-  // sketch curves).
+  // How the surface meets the face beside the edges (the plane along sketch
+  // curves): a boundary of a loop, or the first or the last curve of
+  // either way of a network with crossing curves.
   Continuity continuity = Continuity::G0;
 };
 
@@ -92,6 +93,15 @@ ShapePtr boundary_fill(const std::string& feature, const std::vector<BoundaryCur
 // the detail, both curves painted by points along them), or curves that
 // cross but no surface runs through (the fit's report in the detail, the
 // crossings painted).
+//
+// The first and the last curve of `u` and of `v` (with both) may have a
+// continuity: G1 or G2 to the faces beside a chain of edges, G1 to a
+// sketch's plane. Every curve of the network still lies on the face, so
+// each crossing curve must itself leave such a border in the tangent plane
+// of the face beside it (G2: with its curvature); refused in words
+// otherwise, and where the finished face, measured along the border, is
+// more than 0.001 mm, 0.05 degree or (G2) 1 % of the normal curvature off
+// (1e-4 / its size where flat).
 ShapePtr boundary_network(const std::string& feature, const std::vector<BoundaryCurve>& u,
                           const std::vector<BoundaryCurve>& v);
 

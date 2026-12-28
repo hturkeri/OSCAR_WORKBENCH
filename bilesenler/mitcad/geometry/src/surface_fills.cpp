@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -65,9 +66,11 @@
 #include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
 
+#include "edge_side.hpp"
 #include "face_select.hpp"
 #include "history.hpp"
 #include "mitcad/geometry/naming.hpp"
+#include "network_borders.hpp"
 #include "sheet_edges.hpp"
 #include "spine.hpp"
 #include "util.hpp"
@@ -146,36 +149,7 @@ Chain chain_of(const EdgeChain& input, bool faces_needed, const char* what) {
   const Shape& body = *chain.body;
   const std::vector<int> edges = detail::sheet_edges(body, input.edges, input.openings);
   chain.wire = wire_of(body, edges);
-  int face = -1;
-  if (!input.face.empty()) {
-    const std::vector<int> found = detail::resolve_faces(body, {input.face}, "face");
-    if (found.size() != 1) {
-      throw std::invalid_argument(face_error(input.face, std::string(what) + ": the face is not one face",
-                                             std::string(what) + ": face " + input.face + " is not one face"));
-    }
-    face = found.front();
-  }
-  const detail::EdgeFaces edge_faces(body);
-  for (const int e : edges) {
-    const std::vector<int> beside = edge_faces.at(e);
-    int f = -1;
-    if (face >= 0) {
-      if (std::find(beside.begin(), beside.end(), face) == beside.end()) {
-        throw std::invalid_argument(
-            placed_error(std::string(what) + ": the face is not beside an edge of the chain",
-                         std::string(what) + ": face " + input.face + " is not beside edge " + body.edge_name(e),
-                         {face_place(input.face), edge_place(body.edge_name(e))}));
-      }
-      f = face;
-    } else if (beside.size() == 1) {
-      f = beside.front();
-    } else if (faces_needed) {
-      const std::string why = " lies between two faces; name the face beside the chain";
-      throw std::invalid_argument(edge_error(body.edge_name(e), std::string(what) + ": an edge" + why,
-                                             std::string(what) + ": edge " + body.edge_name(e) + why));
-    }
-    chain.face_of[e] = f;
-  }
+  chain.face_of = detail::faces_beside(body, edges, input.face, faces_needed, what);
   const BRepAdaptor_CompCurve curve(chain.wire);
   chain.length = GCPnts_AbscissaPoint::Length(curve);
   if (!(chain.length > 0.0)) {
@@ -711,7 +685,7 @@ TopoDS_Wire boundary_wire(const BoundaryCurve& curve, std::vector<Chain>& keep) 
   if (curve.kind == BoundaryCurve::Kind::Curves) {
     return detail::path_wire(curve.curves);
   }
-  keep.push_back(chain_of(curve.edges, false, "boundary surface"));
+  keep.push_back(chain_of(curve.edges, curve.continuity != Continuity::G0, "boundary surface"));
   return keep.back().wire;
 }
 
@@ -951,11 +925,14 @@ const char* gordon_stage(GeomFill_Gordon::BuildStage stage) {
 // GeomFill_Gordon. Refused in words: a curve one way that does not meet a
 // crossing curve (the pairs, their gaps and nearest points in the detail,
 // both curves painted), or curves that cross but no surface runs through
-// (Gordon's report in the detail, the crossings painted).
+// (Gordon's report in the detail, the crossings painted). `u_sides` and
+// `v_sides`: what the curves with a continuity continue (with_borders).
 occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve>& u,
                                                  const std::vector<BoundaryCurve>& v,
                                                  const std::vector<occ::handle<Geom_BSplineCurve>>& ways,
-                                                 const std::vector<occ::handle<Geom_BSplineCurve>>& across) {
+                                                 const std::vector<occ::handle<Geom_BSplineCurve>>& across,
+                                                 const std::vector<std::optional<detail::EdgeSide>>& u_sides,
+                                                 const std::vector<std::optional<detail::EdgeSide>>& v_sides) {
   const char* const every = " (every curve one way must cross every curve the other way)";
   std::vector<std::vector<double>> at_way(ways.size());
   std::vector<std::vector<double>> at_across(across.size());
@@ -1041,7 +1018,47 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
   if (report.IsApproximate || off > kNetwork) {
     throw cannot("the surface fit leaves the curves by up to " + mm_text(off));
   }
-  return gordon.Surface();
+  // Borders that continue the faces beside them.
+  const auto continuous = [](const BoundaryCurve& curve) { return curve.continuity != Continuity::G0; };
+  if (std::none_of(u.begin(), u.end(), continuous) && std::none_of(v.begin(), v.end(), continuous)) {
+    return gordon.Surface();
+  }
+  const auto curves_of = [&](bool one_way) {
+    const std::vector<BoundaryCurve>& given = one_way ? u : v;
+    const NCollection_Array1<occ::handle<Geom_Curve>>& parts = one_way ? profiles : guides;
+    std::vector<detail::NetworkCurve> curves;
+    for (std::size_t i = 0; i < given.size(); ++i) {
+      detail::NetworkCurve curve;
+      curve.curve = occ::down_cast<Geom_BSplineCurve>(parts(static_cast<int>(i) + 1));
+      curve.label = network_label(one_way, i, given[i]);
+      curve.continuity = given[i].continuity;
+      curve.side = (one_way ? u_sides : v_sides)[i];
+      curves.push_back(std::move(curve));
+    }
+    return curves;
+  };
+  return detail::with_borders(gordon.Surface(), curves_of(true), curves_of(false), off);
+}
+
+// What a network's curve with a continuity continues: the faces beside its
+// edges (its chain the last of `keep`) or its sketch's plane; none without.
+std::optional<detail::EdgeSide> side_of(const BoundaryCurve& curve, const std::vector<Chain>& keep) {
+  if (curve.continuity == Continuity::G0) {
+    return std::nullopt;
+  }
+  if (curve.kind == BoundaryCurve::Kind::Curves) {
+    if (curve.continuity == Continuity::G2) {
+      throw std::invalid_argument("boundary surface: a network continues a face's curvature only beside a body's "
+                                  "edges; along sketch curves it can be tangent to the sketch's plane");
+    }
+    return detail::EdgeSide::of_plane(curve.plane);
+  }
+  detail::EdgeSide side;
+  const Chain& chain = keep.back();
+  for (const auto& [edge, face] : chain.face_of) {
+    side.add(chain.body->edge(edge), chain.body->face(face));
+  }
+  return side;
 }
 
 ShapePtr network(const std::string& feature, const std::vector<BoundaryCurve>& u,
@@ -1051,6 +1068,21 @@ ShapePtr network(const std::string& feature, const std::vector<BoundaryCurve>& u
   }
   if (v.size() == 1) {
     throw std::invalid_argument("boundary surface: the crossing curves must be two or more");
+  }
+  for (const std::vector<BoundaryCurve>* way : {&u, &v}) {
+    for (std::size_t i = 0; i < way->size(); ++i) {
+      if ((*way)[i].continuity == Continuity::G0) {
+        continue;
+      }
+      if (v.empty()) {
+        throw std::invalid_argument("boundary surface: curves one way continue the faces beside them only with crossing "
+                                    "curves");
+      }
+      if (i != 0 && i + 1 != way->size()) {
+        throw std::invalid_argument("boundary surface: only the first and the last curve of each way of a network can "
+                                    "have a continuity");
+      }
+    }
   }
   std::vector<Chain> keep;
   if (v.empty()) {
@@ -1085,19 +1117,23 @@ ShapePtr network(const std::string& feature, const std::vector<BoundaryCurve>& u
   }
   std::vector<occ::handle<Geom_BSplineCurve>> ways;
   std::vector<occ::handle<Geom_BSplineCurve>> across;
+  std::vector<std::optional<detail::EdgeSide>> u_sides;
+  std::vector<std::optional<detail::EdgeSide>> v_sides;
   for (const BoundaryCurve& curve : u) {
     if (curve.kind == BoundaryCurve::Kind::Point) {
       throw std::invalid_argument("boundary surface: a network with crossing curves has no points");
     }
     ways.push_back(curve_of(boundary_wire(curve, keep)));
+    u_sides.push_back(side_of(curve, keep));
   }
   for (const BoundaryCurve& curve : v) {
     if (curve.kind == BoundaryCurve::Kind::Point) {
       throw std::invalid_argument("boundary surface: a network with crossing curves has no points");
     }
     across.push_back(curve_of(boundary_wire(curve, keep)));
+    v_sides.push_back(side_of(curve, keep));
   }
-  return one_face(feature, "boundary", face_of(network_surface(u, v, ways, across)));
+  return one_face(feature, "boundary", face_of(network_surface(u, v, ways, across, u_sides, v_sides)));
 }
 
 // --- Match Surface and Fair Surface

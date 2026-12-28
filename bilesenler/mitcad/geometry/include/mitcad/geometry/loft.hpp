@@ -16,6 +16,7 @@
 #include "mitcad/geometry/path_sweep.hpp"
 #include "mitcad/geometry/profile.hpp"
 #include "mitcad/geometry/shape.hpp"
+#include "mitcad/geometry/surface_offsets.hpp"
 
 namespace mitcad::geometry {
 
@@ -86,6 +87,15 @@ struct LoftSection {
 //   takeoff's direction, as long as it, less the velocity), the rail
 //   exactly after that; so the loft leaves the section tangent at the
 //   rails too (loft_skin.cpp, commands.md).
+// - Tangent, Smooth at a chain of a body's edges (`edges` and `openings` of
+//   `body`, the chain the section's curves are of): continuing the face
+//   beside each edge (its one face, or `face` where an edge lies between
+//   two), square to the edge and away from the face, as long as Tangent's
+//   at a face; Smooth also with that face's curvature. The finished surface
+//   is measured along every edge against the face and refused in words
+//   where the edge, the normals or (Smooth) the normal curvature are more
+//   than 0.001 mm, 0.05 degree or 1 % (1e-4 / the loft's size where flat)
+//   apart.
 struct LoftEnd {
   enum class Kind { Free, Direction, Tangent, Smooth, PointSharp, PointTangent, Perpendicular };
   Kind kind = Kind::Free;
@@ -93,6 +103,9 @@ struct LoftEnd {
   double weight = 1.0;
   ShapePtr body; // Perpendicular: the body of `face`; none: the section's own face or plane
   std::string face;
+  // Tangent and Smooth at a chain: its edges on `body`, named and free.
+  std::vector<std::string> edges;
+  std::vector<OpeningEdges> openings;
   // (mitcad#2794) Direction at a section that is one whole circle: the
   // takeoff, and with two sections whose far one is a whole circle too and
   // free the far end's derivative, cubic in the angle between each two of

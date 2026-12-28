@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: MIT
+// Boundary Surface's networks whose outermost curves continue the faces
+// beside them (G1, G2): an opening in a cylinder and one in a sphere (where
+// every normal and curvature is known), an opening in a waved surface with
+// inner curves that bulge away from it, a border along two faces, a closed
+// border and sketch curves; measured along the shared edges by this test
+// itself (border_measure.hpp). A curve that leaves the tangent plane or has
+// another curvature, faces that disagree at a corner and a continuity on
+// an inner curve are refused.
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include <BRepCheck_Analyzer.hxx>
+#include <GeomConvert.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Pnt.hxx>
+
+#include "border_measure.hpp"
+#include "check.hpp"
+#include "mitcad/geometry/input_check.hpp"
+#include "mitcad/geometry/surface_edits.hpp"
+#include "mitcad/geometry/surface_fills.hpp"
+#include "mitcad/geometry/surfaces.hpp"
+#include "bundled_test.hpp"
+
+namespace test {
+namespace {
+
+namespace g = mitcad::geometry;
+using Curve = occ::handle<Geom_BSplineCurve>;
+using Net = occ::handle<Geom_BSplineSurface>;
+
+g::BoundaryCurve sketch(const std::string& name, const Curve& curve) {
+  g::BoundaryCurve one;
+  one.kind = g::BoundaryCurve::Kind::Curves;
+  one.curves = {spline_piece(name, curve)};
+  return one;
+}
+
+// The free edges of the body nearest to the points.
+g::BoundaryCurve edges(const g::ShapePtr& body, const std::vector<gp_Pnt>& at, g::Continuity continuity) {
+  g::BoundaryCurve one;
+  one.kind = g::BoundaryCurve::Kind::Edges;
+  one.edges.body = body.get();
+  g::OpeningEdges opening;
+  opening.index = 0;
+  opening.at = at;
+  one.edges.openings = {opening};
+  one.continuity = continuity;
+  return one;
+}
+
+Curve part(const Curve& curve, double from, double to) {
+  const Curve piece = occ::down_cast<Geom_BSplineCurve>(curve->Copy());
+  piece->Segment(from, to);
+  return piece;
+}
+
+Curve u_line(const Net& net, double u, double v0, double v1) {
+  return part(occ::down_cast<Geom_BSplineCurve>(net->UIso(u)), v0, v1);
+}
+
+Curve v_line(const Net& net, double v, double u0, double u1) {
+  return part(occ::down_cast<Geom_BSplineCurve>(net->VIso(v)), u0, u1);
+}
+
+// The curve lifted by `height` in the middle, to nothing with its first
+// three derivatives at both ends.
+Curve lifted(const Curve& curve, double height) {
+  const double a = curve->FirstParameter();
+  const double b = curve->LastParameter();
+  return through([&](double t) {
+    const double s = 4.0 * t * (1.0 - t);
+    return curve->Value(a + (b - a) * t).Translated(gp_Vec(0, 0, height * s * s * s * s));
+  });
+}
+
+bool valid(const g::Shape& shape) { return BRepCheck_Analyzer(shape.occt()).IsValid(); }
+
+void check_border(const char* what, const g::Shape& made, const g::Shape& beside, const TopoDS_Edge& edge, bool curved,
+                  double from = 0.0, double to = 1.0) {
+  Measured result;
+  measure(result, made.occt(), beside.occt(), edge, 97, from, to);
+  result.print(what);
+  CHECK(result.gap <= 1.0e-3);
+  CHECK(result.angle <= 0.05);
+  if (curved) {
+    CHECK(result.curvature <= 1.0);
+  }
+}
+
+// The opening [0, 40] x [0, 30] of the waved surface: the parts of it left,
+// right, below and above (one body each) and the surface.
+struct Opening {
+  Net net = waved(-40, 80, -30, 60);
+  g::ShapePtr left = sheet_of({part_of(net, -40, 0, 0, 30)}, {"F1:left"});
+  g::ShapePtr right = sheet_of({part_of(net, 40, 80, 0, 30)}, {"F2:right"});
+  g::ShapePtr below = sheet_of({part_of(net, 0, 40, -30, 0)}, {"F3:below"});
+  g::ShapePtr above = sheet_of({part_of(net, 0, 40, 30, 60)}, {"F4:above"});
+
+  gp_Pnt at(double x, double y) const { return net->Value(x, y); }
+};
+
+void test_a_waved_opening_is_filled_continuously_on_four_sides() {
+  const Opening o;
+  for (const g::Continuity continuity : {g::Continuity::G0, g::Continuity::G1, g::Continuity::G2}) {
+    const Curve u2 = lifted(v_line(o.net, 15, 0, 40), 2.0);
+    // The crossing curves run through the lifted one where they meet it.
+    const auto across = [&](double x) {
+      const double lift = o.at(x, 15).Distance(u2->Value(x / 40.0));
+      const Curve line = u_line(o.net, x, 0, 30);
+      return lifted(line, lift);
+    };
+    const Curve v2 = across(12);
+    const Curve v3 = across(27);
+    const std::vector<g::BoundaryCurve> u{edges(o.below, {o.at(20, 0)}, continuity), sketch("c1", u2),
+                                          edges(o.above, {o.at(20, 30)}, continuity)};
+    const std::vector<g::BoundaryCurve> v{edges(o.left, {o.at(0, 15)}, continuity), sketch("c2", v2),
+                                          sketch("c3", v3), edges(o.right, {o.at(40, 15)}, continuity)};
+    const g::ShapePtr made = g::boundary_network("F9", u, v);
+    CHECK(valid(*made));
+    CHECK(made->find_faces("F9:boundary").size() == 1);
+    if (continuity == g::Continuity::G0) {
+      Measured plain;
+      measure(plain, made->occt(), o.below->occt(), edge_near(o.below->occt(), o.at(20, 0)));
+      plain.print("waved, no continuity");
+      CHECK(plain.angle > 0.05); // what the continuity is there to change
+      continue;
+    }
+    const bool curved = continuity == g::Continuity::G2;
+    const std::string kind = curved ? " G2" : " G1";
+    check_border(("waved below" + kind).c_str(), *made, *o.below, edge_near(o.below->occt(), o.at(20, 0)), curved);
+    check_border(("waved above" + kind).c_str(), *made, *o.above, edge_near(o.above->occt(), o.at(20, 30)), curved);
+    check_border(("waved left" + kind).c_str(), *made, *o.left, edge_near(o.left->occt(), o.at(0, 15)), curved);
+    check_border(("waved right" + kind).c_str(), *made, *o.right, edge_near(o.right->occt(), o.at(40, 15)), curved);
+    for (const Curve& curve : {u2, v2, v3}) {
+      const double off = off_faces(made->occt(), curve);
+      std::printf("  inner curve off the surface by %.3g mm\n", off);
+      CHECK(off <= 1.0e-3);
+    }
+    // It joins its neighbours and thickens.
+    const g::ShapePtr joined = g::stitch({made.get(), o.below.get(), o.above.get(), o.left.get(), o.right.get()}, 1.0e-3);
+    CHECK(joined->face_count() == 5);
+    const g::ShapePtr thick = g::thicken("F10", *made, 1.0, false);
+    CHECK(valid(*thick));
+  }
+}
+
+void test_an_opening_in_a_cylinder() {
+  // The cylinder of radius 50 about the x axis, open between the angles 30
+  // and 100 degrees; the crossing curves are its own circles, lifted off
+  // it between the borders.
+  const double r = 50.0;
+  const occ::handle<Geom_CylindricalSurface> cylinder =
+      new Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0)), r);
+  const double a = 30.0 * kPi / 180.0;
+  const double b = 100.0 * kPi / 180.0;
+  const g::ShapePtr low = sheet_of({part_of(cylinder, 0.0, a, 0, 60)}, {"F1:low"});
+  const g::ShapePtr high = sheet_of({part_of(cylinder, b, 2.8, 0, 60)}, {"F2:high"});
+  const auto at = [&](double x, double angle, double radius) {
+    return gp_Pnt(x, radius * std::cos(angle), radius * std::sin(angle));
+  };
+  const auto arc = [&](double x, double height) {
+    return through([&, x, height](double t) {
+      const double s = 4.0 * t * (1.0 - t);
+      return at(x, a + (b - a) * t, r + height * s * s * s * s);
+    });
+  };
+  const std::vector<Curve> arcs{arc(0, 0), arc(20, 3), arc(45, -1), arc(60, 2)};
+  for (const g::Continuity continuity : {g::Continuity::G1, g::Continuity::G2}) {
+    std::vector<g::BoundaryCurve> v;
+    for (const Curve& curve : arcs) {
+      v.push_back(sketch("c" + std::to_string(v.size() + 1), curve));
+    }
+    const g::ShapePtr made = g::boundary_network(
+        "F9", {edges(low, {at(30, a, r)}, continuity), edges(high, {at(30, b, r)}, continuity)}, v);
+    CHECK(valid(*made));
+    const bool curved = continuity == g::Continuity::G2;
+    check_border(curved ? "cylinder low G2" : "cylinder low G1", *made, *low, edge_near(low->occt(), at(30, a, r)), curved);
+    check_border(curved ? "cylinder high G2" : "cylinder high G1", *made, *high, edge_near(high->occt(), at(30, b, r)),
+                 curved);
+    if (curved) {
+      // Against the radius itself.
+      double worst = 0.0;
+      for (int i = 0; i < 50; ++i) {
+        const SurfacePoint p = on_faces(made->occt(), at(0.37 + 59.0 * i / 50.0, a, r));
+        const gp_Vec round(0, -std::sin(a), std::cos(a));
+        worst = std::max(worst, std::abs(std::abs(p.bending(round)) * r - 1.0));
+      }
+      std::printf("  curvature times radius off 1 by %.3g\n", worst);
+      CHECK(worst <= 0.01);
+    }
+    for (const Curve& curve : arcs) {
+      CHECK(off_faces(made->occt(), curve) <= 1.0e-3);
+    }
+  }
+  // Straight curves tangent to the cylinder there: tangent, not curved.
+  const auto bent = [&](double x) {
+    // A cubic that leaves both borders along the tangent with no curvature
+    // of the circle's.
+    return through([&, x](double t) {
+      const gp_Pnt p = at(x, a, r), q = at(x, b, r);
+      const gp_Vec tp(0, -std::sin(a), std::cos(a)), tq(0, -std::sin(b), std::cos(b));
+      const double h = 40.0;
+      const double t2 = t * t, t3 = t2 * t;
+      gp_Vec sum = gp_Vec(p.XYZ()) * (1 - 3 * t2 + 2 * t3) + gp_Vec(q.XYZ()) * (3 * t2 - 2 * t3);
+      sum += tp * (h * (t - 2 * t2 + t3)) + tq * (h * (t3 - t2));
+      return gp_Pnt(sum.XYZ());
+    });
+  };
+  std::vector<g::BoundaryCurve> v{sketch("c1", bent(0)), sketch("c2", bent(60))};
+  const g::ShapePtr tangent = g::boundary_network(
+      "F9", {edges(low, {at(30, a, r)}, g::Continuity::G1), edges(high, {at(30, b, r)}, g::Continuity::G1)}, v);
+  check_border("cylinder, cubics G1", *tangent, *low, edge_near(low->occt(), at(30, a, r)), false);
+  CHECK(throws_with(
+      [&] {
+        g::boundary_network(
+            "F9", {edges(low, {at(30, a, r)}, g::Continuity::G2), edges(high, {at(30, b, r)}, g::Continuity::G1)}, v);
+      },
+      "another curvature than the face beside it"));
+}
+
+void test_an_opening_in_a_sphere() {
+  // The sphere's own meridians and parallels, rational, round an opening:
+  // all four borders curved as the sphere.
+  const double r = 40.0;
+  const occ::handle<Geom_SphericalSurface> sphere = new Geom_SphericalSurface(gp_Ax3(), r);
+  const Net net = GeomConvert::SurfaceToBSplineSurface(
+      BRep_Tool::Surface(part_of(sphere, 0.0, 1.2, -0.3, 0.9)));
+  const auto at = [&](double u, double v) {
+    return gp_Pnt(r * std::cos(v) * std::cos(u), r * std::cos(v) * std::sin(u), r * std::sin(v));
+  };
+  const g::ShapePtr left = sheet_of({part_of(sphere, -0.8, 0.2, 0.0, 0.6)}, {"F1:left"});
+  const g::ShapePtr right = sheet_of({part_of(sphere, 1.0, 1.9, 0.0, 0.6)}, {"F2:right"});
+  const g::ShapePtr below = sheet_of({part_of(sphere, 0.2, 1.0, -0.8, 0.0)}, {"F3:below"});
+  const g::ShapePtr above = sheet_of({part_of(sphere, 0.2, 1.0, 0.6, 1.2)}, {"F4:above"});
+  const g::Continuity g2 = g::Continuity::G2;
+  const g::ShapePtr made =
+      g::boundary_network("F9", {edges(below, {at(0.6, 0.0)}, g2), edges(above, {at(0.6, 0.6)}, g2)},
+                          {edges(left, {at(0.2, 0.3)}, g2), edges(right, {at(1.0, 0.3)}, g2)});
+  CHECK(valid(*made));
+  check_border("sphere below", *made, *below, edge_near(below->occt(), at(0.6, 0.0)), true);
+  check_border("sphere above", *made, *above, edge_near(above->occt(), at(0.6, 0.6)), true);
+  check_border("sphere left", *made, *left, edge_near(left->occt(), at(0.2, 0.3)), true);
+  check_border("sphere right", *made, *right, edge_near(right->occt(), at(1.0, 0.3)), true);
+  double worst = 0.0;
+  for (int i = 1; i < 10; ++i) {
+    const double x = 0.2 + 0.08 * i;
+    worst = std::max(worst, on_faces(made->occt(), at(x, 0.3)).gap);
+  }
+  std::printf("  the middle off the sphere by %.3g mm\n", worst);
+  CHECK(worst < 0.5);
+}
+
+void test_a_border_along_two_faces() {
+  // The face below is two, joined at x = 17.
+  const Opening o;
+  const g::ShapePtr first = sheet_of({part_of(o.net, -40, 17, -30, 0)}, {"F5:a"});
+  const g::ShapePtr second = sheet_of({part_of(o.net, 17, 80, -30, 0)}, {"F6:b"});
+  const g::ShapePtr below = g::stitch({first.get(), second.get()}, 1.0e-4);
+  CHECK(below->face_count() == 2);
+  const g::Continuity g2 = g::Continuity::G2;
+  // The chain runs on past the outer crossing curves.
+  const g::ShapePtr made = g::boundary_network(
+      "F9", {edges(below, {o.at(-11, 0), o.at(48, 0)}, g2), sketch("c1", v_line(o.net, 30, -40, 80))},
+      {sketch("c2", u_line(o.net, 0, 0, 30)), sketch("c3", lifted(u_line(o.net, 22, 0, 30), 0.0)),
+       sketch("c4", u_line(o.net, 40, 0, 30))});
+  CHECK(valid(*made));
+  check_border("two faces, first", *made, *below, edge_near(below->occt(), o.at(-11, 0)), true, 40.0 / 57.0, 1.0);
+  check_border("two faces, second", *made, *below, edge_near(below->occt(), o.at(48, 0)), true, 0.0, 23.0 / 63.0);
+}
+
+void test_a_closed_border() {
+  // Two cylinders on one axis, 40 apart, of radii 20 and 30: a network of
+  // their rims and four curves between them, tangent and curved as the
+  // cylinders (straight along the axis).
+  const occ::handle<Geom_CylindricalSurface> small = new Geom_CylindricalSurface(gp_Ax3(), 20.0);
+  const occ::handle<Geom_CylindricalSurface> large = new Geom_CylindricalSurface(gp_Ax3(), 30.0);
+  const g::ShapePtr low = sheet_of({part_of(small, 0, 2 * kPi, -20, 0)}, {"F1:low"});
+  const g::ShapePtr high = sheet_of({part_of(large, 0, 2 * kPi, 40, 60)}, {"F2:high"});
+  std::vector<g::BoundaryCurve> v;
+  for (int k = 0; k < 4; ++k) {
+    const double angle = kPi / 2 * k;
+    v.push_back(sketch("c" + std::to_string(k + 1), through([&](double t) {
+                         const double rise = t * t * t * (10 - 15 * t + 6 * t * t);
+                         const double radius = 20.0 + 10.0 * rise;
+                         return gp_Pnt(radius * std::cos(angle), radius * std::sin(angle), 40.0 * t);
+                       })));
+  }
+  // The whole opening of the cylinder at the height z.
+  const auto rim = [](const g::ShapePtr& body, double z) {
+    g::BoundaryCurve one = edges(body, {}, g::Continuity::G2);
+    const std::vector<g::OpenBoundary> open = g::open_boundaries(*body);
+    for (std::size_t i = 0; i < open.size(); ++i) {
+      if (std::abs(open[i].points.front().Z() - z) < 1.0) {
+        one.edges.openings.front().index = static_cast<int>(i);
+      }
+    }
+    return one;
+  };
+  const g::ShapePtr made = g::boundary_network("F9", {rim(low, 0), rim(high, 40)}, v);
+  CHECK(valid(*made));
+  check_border("closed low", *made, *low, edge_near(low->occt(), gp_Pnt(-20, 0, 0)), true);
+  check_border("closed high", *made, *high, edge_near(high->occt(), gp_Pnt(-30, 0, 40)), true);
+}
+
+void test_sketch_curves_tangent_to_their_plane() {
+  // A bent curve on the plane z = 0 and curves that leave it in the plane
+  // and rise.
+  const auto base = [](double t) { return gp_Pnt(50.0 * t, 6.0 * std::sin(3.0 * t), 0.0); };
+  g::BoundaryCurve border = sketch("c1", through(base));
+  border.plane = gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+  border.continuity = g::Continuity::G1;
+  const auto top = [&](double t) { return base(t).Translated(gp_Vec(4.0 * t, 40.0, 14.0 + 5.0 * t)); };
+  const auto rising = [&](double x) {
+    return through([&, x](double t) {
+      const gp_Vec d(base(x), top(x));
+      return base(x).Translated(gp_Vec(d.X() * t, d.Y() * t, d.Z() * t * t * t));
+    });
+  };
+  const std::vector<g::BoundaryCurve> v{sketch("c3", rising(0)), sketch("c4", rising(0.45)), sketch("c5", rising(1))};
+  const g::ShapePtr made = g::boundary_network("F9", {border, sketch("c2", through(top))}, v);
+  CHECK(valid(*made));
+  double worst = 0.0;
+  for (int i = 0; i <= 80; ++i) {
+    const SurfacePoint p = on_faces(made->occt(), base(i / 80.0));
+    worst = std::max(worst, std::acos(std::min(1.0, std::abs(p.normal.Z()))) * 180.0 / kPi);
+  }
+  std::printf("  sketch plane: normals within %.3g deg\n", worst);
+  CHECK(worst <= 0.05);
+  border.continuity = g::Continuity::G2;
+  CHECK(throws_with([&] { g::boundary_network("F9", {border, sketch("c2", through(top))}, v); },
+                    "only beside a body's edges"));
+}
+
+void test_what_cannot_be_met_is_refused() {
+  const Opening o;
+  const g::Continuity g1 = g::Continuity::G1;
+  const g::BoundaryCurve below = edges(o.below, {o.at(20, 0)}, g1);
+  const g::BoundaryCurve top = sketch("c1", v_line(o.net, 30, 0, 40));
+  const auto tilted = [&](double x, double slope) {
+    const Curve line = u_line(o.net, x, 0, 30);
+    return sketch("c" + std::to_string(static_cast<int>(x) + 10), through([&, line, slope](double t) {
+                    return line->Value(30.0 * t).Translated(gp_Vec(0, 0, slope * 30.0 * t * (1 - t) * (1 - t)));
+                  }));
+  };
+  // A crossing curve five degrees out of the tangent plane.
+  CHECK(throws_with([&] { g::boundary_network("F9", {below, top}, {tilted(0, 0), tilted(20, 0.09), tilted(40, 0)}); },
+                    "out of the tangent plane of the face beside it"));
+  try {
+    g::boundary_network("F9", {below, top}, {tilted(0, 0), tilted(20, 0.09), tilted(40, 0)});
+  } catch (const std::exception& error) {
+    // Agents read which curve and by how much.
+    CHECK(std::string(error.what()).find("crossing curve 2 (c30) leaves curve one way 1") != std::string::npos);
+  }
+  // Back over the face: the network on the face's own side.
+  CHECK(throws_with(
+      [&] {
+        g::boundary_network("F9", {below, sketch("c1", v_line(o.net, -20, 0, 40))},
+                            {sketch("c2", u_line(o.net, 0, -20, 0)), sketch("c3", u_line(o.net, 40, -20, 0))});
+      },
+      "back over the face beside it"));
+  // Only the outermost curves.
+  g::BoundaryCurve inner = sketch("c5", v_line(o.net, 15, 0, 40));
+  inner.continuity = g1;
+  CHECK(throws_with(
+      [&] { g::boundary_network("F9", {below, inner, top}, {tilted(0, 0), tilted(40, 0)}); },
+      "only the first and the last curve of each way"));
+  CHECK(throws_with([&] { g::boundary_network("F9", {below, top}, {}); }, "only with crossing curves"));
+  // Two faces that share the tangent plane at the corner but twist apart:
+  // a plane on the left, a saddle below.
+  const Curve left_edge = through([](double t) { return gp_Pnt(0, 30 * t, 0); }, 4);
+  const Net plane = [] {
+    NCollection_Array2<gp_Pnt> p(1, 2, 1, 2);
+    p(1, 1) = gp_Pnt(-20, 0, 0);
+    p(2, 1) = gp_Pnt(0, 0, 0);
+    p(1, 2) = gp_Pnt(-20, 30, 0);
+    p(2, 2) = gp_Pnt(0, 30, 0);
+    NCollection_Array1<double> k(1, 2);
+    k(1) = 0;
+    k(2) = 1;
+    NCollection_Array1<int> m(1, 2);
+    m(1) = m(2) = 2;
+    return Net(new Geom_BSplineSurface(p, k, k, m, m, 1, 1));
+  }();
+  const Net saddle = [] {
+    NCollection_Array2<gp_Pnt> p(1, 2, 1, 2);
+    p(1, 1) = gp_Pnt(0, -20, 0);
+    p(2, 1) = gp_Pnt(40, -20, -8);
+    p(1, 2) = gp_Pnt(0, 0, 0);
+    p(2, 2) = gp_Pnt(40, 0, 0);
+    NCollection_Array1<double> k(1, 2);
+    k(1) = 0;
+    k(2) = 1;
+    NCollection_Array1<int> m(1, 2);
+    m(1) = m(2) = 2;
+    return Net(new Geom_BSplineSurface(p, k, k, m, m, 1, 1));
+  }();
+  const g::ShapePtr left = sheet_of({part_of(plane, 0, 1, 0, 1)}, {"F1:left"});
+  const g::ShapePtr low = sheet_of({part_of(saddle, 0, 1, 0, 1)}, {"F2:low"});
+  const Curve far = through([](double t) { return gp_Pnt(40, 30 * t, 12 * t); }, 4);
+  const Curve up = through([](double t) { return gp_Pnt(40 * t, 30, 12 * t * t); }, 40);
+  CHECK(throws_with(
+      [&] {
+        g::boundary_network("F9", {edges(low, {gp_Pnt(20, 0, 0)}, g1), sketch("c1", up)},
+                            {edges(left, {gp_Pnt(0, 15, 0)}, g1), sketch("c2", far)});
+      },
+      "meet at a corner where the two faces bend differently"));
+}
+
+} // namespace
+} // namespace test
+
+MITCAD_BUNDLED_TEST(network_borders) {
+  mitcad::geometry::enable_input_checks(true);
+  test::guarded("test_a_waved_opening_is_filled_continuously_on_four_sides",
+                test::test_a_waved_opening_is_filled_continuously_on_four_sides);
+  test::guarded("test_an_opening_in_a_cylinder", test::test_an_opening_in_a_cylinder);
+  test::guarded("test_an_opening_in_a_sphere", test::test_an_opening_in_a_sphere);
+  test::guarded("test_a_border_along_two_faces", test::test_a_border_along_two_faces);
+  test::guarded("test_a_closed_border", test::test_a_closed_border);
+  test::guarded("test_sketch_curves_tangent_to_their_plane", test::test_sketch_curves_tangent_to_their_plane);
+  test::guarded("test_what_cannot_be_met_is_refused", test::test_what_cannot_be_met_is_refused);
+  for (const std::string& change : mitcad::geometry::input_changes()) {
+    std::fprintf(stderr, "an input changed: %s\n", change.c_str());
+    ++test::failures;
+  }
+  if (test::failures == 0) {
+    std::puts("test_network_borders: all checks passed");
+  }
+  return test::failures == 0 ? 0 : 1;
+}

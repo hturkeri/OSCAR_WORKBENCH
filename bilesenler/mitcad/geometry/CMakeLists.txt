@@ -867,3 +867,11 @@ target_sources(mitcad_geometry PRIVATE
 target_sources(mitcad_geometry PRIVATE
   src/vertex_chamfer.cpp
   include/mitcad/geometry/vertex_chamfer.hpp)
+
+# The faces beside a chain of edges, networks that continue them at their
+# borders and the measure of how a surface meets them.
+target_sources(mitcad_geometry PRIVATE
+  src/edge_side.cpp
+  src/edge_side.hpp
+  src/network_borders.cpp
+  src/network_borders.hpp)
