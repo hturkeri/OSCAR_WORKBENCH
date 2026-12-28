@@ -926,3 +926,11 @@ target_sources(mitcad_geometry PRIVATE
   src/nearest_on_faces.hpp
   src/surface_deviation.cpp
   include/mitcad/geometry/surface_deviation.hpp)
+
+# Highlight lines of a row of light lines, and the curvature of faces' cuts
+# with planes.
+target_sources(mitcad_geometry PRIVATE
+  src/highlight_lines.cpp
+  include/mitcad/geometry/highlight_lines.hpp
+  src/section_curvature.cpp
+  include/mitcad/geometry/section_curvature.hpp)
