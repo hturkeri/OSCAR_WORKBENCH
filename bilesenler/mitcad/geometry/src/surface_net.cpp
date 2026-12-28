@@ -1,0 +1,1083 @@
+// SPDX-License-Identifier: MIT
+#include "surface_net.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <functional>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include <BRepTools.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
+#include <BRep_Tool.hxx>
+#include <Geom2d_Curve.hxx>
+#include <GeomConvert.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_Array2.hxx>
+#include <Precision.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <gp_Vec.hxx>
+
+#include "util.hpp"
+
+namespace mitcad::geometry::detail {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+// A net counts as its surface where it lies within this of it.
+constexpr double kSame = 1.0e-6;
+// The farthest an approximated net (of an offset surface) may lie from it.
+constexpr double kConverted = 5.0e-4;
+// What a kept border may miss: its curve (mm), its normals (radians), its
+// curvature across (a share, or this over the face's size where flat).
+constexpr double kBorderGap = 1.0e-3;
+constexpr double kBorderAngle = 0.05 * kPi / 180.0;
+constexpr double kBorderCurvature = 0.01;
+constexpr double kFlatCurvature = 1.0e-4;
+
+std::string number(double value) {
+  char text[32];
+  std::snprintf(text, sizeof text, "%.3g", value);
+  return text;
+}
+
+double angular(double t, const std::vector<double>& knots, bool periodic) {
+  const double first = knots.front();
+  const double last = knots.back();
+  double turns = 0.0;
+  if (periodic) {
+    const double period = last - first;
+    turns = std::floor((t - first) / period) * period;
+    t -= turns;
+    if (t < first) {
+      t = first;
+    }
+  }
+  std::size_t span = 0;
+  while (span + 2 < knots.size() && t > knots[span + 1]) {
+    ++span;
+  }
+  const double a = knots[span];
+  const double b = knots[span + 1];
+  // The arc's tangent half angle runs evenly with the parameter.
+  const double half = 0.5 * (b - a);
+  const double s = 0.5 * (1.0 + std::tan(0.5 * (t - 0.5 * (a + b))) / std::tan(0.5 * half));
+  return turns + a + (b - a) * s;
+}
+
+std::vector<double> knots_of(const NCollection_Array1<double>& knots) {
+  return std::vector<double>(knots.begin(), knots.end());
+}
+
+std::vector<int> multiplicities_of(const NCollection_Array1<int>& mults) {
+  return std::vector<int>(mults.begin(), mults.end());
+}
+
+double net_size(const Geom_BSplineSurface& net) {
+  gp_XYZ low = net.Pole(1, 1).XYZ();
+  gp_XYZ high = low;
+  for (int i = 1; i <= net.NbUPoles(); ++i) {
+    for (int j = 1; j <= net.NbVPoles(); ++j) {
+      const gp_XYZ p = net.Pole(i, j).XYZ();
+      for (int k = 1; k <= 3; ++k) {
+        low.SetCoord(k, std::min(low.Coord(k), p.Coord(k)));
+        high.SetCoord(k, std::max(high.Coord(k), p.Coord(k)));
+      }
+    }
+  }
+  return (high - low).Modulus();
+}
+
+// Whether the face is bounded by the parameter box alone, and the
+// directions it closes in (a seam edge).
+bool bounded_by_box(const TopoDS_Face& face, double u1, double u2, double v1, double v2, bool& u_closed,
+                    bool& v_closed) {
+  const double tu = 1.0e-7 * std::max(1.0, u2 - u1);
+  const double tv = 1.0e-7 * std::max(1.0, v2 - v1);
+  int wires = 0;
+  for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
+    ++wires;
+  }
+  bool natural = wires == 1;
+  for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+    double first = 0.0;
+    double last = 0.0;
+    const occ::handle<Geom2d_Curve> pcurve = BRep_Tool::CurveOnSurface(edge, face, first, last);
+    if (pcurve.IsNull()) {
+      throw std::runtime_error("an edge has no curve on its face");
+    }
+    if (BRep_Tool::IsClosed(edge, face)) {
+      const occ::handle<Geom2d_Curve> other =
+          BRep_Tool::CurveOnSurface(TopoDS::Edge(edge.Reversed()), face, first, last);
+      const gp_Pnt2d a = pcurve->Value(0.5 * (first + last));
+      const gp_Pnt2d b = other->Value(0.5 * (first + last));
+      const bool along_u = std::abs(a.X() - b.X()) / (u2 - u1) > std::abs(a.Y() - b.Y()) / (v2 - v1);
+      (along_u ? u_closed : v_closed) = true;
+    }
+    std::array<bool, 4> on{true, true, true, true};
+    for (int i = 0; i <= 8; ++i) {
+      const gp_Pnt2d uv = pcurve->Value(first + (last - first) * i / 8);
+      on[0] = on[0] && std::abs(uv.X() - u1) <= tu;
+      on[1] = on[1] && std::abs(uv.X() - u2) <= tu;
+      on[2] = on[2] && std::abs(uv.Y() - v1) <= tv;
+      on[3] = on[3] && std::abs(uv.Y() - v2) <= tv;
+    }
+    natural = natural && (on[0] || on[1] || on[2] || on[3]);
+  }
+  return natural;
+}
+
+// The knots of a direction moved onto [a, b] where they run elsewhere (a
+// Bezier surface's converted net runs from 0 to 1 whatever its trim).
+void set_range(Geom_BSplineSurface& net, bool u, double a, double b) {
+  const std::vector<double> knots = knots_of(u ? net.UKnots() : net.VKnots());
+  const double first = knots.front();
+  const double last = knots.back();
+  if (std::abs(first - a) <= 1.0e-12 * std::max(1.0, std::abs(a)) &&
+      std::abs(last - b) <= 1.0e-12 * std::max(1.0, std::abs(b))) {
+    return;
+  }
+  NCollection_Array1<double> moved(1, static_cast<int>(knots.size()));
+  for (std::size_t i = 0; i < knots.size(); ++i) {
+    moved(static_cast<int>(i) + 1) = a + (b - a) * (knots[i] - first) / (last - first);
+  }
+  u ? net.SetUKnots(moved) : net.SetVKnots(moved);
+}
+
+// The largest distance between the source and the net at points of the same
+// parameters (mapped), on a grid.
+double map_error(const Geom_Surface& source, const Geom_BSplineSurface& net, const ParameterMap& map, double u1,
+                 double u2, double v1, double v2) {
+  double worst = 0.0;
+  constexpr int kSteps = 23;
+  for (int i = 0; i <= kSteps; ++i) {
+    for (int j = 0; j <= kSteps; ++j) {
+      const double u = u1 + (u2 - u1) * i / kSteps;
+      const double v = v1 + (v2 - v1) * j / kSteps;
+      const gp_Pnt2d to = map(gp_Pnt2d(u, v));
+      worst = std::max(worst, source.Value(u, v).Distance(net.Value(to.X(), to.Y())));
+    }
+  }
+  return worst;
+}
+
+// --- Fitting in one direction
+
+struct Way {
+  int degree = 1;
+  std::vector<double> knots;
+  std::vector<int> mults;
+  bool periodic = false;
+  bool exact = false; // holds every curve the net has in this direction
+  int left = 0;       // values at the ends taken over: 1 the point, 2 the slope, 3 the bending
+  int right = 0;
+
+  int spans() const { return static_cast<int>(knots.size()) - 1; }
+  int count() const {
+    int sum = 0;
+    for (const int m : mults) {
+      sum += m;
+    }
+    return periodic ? sum - mults.front() : sum - degree - 1;
+  }
+};
+
+// The basis functions of a direction, as OCCT numbers their control points
+// (BSplCLib::PoleIndex; from 0).
+class Basis {
+public:
+  explicit Basis(const Way& way) : m_way(way), m_count(way.count()) {
+    const double period = way.knots.back() - way.knots.front();
+    const int periods = way.periodic ? (way.degree + 1) / std::max(1, m_count) + 2 : 0;
+    for (int k = -periods; k <= periods; ++k) {
+      for (std::size_t i = way.periodic ? 1 : 0; i < way.knots.size(); ++i) {
+        if (k == 0) {
+          m_last.push_back(static_cast<int>(m_flat.size()) + way.mults[i] - 1);
+        }
+        for (int m = 0; m < way.mults[i]; ++m) {
+          m_flat.push_back(way.knots[i] + k * period);
+        }
+      }
+    }
+    if (way.periodic) {
+      // The first knot is the last one of the period before.
+      m_last.insert(m_last.begin(), m_last.front() - way.mults[1]);
+    }
+  }
+
+  struct Values {
+    int start = 0;
+    // derivative d of function start + i
+    std::array<std::vector<double>, 3> d;
+  };
+
+  int index(int i) const { return m_way.periodic ? ((i % m_count) + m_count) % m_count : i; }
+
+  Values at(double x, int span) const {
+    const int p = m_way.degree;
+    const int mu = m_last[static_cast<std::size_t>(span)];
+    Values out;
+    int start = 0;
+    for (int i = m_way.periodic ? 1 : 0; i <= span; ++i) {
+      start += m_way.mults[static_cast<std::size_t>(i)];
+    }
+    out.start = m_way.periodic ? start : start - p - 1;
+    const auto knot = [this](int i) { return m_flat[static_cast<std::size_t>(i)]; };
+    // The NURBS Book, A2.3: ndu holds the functions and knot differences.
+    const std::size_t n = static_cast<std::size_t>(p + 1);
+    std::vector<std::vector<double>> ndu(n, std::vector<double>(n, 0.0));
+    std::vector<double> left(n), right(n);
+    ndu[0][0] = 1.0;
+    for (int j = 1; j <= p; ++j) {
+      const std::size_t sj = static_cast<std::size_t>(j);
+      left[sj] = x - knot(mu + 1 - j);
+      right[sj] = knot(mu + j) - x;
+      double saved = 0.0;
+      for (int r = 0; r < j; ++r) {
+        const std::size_t sr = static_cast<std::size_t>(r);
+        ndu[sj][sr] = right[sr + 1] + left[sj - sr];
+        const double temp = ndu[sr][sj - 1] / ndu[sj][sr];
+        ndu[sr][sj] = saved + right[sr + 1] * temp;
+        saved = left[sj - sr] * temp;
+      }
+      ndu[sj][sj] = saved;
+    }
+    for (std::vector<double>& d : out.d) {
+      d.assign(n, 0.0);
+    }
+    for (std::size_t j = 0; j < n; ++j) {
+      out.d[0][j] = ndu[j][static_cast<std::size_t>(p)];
+    }
+    for (int r = 0; r <= p; ++r) {
+      std::array<std::vector<double>, 2> a{std::vector<double>(n, 0.0), std::vector<double>(n, 0.0)};
+      std::size_t s1 = 0;
+      std::size_t s2 = 1;
+      a[0][0] = 1.0;
+      double factor = p;
+      for (int k = 1; k <= std::min(2, p); ++k) {
+        double d = 0.0;
+        const int rk = r - k;
+        const int pk = p - k;
+        const auto low = [&](int i, int j) { return ndu[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]; };
+        const std::size_t sk = static_cast<std::size_t>(k);
+        if (r >= k) {
+          a[s2][0] = a[s1][0] / low(pk + 1, rk);
+          d = a[s2][0] * low(rk, pk);
+        }
+        const int j1 = rk >= -1 ? 1 : -rk;
+        const int j2 = r - 1 <= pk ? k - 1 : p - r;
+        for (int j = j1; j <= j2; ++j) {
+          const std::size_t sj = static_cast<std::size_t>(j);
+          a[s2][sj] = (a[s1][sj] - a[s1][sj - 1]) / low(pk + 1, rk + j);
+          d += a[s2][sj] * low(rk + j, pk);
+        }
+        if (r <= pk) {
+          a[s2][sk] = -a[s1][sk - 1] / low(pk + 1, r);
+          d += a[s2][sk] * low(r, pk);
+        }
+        out.d[sk][static_cast<std::size_t>(r)] = d * factor;
+        factor *= p - k;
+        std::swap(s1, s2);
+      }
+    }
+    return out;
+  }
+
+private:
+  const Way& m_way;
+  int m_count;
+  std::vector<double> m_flat;
+  std::vector<int> m_last; // the flat index of each knot's last occurrence
+};
+
+struct Matrix {
+  int rows = 0;
+  int cols = 0;
+  std::vector<double> values;
+  Matrix(int r, int c) : rows(r), cols(c), values(static_cast<std::size_t>(r) * static_cast<std::size_t>(c), 0.0) {}
+  double& operator()(int r, int c) {
+    return values[static_cast<std::size_t>(r) * static_cast<std::size_t>(cols) + static_cast<std::size_t>(c)];
+  }
+  double operator()(int r, int c) const {
+    return values[static_cast<std::size_t>(r) * static_cast<std::size_t>(cols) + static_cast<std::size_t>(c)];
+  }
+};
+
+// A least-squares fit in one direction as a linear map: from a curve's
+// points at `samples`, then its point, first and second derivative at the
+// start and at the end, to its control points.
+struct Fit {
+  std::vector<double> samples;
+  Matrix map{0, 0};
+};
+
+Fit fit_of(const Way& way) {
+  const Basis basis(way);
+  const int n = way.count();
+  const int spans = way.spans();
+  const int each = std::clamp(160 / spans, way.degree + 3, 40);
+  Fit fit;
+  std::vector<Basis::Values> values;
+  std::vector<double> weights;
+  for (int s = 0; s < spans; ++s) {
+    const double a = way.knots[static_cast<std::size_t>(s)];
+    const double b = way.knots[static_cast<std::size_t>(s) + 1];
+    for (int i = 0; i < each; ++i) {
+      fit.samples.push_back(a + (b - a) * (i + 0.5) / each);
+      values.push_back(basis.at(fit.samples.back(), s));
+      weights.push_back((b - a) / each);
+    }
+  }
+  const int m = static_cast<int>(fit.samples.size());
+  Matrix map(n, m + 6);
+  std::vector<bool> fixed(static_cast<std::size_t>(n), false);
+  // The ends' control points from the values taken over there.
+  const auto end = [&](bool right, int held) {
+    const Basis::Values at =
+        right ? basis.at(way.knots.back(), spans - 1) : basis.at(way.knots.front(), 0);
+    const int p = way.degree;
+    for (int k = 0; k < held; ++k) {
+      const int own = right ? n - 1 - k : k;
+      const auto slope = [&](int i) {
+        return at.d[static_cast<std::size_t>(k)][static_cast<std::size_t>(right ? p - i : i)];
+      };
+      map(own, m + (right ? 3 : 0) + k) = 1.0;
+      for (int i = 0; i < k; ++i) {
+        const int before = right ? n - 1 - i : i;
+        for (int c = 0; c < m + 6; ++c) {
+          map(own, c) -= slope(i) * map(before, c);
+        }
+      }
+      for (int c = 0; c < m + 6; ++c) {
+        map(own, c) /= slope(k);
+      }
+      fixed[static_cast<std::size_t>(own)] = true;
+    }
+  };
+  end(false, way.left);
+  end(true, way.right);
+  std::vector<int> row(static_cast<std::size_t>(n), -1);
+  int unknowns = 0;
+  for (int i = 0; i < n; ++i) {
+    if (!fixed[static_cast<std::size_t>(i)]) {
+      row[static_cast<std::size_t>(i)] = unknowns++;
+    }
+  }
+  if (unknowns > 0) {
+    Matrix normal(unknowns, unknowns);
+    Matrix right(unknowns, m + 6);
+    for (int k = 0; k < m; ++k) {
+      const Basis::Values& v = values[static_cast<std::size_t>(k)];
+      const double w = weights[static_cast<std::size_t>(k)];
+      for (int i = 0; i <= way.degree; ++i) {
+        const int fi = basis.index(v.start + i);
+        const int ri = row[static_cast<std::size_t>(fi)];
+        if (ri < 0) {
+          continue;
+        }
+        const double ni = w * v.d[0][static_cast<std::size_t>(i)];
+        right(ri, k) += ni;
+        for (int j = 0; j <= way.degree; ++j) {
+          const int fj = basis.index(v.start + j);
+          const int rj = row[static_cast<std::size_t>(fj)];
+          const double nj = v.d[0][static_cast<std::size_t>(j)];
+          if (rj >= 0) {
+            normal(ri, rj) += ni * nj;
+          } else {
+            for (int c = 0; c < m + 6; ++c) {
+              right(ri, c) -= ni * nj * map(fj, c);
+            }
+          }
+        }
+      }
+    }
+    // Cholesky, in place.
+    for (int i = 0; i < unknowns; ++i) {
+      for (int j = 0; j <= i; ++j) {
+        double sum = normal(i, j);
+        for (int k = 0; k < j; ++k) {
+          sum -= normal(i, k) * normal(j, k);
+        }
+        if (i == j) {
+          if (!(sum > 0.0)) {
+            throw std::runtime_error("the control points of the rebuilt face could not be worked out");
+          }
+          normal(i, i) = std::sqrt(sum);
+        } else {
+          normal(i, j) = sum / normal(j, j);
+        }
+      }
+    }
+    for (int c = 0; c < m + 6; ++c) {
+      for (int i = 0; i < unknowns; ++i) {
+        double sum = right(i, c);
+        for (int k = 0; k < i; ++k) {
+          sum -= normal(i, k) * right(k, c);
+        }
+        right(i, c) = sum / normal(i, i);
+      }
+      for (int i = unknowns - 1; i >= 0; --i) {
+        double sum = right(i, c);
+        for (int k = i + 1; k < unknowns; ++k) {
+          sum -= normal(k, i) * right(k, c);
+        }
+        right(i, c) = sum / normal(i, i);
+      }
+    }
+    for (int i = 0; i < n; ++i) {
+      if (row[static_cast<std::size_t>(i)] >= 0) {
+        for (int c = 0; c < m + 6; ++c) {
+          map(i, c) = right(row[static_cast<std::size_t>(i)], c);
+        }
+      }
+    }
+  }
+  fit.map = std::move(map);
+  return fit;
+}
+
+// One direction of the net rebuilt with `degree` and `spans` (0: its own).
+Way way_of(const Geom_BSplineSurface& net, bool u, int degree, int spans, bool mapped) {
+  const int own = u ? net.UDegree() : net.VDegree();
+  const std::vector<double> knots = knots_of(u ? net.UKnots() : net.VKnots());
+  const std::vector<int> mults = multiplicities_of(u ? net.UMultiplicities() : net.VMultiplicities());
+  Way way;
+  way.degree = degree > 0 ? degree : own;
+  way.periodic = u ? net.IsUPeriodic() : net.IsVPeriodic();
+  way.exact = way.degree >= own;
+  // As smooth at the net's own knots as it is there.
+  const auto carried = [&](int m) { return std::clamp(way.degree - own + m, 1, way.degree); };
+  const std::size_t last = knots.size() - 1;
+  if (spans <= 0 || spans == static_cast<int>(last)) {
+    way.knots = knots;
+    for (const int m : mults) {
+      way.mults.push_back(carried(m));
+    }
+  } else {
+    const double a = knots.front();
+    const double b = knots.back();
+    for (int i = 0; i <= spans; ++i) {
+      way.knots.push_back(i == spans ? b : a + (b - a) * i / spans);
+      way.mults.push_back(1);
+    }
+    std::vector<int> found(static_cast<std::size_t>(spans) + 1, 0);
+    bool nested = true;
+    for (std::size_t k = 0; k <= last; ++k) {
+      const double at = (knots[k] - a) / (b - a) * spans;
+      const double nearest = std::round(at);
+      if (std::abs(at - nearest) > 1.0e-9 * spans) {
+        nested = false;
+        break;
+      }
+      found[static_cast<std::size_t>(nearest)] = carried(mults[k]);
+      way.knots[static_cast<std::size_t>(nearest)] = knots[k];
+    }
+    way.exact = way.exact && nested;
+    if (way.exact) {
+      for (std::size_t i = 0; i < found.size(); ++i) {
+        way.mults[i] = std::max(1, found[i]);
+      }
+    }
+  }
+  if (!way.periodic) {
+    way.mults.front() = way.degree + 1;
+    way.mults.back() = way.degree + 1;
+  }
+  // The net's parameters are not the source's: the fit in the source's
+  // parameters is not the same space of curves.
+  way.exact = way.exact && !mapped;
+  return way;
+}
+
+// Whether the source runs smoothly across the seam of a closed direction.
+bool smooth_seam(const FaceNet& face, bool u) {
+  for (int i = 1; i < 10; ++i) {
+    const double t = i / 10.0;
+    gp_Pnt p;
+    gp_Vec a, b, other;
+    if (u) {
+      const double v = face.v1 + (face.v2 - face.v1) * t;
+      face.source->D1(face.u1, v, p, a, other);
+      face.source->D1(face.u2, v, p, b, other);
+    } else {
+      const double w = face.u1 + (face.u2 - face.u1) * t;
+      face.source->D1(w, face.v1, p, other, a);
+      face.source->D1(w, face.v2, p, other, b);
+    }
+    if ((a - b).Magnitude() > 1.0e-6 * std::max(a.Magnitude(), b.Magnitude()) + 1.0e-9) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The control points of the fit: `u` and `v` applied to the source's
+// points and end derivatives.
+occ::handle<Geom_BSplineSurface> fitted(const FaceNet& face, const Way& u, const Way& v) {
+  const Fit fu = fit_of(u);
+  const Fit fv = fit_of(v);
+  const int mu = static_cast<int>(fu.samples.size());
+  const int mv = static_cast<int>(fv.samples.size());
+  const int nu = u.count();
+  const int nv = v.count();
+  // A row of data: its parameter and the derivative taken there.
+  const auto place = [](const Way& way, const Fit& fit, int k, double& at) {
+    const int m = static_cast<int>(fit.samples.size());
+    if (k < m) {
+      at = fit.samples[static_cast<std::size_t>(k)];
+      return 0;
+    }
+    const int e = k - m;
+    at = e < 3 ? way.knots.front() : way.knots.back();
+    return (e % 3) < (e < 3 ? way.left : way.right) ? e % 3 : -1;
+  };
+  std::array<Matrix, 3> data{Matrix(mu + 6, mv + 6), Matrix(mu + 6, mv + 6), Matrix(mu + 6, mv + 6)};
+  for (int i = 0; i < mu + 6; ++i) {
+    double pu = 0.0;
+    const int du = place(u, fu, i, pu);
+    if (du < 0) {
+      continue;
+    }
+    throw_if_cancelled();
+    for (int j = 0; j < mv + 6; ++j) {
+      double pv = 0.0;
+      const int dv = place(v, fv, j, pv);
+      if (dv < 0) {
+        continue;
+      }
+      const gp_XYZ value = du + dv == 0 ? face.source->Value(pu, pv).XYZ() : face.source->DN(pu, pv, du, dv).XYZ();
+      for (int k = 0; k < 3; ++k) {
+        data[static_cast<std::size_t>(k)](i, j) = value.Coord(k + 1);
+      }
+    }
+  }
+  NCollection_Array2<gp_Pnt> poles(1, nu, 1, nv);
+  for (int k = 0; k < 3; ++k) {
+    const Matrix& f = data[static_cast<std::size_t>(k)];
+    Matrix half(nu, mv + 6);
+    for (int i = 0; i < nu; ++i) {
+      for (int l = 0; l < mu + 6; ++l) {
+        const double w = fu.map(i, l);
+        if (w == 0.0) {
+          continue;
+        }
+        for (int j = 0; j < mv + 6; ++j) {
+          half(i, j) += w * f(l, j);
+        }
+      }
+    }
+    for (int i = 0; i < nu; ++i) {
+      for (int j = 0; j < nv; ++j) {
+        double sum = 0.0;
+        for (int l = 0; l < mv + 6; ++l) {
+          sum += half(i, l) * fv.map(j, l);
+        }
+        poles(i + 1, j + 1).SetCoord(k + 1, sum);
+      }
+    }
+  }
+  const auto arrays = [](const Way& way) {
+    std::pair<NCollection_Array1<double>, NCollection_Array1<int>> out{
+        NCollection_Array1<double>(1, way.spans() + 1), NCollection_Array1<int>(1, way.spans() + 1)};
+    for (int i = 0; i <= way.spans(); ++i) {
+      out.first(i + 1) = way.knots[static_cast<std::size_t>(i)];
+      out.second(i + 1) = way.mults[static_cast<std::size_t>(i)];
+    }
+    return out;
+  };
+  const auto ku = arrays(u);
+  const auto kv = arrays(v);
+  return new Geom_BSplineSurface(poles, ku.first, kv.first, ku.second, kv.second, u.degree, v.degree, u.periodic,
+                                 v.periodic);
+}
+
+// The normal curvature of the surface at (u, v) square to its curve of
+// constant u (`u_side`) or v, and the unit normal there; none where the
+// surface has no normal.
+struct Across {
+  gp_Pnt point;
+  gp_Vec normal;
+  double curvature = 0.0;
+};
+
+std::optional<Across> across_border(const Geom_Surface& surface, double u, double v, bool u_side) {
+  Across out;
+  gp_Vec du, dv, duu, dvv, duv;
+  surface.D2(u, v, out.point, du, dv, duu, dvv, duv);
+  gp_Vec normal = du.Crossed(dv);
+  if (normal.Magnitude() <= 1.0e-9 * du.Magnitude() * dv.Magnitude() || normal.Magnitude() < 1.0e-14) {
+    return std::nullopt;
+  }
+  normal.Normalize();
+  out.normal = normal;
+  const gp_Vec along = u_side ? dv : du;
+  const gp_Vec way = normal.Crossed(along).Normalized();
+  const double e11 = du.Dot(du);
+  const double e12 = du.Dot(dv);
+  const double e22 = dv.Dot(dv);
+  const double det = e11 * e22 - e12 * e12;
+  const double a = (way.Dot(du) * e22 - way.Dot(dv) * e12) / det;
+  const double b = (way.Dot(dv) * e11 - way.Dot(du) * e12) / det;
+  out.curvature = (duu * (a * a) + duv * (2.0 * a * b) + dvv * (b * b)).Dot(normal);
+  return out;
+}
+
+// Throws in words where a side of the fit misses what it is to keep.
+void check_borders(const FaceNet& face, const Geom_BSplineSurface& net, const BorderHolds& holds) {
+  const std::array<bool, 4> points = collapsed_sides(*face.net);
+  const double size = net_size(net);
+  double gap = 0.0;
+  double angle = 0.0;
+  double curvature = 0.0; // as a share of what may differ
+  for (std::size_t side = 0; side < 4; ++side) {
+    if (holds[side] == BorderHold::Free || points[side]) {
+      continue;
+    }
+    const bool u_side = side < 2;
+    const int steps = std::clamp(12 * ((u_side ? net.NbVKnots() : net.NbUKnots()) - 1), 60, 400);
+    for (int i = 0; i <= steps; ++i) {
+      const double t = static_cast<double>(i) / steps;
+      const double u = u_side ? (side == kUStart ? face.u1 : face.u2) : face.u1 + (face.u2 - face.u1) * t;
+      const double v = u_side ? face.v1 + (face.v2 - face.v1) * t : (side == kVStart ? face.v1 : face.v2);
+      gap = std::max(gap, face.source->Value(u, v).Distance(net.Value(u, v)));
+      if (holds[side] == BorderHold::G0) {
+        continue;
+      }
+      const std::optional<Across> was = across_border(*face.source, u, v, u_side);
+      const std::optional<Across> is = across_border(net, u, v, u_side);
+      if (!was || !is) {
+        continue;
+      }
+      angle = std::max(angle, was->normal.Angle(is->normal));
+      if (holds[side] == BorderHold::G2) {
+        const double limit = std::max(kBorderCurvature * std::max(std::abs(was->curvature), std::abs(is->curvature)),
+                                      kFlatCurvature / size);
+        curvature = std::max(curvature, std::abs(was->curvature - is->curvature) / limit);
+      }
+    }
+  }
+  const char* const more = "; use more patches or a higher degree";
+  if (gap > kBorderGap) {
+    throw std::invalid_argument("the rebuilt face would leave its borders by " + number(gap) + " mm (at most " +
+                                number(kBorderGap) + " mm)" + more);
+  }
+  if (angle > kBorderAngle) {
+    throw std::invalid_argument("the rebuilt face would turn from its tangents at the borders by " +
+                                number(angle * 180.0 / kPi) + "° (at most 0.05°)" + more);
+  }
+  if (curvature > 1.0) {
+    throw std::invalid_argument("the rebuilt face would not keep its curvature at the borders (" +
+                                number(curvature) + " times what may differ)" + more);
+  }
+}
+
+// The distance of `p` from the surface near (u, v), inside the range.
+double distance_from(const Geom_Surface& surface, const gp_Pnt& p, double u, double v, const FaceNet& range,
+                     bool u_free, bool v_free) {
+  gp_Pnt at;
+  gp_Vec du, dv;
+  surface.D1(u, v, at, du, dv);
+  double best = at.Distance(p);
+  for (int i = 0; i < 12 && best > 1.0e-12; ++i) {
+    const gp_Vec to(at, p);
+    const double e11 = du.Dot(du);
+    const double e12 = du.Dot(dv);
+    const double e22 = dv.Dot(dv);
+    const double r1 = to.Dot(du);
+    const double r2 = to.Dot(dv);
+    const double det = e11 * e22 - e12 * e12;
+    double su = 0.0;
+    double sv = 0.0;
+    if (det > 1.0e-12 * e11 * e22) {
+      su = (r1 * e22 - r2 * e12) / det;
+      sv = (r2 * e11 - r1 * e12) / det;
+    } else if (e11 > e22) {
+      su = e11 > 0.0 ? r1 / e11 : 0.0;
+    } else {
+      sv = e22 > 0.0 ? r2 / e22 : 0.0;
+    }
+    bool better = false;
+    for (double step = 1.0; step > 0.05; step *= 0.5) {
+      double nu = u + step * su;
+      double nv = v + step * sv;
+      if (!u_free) {
+        nu = std::clamp(nu, range.u1, range.u2);
+      }
+      if (!v_free) {
+        nv = std::clamp(nv, range.v1, range.v2);
+      }
+      gp_Pnt np;
+      gp_Vec ndu, ndv;
+      surface.D1(nu, nv, np, ndu, ndv);
+      const double d = np.Distance(p);
+      if (d < best) {
+        better = best - d > 1.0e-9 * best;
+        best = d;
+        u = nu;
+        v = nv;
+        at = np;
+        du = ndu;
+        dv = ndv;
+        break;
+      }
+    }
+    if (!better) {
+      break;
+    }
+  }
+  return best;
+}
+
+} // namespace
+
+gp_Pnt2d ParameterMap::operator()(const gp_Pnt2d& uv) const {
+  return gp_Pnt2d(u_angular ? angular(uv.X(), u_knots, u_periodic) : uv.X(),
+                  v_angular ? angular(uv.Y(), v_knots, v_periodic) : uv.Y());
+}
+
+FaceNet face_net(const TopoDS_Face& face) {
+  FaceNet out;
+  occ::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
+  if (surface.IsNull()) {
+    throw std::invalid_argument("the face has no surface");
+  }
+  while (const occ::handle<Geom_RectangularTrimmedSurface> trimmed =
+             occ::down_cast<Geom_RectangularTrimmedSurface>(surface)) {
+    surface = trimmed->BasisSurface();
+  }
+  out.source = surface;
+  BRepTools::UVBounds(face, out.u1, out.u2, out.v1, out.v2);
+  bool u_closed = false;
+  bool v_closed = false;
+  out.natural = bounded_by_box(face, out.u1, out.u2, out.v1, out.v2, u_closed, v_closed);
+  double su1 = 0, su2 = 0, sv1 = 0, sv2 = 0;
+  surface->Bounds(su1, su2, sv1, sv2);
+  const bool u_periodic = surface->IsUPeriodic();
+  const bool v_periodic = surface->IsVPeriodic();
+
+  occ::handle<Geom_BSplineSurface> net;
+  const bool own_net = surface->IsKind(STANDARD_TYPE(Geom_BSplineSurface)) ||
+                       surface->IsKind(STANDARD_TYPE(Geom_BezierSurface));
+  if (own_net) {
+    net = occ::down_cast<Geom_BSplineSurface>(GeomConvert::SurfaceToBSplineSurface(surface)->Copy());
+    // The face's part of it where the face is that part alone; a direction
+    // the face closes in stays whole.
+    double a1 = su1, a2 = su2, b1 = sv1, b2 = sv2;
+    bool cut = false;
+    if (out.natural && !u_closed && (out.u1 > su1 + 1.0e-9 * (su2 - su1) || out.u2 < su2 - 1.0e-9 * (su2 - su1))) {
+      a1 = out.u1;
+      a2 = out.u2;
+      cut = true;
+    }
+    if (out.natural && !v_closed && (out.v1 > sv1 + 1.0e-9 * (sv2 - sv1) || out.v2 < sv2 - 1.0e-9 * (sv2 - sv1))) {
+      b1 = out.v1;
+      b2 = out.v2;
+      cut = true;
+    }
+    const auto clamped = [&net](bool u) {
+      return u ? net->IsUPeriodic() || (net->UMultiplicity(1) > net->UDegree() &&
+                                        net->UMultiplicity(net->NbUKnots()) > net->UDegree())
+               : net->IsVPeriodic() || (net->VMultiplicity(1) > net->VDegree() &&
+                                        net->VMultiplicity(net->NbVKnots()) > net->VDegree());
+    };
+    if (cut || !clamped(true) || !clamped(false)) {
+      net->Segment(a1, a2, b1, b2);
+    }
+    out.u1 = a1;
+    out.u2 = a2;
+    out.v1 = b1;
+    out.v2 = b2;
+  } else {
+    // The surface over the face's range; the whole turn from its start
+    // where the face closes.
+    if (u_closed && u_periodic) {
+      out.u1 = su1;
+      out.u2 = su2;
+    }
+    if (v_closed && v_periodic) {
+      out.v1 = sv1;
+      out.v2 = sv2;
+    }
+    if (!u_periodic) {
+      out.u1 = std::max(out.u1, su1);
+      out.u2 = std::min(out.u2, su2);
+    }
+    if (!v_periodic) {
+      out.v1 = std::max(out.v1, sv1);
+      out.v2 = std::min(out.v2, sv2);
+    }
+    const bool u_whole = u_closed && u_periodic;
+    const bool v_whole = v_closed && v_periodic;
+    occ::handle<Geom_Surface> part = surface;
+    if (!u_whole && !v_whole) {
+      part = new Geom_RectangularTrimmedSurface(surface, out.u1, out.u2, out.v1, out.v2);
+    } else if (!v_whole) {
+      part = new Geom_RectangularTrimmedSurface(surface, out.v1, out.v2, false);
+    } else if (!u_whole) {
+      part = new Geom_RectangularTrimmedSurface(surface, out.u1, out.u2, true);
+    }
+    net = occ::down_cast<Geom_BSplineSurface>(GeomConvert::SurfaceToBSplineSurface(part)->Copy());
+  }
+  if (u_closed && !net->IsUPeriodic()) {
+    net->SetUPeriodic();
+  }
+  if (v_closed && !net->IsVPeriodic()) {
+    net->SetVPeriodic();
+  }
+  set_range(*net, true, out.u1, out.u2);
+  set_range(*net, false, out.v1, out.v2);
+  out.net = net;
+
+  // How the source's parameters run on the net.
+  out.map.u_knots = knots_of(net->UKnots());
+  out.map.v_knots = knots_of(net->VKnots());
+  out.map.u_periodic = net->IsUPeriodic();
+  out.map.v_periodic = net->IsVPeriodic();
+  const double same = std::max(kSame, 1.0e-9 * net_size(*net));
+  double best = map_error(*surface, *net, out.map, out.u1, out.u2, out.v1, out.v2);
+  if (best > same && !own_net) {
+    for (const auto& [u, v] : {std::pair(true, false), std::pair(false, true), std::pair(true, true)}) {
+      if ((u && !net->IsURational()) || (v && !net->IsVRational())) {
+        continue;
+      }
+      ParameterMap map = out.map;
+      map.u_angular = u;
+      map.v_angular = v;
+      const double error = map_error(*surface, *net, map, out.u1, out.u2, out.v1, out.v2);
+      if (error < best) {
+        best = error;
+        out.map = map;
+      }
+      if (best <= same) {
+        break;
+      }
+    }
+  }
+  if (best > std::max(kConverted, same)) {
+    throw std::invalid_argument("the face's surface could not be turned into a B-spline surface");
+  }
+  out.conversion = best <= same ? 0.0 : best;
+  return out;
+}
+
+std::array<bool, 4> collapsed_sides(const Geom_BSplineSurface& net) {
+  std::array<bool, 4> out{};
+  const int nu = net.NbUPoles();
+  const int nv = net.NbVPoles();
+  for (int side = 0; side < 4; ++side) {
+    const bool u_side = side < 2;
+    if (u_side ? net.IsUPeriodic() : net.IsVPeriodic()) {
+      continue;
+    }
+    const auto pole = [&](int k) {
+      return u_side ? net.Pole(side == kUStart ? 1 : nu, k) : net.Pole(k, side == kVStart ? 1 : nv);
+    };
+    bool point = true;
+    for (int k = 2; k <= (u_side ? nv : nu) && point; ++k) {
+      point = pole(k).Distance(pole(1)) <= Precision::Confusion();
+    }
+    out[static_cast<std::size_t>(side)] = point;
+  }
+  return out;
+}
+
+Refit refit(const FaceNet& face, const NetFit& fit, const BorderHolds& holds) {
+  for (const int degree : {fit.u_degree, fit.v_degree}) {
+    if (degree < 0 || degree > kMostDegree) {
+      throw std::invalid_argument("a rebuilt face's degree is 1 to " + std::to_string(kMostDegree));
+    }
+  }
+  for (const int spans : {fit.u_spans, fit.v_spans}) {
+    if (spans < 0 || spans > kMostSpans) {
+      throw std::invalid_argument("a rebuilt face has 1 to " + std::to_string(kMostSpans) + " patches each way");
+    }
+  }
+  Refit out;
+  out.face = face;
+  Way u = way_of(*face.net, true, fit.u_degree, fit.u_spans, false);
+  Way v = way_of(*face.net, false, fit.v_degree, fit.v_spans, false);
+  if (u.exact && v.exact) {
+    // The same surface: degrees raised, knots inserted, weights kept.
+    const occ::handle<Geom_BSplineSurface> net = occ::down_cast<Geom_BSplineSurface>(face.net->Copy());
+    if (u.degree > net->UDegree() || v.degree > net->VDegree()) {
+      net->IncreaseDegree(u.degree, v.degree);
+    }
+    for (const bool along_u : {true, false}) {
+      const Way& way = along_u ? u : v;
+      if (way.spans() == (along_u ? net->NbUKnots() : net->NbVKnots()) - 1) {
+        continue;
+      }
+      NCollection_Array1<double> knots(1, way.spans() + 1);
+      NCollection_Array1<int> mults(1, way.spans() + 1);
+      for (int i = 0; i <= way.spans(); ++i) {
+        knots(i + 1) = way.knots[static_cast<std::size_t>(i)];
+        mults(i + 1) = 1;
+      }
+      const double tolerance = 1.0e-9 * (way.knots.back() - way.knots.front());
+      along_u ? net->InsertUKnots(knots, mults, tolerance, false) : net->InsertVKnots(knots, mults, tolerance, false);
+    }
+    out.face.net = net;
+    out.exact = true;
+    return out;
+  }
+  u.exact = u.exact && !face.map.u_angular && !face.net->IsURational();
+  v.exact = v.exact && !face.map.v_angular && !face.net->IsVRational();
+  const std::array<bool, 4> points = collapsed_sides(*face.net);
+  std::array<bool, 2> open_seam{};
+  for (const bool along_u : {true, false}) {
+    Way& way = along_u ? u : v;
+    if (way.exact) {
+      continue; // every row is held already
+    }
+    const char* const direction = along_u ? "U" : "V";
+    if (way.periodic) {
+      if (smooth_seam(face, along_u)) {
+        if (way.count() <= way.degree) {
+          throw std::invalid_argument(std::string("the face closes in ") + direction + ": a degree of " +
+                                      std::to_string(way.degree) + " needs at least " +
+                                      std::to_string(way.degree + 1) + " patches there");
+        }
+        continue;
+      }
+      // A crease at the seam: an open fit whose ends meet.
+      way.periodic = false;
+      way.mults.front() = way.degree + 1;
+      way.mults.back() = way.degree + 1;
+      way.left = 1;
+      way.right = 1;
+      open_seam[along_u ? 0 : 1] = true;
+      continue;
+    }
+    const std::size_t start = along_u ? kUStart : kVStart;
+    const auto held = [&](std::size_t side) { return std::min(static_cast<int>(holds[side]), way.degree + 1); };
+    way.left = held(start);
+    way.right = held(start + 1);
+    if (way.left + way.right > way.count()) {
+      throw std::invalid_argument(std::string("the rebuilt face has too few control points in ") + direction +
+                                  " to keep its borders; use more patches or a higher degree");
+    }
+    // A side that is a point stays one, and round there where that fits.
+    for (int& end : {std::ref(way.left), std::ref(way.right)}) {
+      const std::size_t side = &end == &way.left ? start : start + 1;
+      while (points[side] && end < 2 && way.left + way.right < way.count()) {
+        ++end;
+      }
+    }
+  }
+  const occ::handle<Geom_BSplineSurface> net = fitted(face, u, v);
+  for (int side = 0; side < 4; ++side) {
+    if (!points[static_cast<std::size_t>(side)]) {
+      continue;
+    }
+    const bool u_side = side < 2;
+    const int along = u_side ? net->NbVPoles() : net->NbUPoles();
+    const gp_Pnt tip = u_side ? face.net->Pole(side == kUStart ? 1 : face.net->NbUPoles(), 1)
+                              : face.net->Pole(1, side == kVStart ? 1 : face.net->NbVPoles());
+    for (int k = 1; k <= along; ++k) {
+      u_side ? net->SetPole(side == kUStart ? 1 : net->NbUPoles(), k, tip)
+             : net->SetPole(k, side == kVStart ? 1 : net->NbVPoles(), tip);
+    }
+  }
+  if (open_seam[0]) {
+    net->SetUPeriodic();
+  }
+  if (open_seam[1]) {
+    net->SetVPeriodic();
+  }
+  out.face.net = net;
+  out.face.map = ParameterMap();
+  out.face.conversion = 0.0;
+  check_borders(face, *net, holds);
+  return out;
+}
+
+double largest_deviation(const TopoDS_Face& face, const FaceNet& net) {
+  const Geom_BSplineSurface& surface = *net.net;
+  const bool u_free = surface.IsUPeriodic();
+  const bool v_free = surface.IsVPeriodic();
+  std::optional<BRepTopAdaptor_FClass2d> inside;
+  double u1 = net.u1, u2 = net.u2, v1 = net.v1, v2 = net.v2;
+  if (!net.natural) {
+    inside.emplace(face, 1.0e-9);
+    BRepTools::UVBounds(face, u1, u2, v1, v2);
+    if (!u_free) {
+      u1 = std::max(u1, net.u1);
+      u2 = std::min(u2, net.u2);
+    }
+    if (!v_free) {
+      v1 = std::max(v1, net.v1);
+      v2 = std::min(v2, net.v2);
+    }
+  }
+  const auto deviation = [&](double u, double v) {
+    if (u < u1 || u > u2 || v < v1 || v > v2 ||
+        (inside && inside->Perform(gp_Pnt2d(u, v)) == TopAbs_OUT)) {
+      return -1.0;
+    }
+    const gp_Pnt2d at = net.map(gp_Pnt2d(u, v));
+    return distance_from(*net.source, surface.Value(at.X(), at.Y()), u, v, net, u_free, v_free);
+  };
+  int source_u = 1;
+  int source_v = 1;
+  if (const auto own = occ::down_cast<Geom_BSplineSurface>(net.source)) {
+    source_u = own->NbUKnots() - 1;
+    source_v = own->NbVKnots() - 1;
+  }
+  const int nu = std::clamp(6 * std::max(source_u, surface.NbUKnots() - 1), 48, 240);
+  const int nv = std::clamp(6 * std::max(source_v, surface.NbVKnots() - 1), 48, 240);
+  struct Place {
+    double value, u, v;
+  };
+  std::vector<Place> places;
+  for (int i = 0; i <= nu; ++i) {
+    throw_if_cancelled();
+    for (int j = 0; j <= nv; ++j) {
+      const double u = u1 + (u2 - u1) * i / nu;
+      const double v = v1 + (v2 - v1) * j / nv;
+      const double value = deviation(u, v);
+      if (value >= 0.0) {
+        places.push_back({value, u, v});
+      }
+    }
+  }
+  if (places.empty()) {
+    throw std::runtime_error("the distance of the rebuilt face could not be measured");
+  }
+  // The largest ones climbed to their peaks.
+  const std::size_t tops = std::min<std::size_t>(8, places.size());
+  std::partial_sort(places.begin(), places.begin() + static_cast<std::ptrdiff_t>(tops), places.end(),
+                    [](const Place& a, const Place& b) { return a.value > b.value; });
+  double worst = 0.0;
+  for (std::size_t k = 0; k < tops; ++k) {
+    Place at = places[k];
+    double du = (u2 - u1) / nu;
+    double dv = (v2 - v1) / nv;
+    for (int round = 0; round < 24; ++round) {
+      bool moved = false;
+      for (const auto& [a, b] : {std::pair(du, 0.0), std::pair(-du, 0.0), std::pair(0.0, dv), std::pair(0.0, -dv)}) {
+        const double value = deviation(at.u + a, at.v + b);
+        if (value > at.value) {
+          at = {value, at.u + a, at.v + b};
+          moved = true;
+        }
+      }
+      if (!moved) {
+        du *= 0.5;
+        dv *= 0.5;
+      }
+    }
+    worst = std::max(worst, at.value);
+  }
+  return worst;
+}
+
+} // namespace mitcad::geometry::detail

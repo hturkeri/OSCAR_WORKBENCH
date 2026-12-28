@@ -1,0 +1,798 @@
+// SPDX-License-Identifier: MIT
+#include "mitcad/geometry/surface_poles.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+
+#include <Adaptor3d_CurveOnSurface.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepLib.hxx>
+#include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <Geom2dAPI_Interpolate.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2dConvert_CompCurveToBSplineCurve.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_Curve.hxx>
+#include <Geom2d_Line.hxx>
+#include <GeomAdaptor_Surface.hxx>
+#include <GeomLib.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_HArray1.hxx>
+#include <Precision.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Dir2d.hxx>
+
+#include "face_select.hpp"
+#include "history.hpp"
+#include "surface_net.hpp"
+#include "util.hpp"
+
+namespace mitcad::geometry {
+namespace {
+
+using detail::FaceNet;
+
+// An edge that moves less than this keeps its curve.
+constexpr double kStays = 1.0e-7;
+// An edge joined to another face may leave it by this at most.
+constexpr double kJoined = 1.0e-3;
+
+std::string number(double value) {
+  char text[32];
+  std::snprintf(text, sizeof text, "%.3g", value);
+  return text;
+}
+
+// Puts the operation's name before the words of a refusal.
+template <class Work>
+auto named(const char* operation, Work&& work) {
+  return detail::run(operation, [&] {
+    try {
+      return work();
+    } catch (const std::invalid_argument& refusal) {
+      throw std::invalid_argument(std::string(operation) + ": " + refusal.what());
+    }
+  });
+}
+
+int one_face(const Shape& body, const std::string& face) {
+  detail::require_surfaces(body.occt(), "surface control points");
+  if (face.empty()) {
+    if (body.face_count() != 1) {
+      throw std::invalid_argument("the body has " + std::to_string(body.face_count()) + " faces; name one");
+    }
+    return 0;
+  }
+  const std::vector<int> found = detail::resolve_faces(body, {face}, "face");
+  if (found.size() != 1) {
+    const std::string pieces = " is in " + std::to_string(found.size()) + " pieces";
+    throw std::invalid_argument(face_error(face, "the face" + pieces, "face " + face + pieces));
+  }
+  return found.front();
+}
+
+void require_sheet(const Shape& body) {
+  if (TopExp_Explorer(body.occt(), TopAbs_SOLID).More()) {
+    throw std::invalid_argument("the body is a solid; only surface bodies are changed");
+  }
+}
+
+// --- The face on its new surface
+
+// Where a point of the face's parameters lies on the old and on the new
+// surface.
+struct Placement {
+  const FaceNet& face;
+  const Geom_BSplineSurface& surface;
+  const detail::ParameterMap& map;
+
+  gp_Pnt before(const gp_Pnt2d& uv) const { return face.source->Value(uv.X(), uv.Y()); }
+  gp_Pnt after(const gp_Pnt2d& uv) const {
+    const gp_Pnt2d at = map(uv);
+    return surface.Value(at.X(), at.Y());
+  }
+};
+
+// The curve in the face's parameters as one in the new surface's, at the
+// same parameters.
+occ::handle<Geom2d_Curve> mapped(const occ::handle<Geom2d_Curve>& curve, double first, double last,
+                                 const detail::ParameterMap& map) {
+  if (map.identity()) {
+    return curve;
+  }
+  const Geom2dAdaptor_Curve adaptor(curve, first, last);
+  // Between the corners of the curve and the knots of the net, where the
+  // map bends, the curve is smooth.
+  std::vector<double> breaks{first, last};
+  NCollection_Array1<double> intervals(1, adaptor.NbIntervals(GeomAbs_C2) + 1);
+  adaptor.Intervals(intervals, GeomAbs_C2);
+  breaks.insert(breaks.end(), intervals.begin(), intervals.end());
+  constexpr int kScan = 400;
+  const auto crossings = [&](bool u) {
+    const std::vector<double>& knots = u ? map.u_knots : map.v_knots;
+    const double period = (u ? map.u_periodic : map.v_periodic) ? knots.back() - knots.front() : 0.0;
+    const auto coordinate = [&](double t) {
+      const gp_Pnt2d p = curve->Value(t);
+      return u ? p.X() : p.Y();
+    };
+    for (const double knot : knots) {
+      const auto off = [&](double t) {
+        const double d = coordinate(t) - knot;
+        return period > 0.0 ? d - period * std::round(d / period) : d;
+      };
+      for (int i = 0; i < kScan; ++i) {
+        double a = first + (last - first) * i / kScan;
+        double b = first + (last - first) * (i + 1) / kScan;
+        double fa = off(a);
+        const double fb = off(b);
+        if (!(fa * fb < 0.0) || (period > 0.0 && std::abs(fa - fb) > 0.5 * period)) {
+          continue;
+        }
+        for (int k = 0; k < 60; ++k) {
+          const double m = 0.5 * (a + b);
+          const double fm = off(m);
+          if (fa * fm <= 0.0) {
+            b = m;
+          } else {
+            a = m;
+            fa = fm;
+          }
+        }
+        breaks.push_back(0.5 * (a + b));
+      }
+    }
+  };
+  if (map.u_angular) {
+    crossings(true);
+  }
+  if (map.v_angular) {
+    crossings(false);
+  }
+  std::sort(breaks.begin(), breaks.end());
+  std::vector<double> kept;
+  for (const double t : breaks) {
+    if (t >= first && t <= last && (kept.empty() || t - kept.back() > 1.0e-7 * (last - first))) {
+      kept.push_back(t);
+    }
+  }
+  kept.back() = last;
+  occ::handle<Geom2d_BSplineCurve> whole;
+  std::unique_ptr<Geom2dConvert_CompCurveToBSplineCurve> joined;
+  for (std::size_t k = 0; k + 1 < kept.size(); ++k) {
+    const double a = kept[k];
+    const double b = kept[k + 1];
+    constexpr int kPoints = 65;
+    auto points = new NCollection_HArray1<gp_Pnt2d>(1, kPoints);
+    auto parameters = new NCollection_HArray1<double>(1, kPoints);
+    for (int i = 0; i < kPoints; ++i) {
+      // The very ends from inside, so that a jump of the map's period or a
+      // corner of the curve falls on neither side.
+      const double t = i == kPoints - 1 ? b : a + (b - a) * i / (kPoints - 1);
+      points->SetValue(i + 1, map(curve->Value(t)));
+      parameters->SetValue(i + 1, t);
+    }
+    Geom2dAPI_Interpolate interpolate(points, parameters, false, 1.0e-12);
+    interpolate.Perform();
+    if (!interpolate.IsDone()) {
+      throw std::runtime_error("an edge could not be carried onto the new surface");
+    }
+    if (!joined) {
+      joined = std::make_unique<Geom2dConvert_CompCurveToBSplineCurve>(interpolate.Curve(),
+                                                                       Convert_TgtThetaOver2);
+    } else if (!joined->Add(interpolate.Curve(), 1.0e-7, true)) {
+      throw std::runtime_error("an edge could not be carried onto the new surface");
+    }
+  }
+  whole = joined->BSplineCurve();
+  if (std::abs(whole->FirstParameter() - first) > 1.0e-9 * (last - first) ||
+      std::abs(whole->LastParameter() - last) > 1.0e-9 * (last - first)) {
+    throw std::runtime_error("an edge could not be carried onto the new surface");
+  }
+  return whole;
+}
+
+// A curve along one of the surface's parameter lines: which parameter it
+// keeps, its value, and the other from start to end; none for others.
+struct IsoLine {
+  bool keeps_u = false;
+  double value = 0.0;
+  double from = 0.0;
+  double to = 0.0;
+};
+
+std::optional<IsoLine> iso_line(const Geom2d_Curve& curve, double first, double last,
+                                const detail::ParameterMap& map, double u_size, double v_size) {
+  const gp_Pnt2d a = curve.Value(first);
+  const gp_Pnt2d b = curve.Value(last);
+  bool keeps_u = true;
+  bool keeps_v = true;
+  double previous = 0.0;
+  bool even = true;
+  constexpr int kSteps = 16;
+  for (int i = 0; i <= kSteps; ++i) {
+    const gp_Pnt2d p = curve.Value(first + (last - first) * i / kSteps);
+    keeps_u = keeps_u && std::abs(p.X() - a.X()) <= 1.0e-10 * u_size;
+    keeps_v = keeps_v && std::abs(p.Y() - a.Y()) <= 1.0e-10 * v_size;
+    // Never back on itself.
+    const double along = (p.X() - a.X()) * (b.X() - a.X()) + (p.Y() - a.Y()) * (b.Y() - a.Y());
+    even = even && along >= previous;
+    previous = along;
+  }
+  if (keeps_u == keeps_v || !even) {
+    return std::nullopt;
+  }
+  const gp_Pnt2d ma = map(a);
+  const gp_Pnt2d mb = map(b);
+  return keeps_u ? IsoLine{true, ma.X(), ma.Y(), mb.Y()} : IsoLine{false, ma.Y(), ma.X(), mb.X()};
+}
+
+// The largest gap between an edge's curve and its curve on the surface.
+double curve_gap(const Geom_Curve& curve, const Geom2d_Curve& on, const Geom_BSplineSurface& surface, double first,
+                 double last, int steps) {
+  double worst = 0.0;
+  for (int i = 0; i <= steps; ++i) {
+    const double t = first + (last - first) * i / steps;
+    const gp_Pnt2d uv = on.Value(t);
+    worst = std::max(worst, curve.Value(t).Distance(surface.Value(uv.X(), uv.Y())));
+  }
+  return worst;
+}
+
+// The face `f` of `body` (a working copy, changed in place) on the surface
+// of `next`: the same edges in the face's parameters. An edge that stays
+// where it was is the same edge on the new surface, so the faces beside it
+// stay joined; one that moves is made anew, refused where another face
+// holds it.
+ShapePtr on_surface(const Shape& body, int f, const FaceNet& face, const occ::handle<Geom_BSplineSurface>& surface,
+                    const detail::ParameterMap& map) {
+  // Forward: an edge's two curves along a seam are told apart by its
+  // orientation on the forward face.
+  const TopoDS_Face old = TopoDS::Face(body.face(f).Oriented(TopAbs_FORWARD));
+  const Placement at{face, *surface, map};
+  const double u_size = face.u2 - face.u1;
+  const double v_size = face.v2 - face.v1;
+  const TopLoc_Location here;
+  const int steps = std::clamp(6 * std::max(surface->NbUKnots(), surface->NbVKnots()), 120, 600);
+  BRep_Builder builder;
+  const detail::EdgeFaces beside(body);
+
+  // What each edge does, and where its ends go.
+  struct Moved {
+    TopoDS_Edge edge; // forward
+    double by = 0.0;
+    bool stays = false;
+    TopoDS_Edge made;
+  };
+  std::map<int, Moved> edges;
+  struct End {
+    gp_Pnt to;
+    double by = 0.0;
+    bool held = false; // by an edge that stays, or another face
+    TopoDS_Vertex made;
+  };
+  std::map<int, End> ends;
+  std::map<int, bool> foreign; // vertices of other faces too
+  for (int g = 0; g < body.face_count(); ++g) {
+    if (g == f) {
+      continue;
+    }
+    for (TopExp_Explorer it(body.face(g), TopAbs_VERTEX); it.More(); it.Next()) {
+      foreign[body.vertex_index(it.Current())] = true;
+    }
+  }
+  for (TopExp_Explorer it(old, TopAbs_EDGE); it.More(); it.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(it.Current().Oriented(TopAbs_FORWARD));
+    const int e = body.edge_index(edge);
+    if (edges.count(e) != 0) {
+      continue;
+    }
+    Moved moved;
+    moved.edge = edge;
+    double first = 0.0;
+    double last = 0.0;
+    const occ::handle<Geom2d_Curve> pcurve = BRep_Tool::CurveOnSurface(edge, old, first, last);
+    for (int i = 0; i <= steps; ++i) {
+      const gp_Pnt2d uv = pcurve->Value(first + (last - first) * i / steps);
+      moved.by = std::max(moved.by, at.before(uv).Distance(at.after(uv)));
+    }
+    const std::vector<int> faces = beside.at(e);
+    const bool joined = std::any_of(faces.begin(), faces.end(), [f](int g) { return g != f; });
+    if (joined && moved.by > kJoined) {
+      const std::string name = body.edge_name(e);
+      throw std::invalid_argument(placed_error(
+          "the face would come off a face joined to it, by " + number(moved.by) +
+              " mm; keep that side (G0), or unstitch the faces first",
+          "edge " + name + " would move by " + number(moved.by) + " mm while another face holds it", {edge_place(name)}));
+    }
+    moved.stays = joined || moved.by <= kStays;
+    TopoDS_Vertex start;
+    TopoDS_Vertex finish;
+    TopExp::Vertices(edge, start, finish);
+    for (const auto& [vertex, t] : {std::pair(start, first), std::pair(finish, last)}) {
+      if (vertex.IsNull()) {
+        continue;
+      }
+      const int v = body.vertex_index(vertex);
+      const gp_Pnt2d uv = pcurve->Value(t);
+      End& end = ends[v];
+      end.to = at.after(uv);
+      end.by = std::max(end.by, at.before(uv).Distance(end.to));
+      end.held = end.held || moved.stays || foreign.count(v) != 0;
+    }
+    edges.emplace(e, moved);
+  }
+  for (auto& [v, end] : ends) {
+    const TopoDS_Vertex vertex = TopoDS::Vertex(body.vertex(v).Oriented(TopAbs_FORWARD));
+    if (end.held) {
+      if (end.by > kJoined) {
+        const std::string name = body.vertex_name(v);
+        throw std::invalid_argument(placed_error(
+            "the face would come off a face that meets it at a corner, by " + number(end.by) + " mm",
+            "vertex " + name + " would move by " + number(end.by) + " mm while another face holds it",
+            {vertex_place(name)}));
+      }
+      builder.UpdateVertex(vertex, BRep_Tool::Pnt(vertex).Distance(end.to) * 1.01 + Precision::Confusion());
+      end.made = vertex;
+    } else {
+      builder.MakeVertex(end.made, end.to, Precision::Confusion());
+    }
+  }
+
+  TopoDS_Face fresh;
+  builder.MakeFace(fresh, surface, here, Precision::Confusion());
+  for (auto& [e, moved] : edges) {
+    const TopoDS_Edge& edge = moved.edge;
+    double first = 0.0;
+    double last = 0.0;
+    const occ::handle<Geom2d_Curve> one = BRep_Tool::CurveOnSurface(edge, old, first, last);
+    const bool seam = BRep_Tool::IsClosed(edge, old);
+    occ::handle<Geom2d_Curve> two;
+    if (seam) {
+      two = BRep_Tool::CurveOnSurface(TopoDS::Edge(edge.Reversed()), old, first, last);
+    }
+    const auto on_face = [&](const TopoDS_Edge& to, const occ::handle<Geom2d_Curve>& a,
+                             const occ::handle<Geom2d_Curve>& b, double tolerance) {
+      if (seam) {
+        builder.UpdateEdge(to, a, b, surface, here, tolerance);
+      } else {
+        builder.UpdateEdge(to, a, surface, here, tolerance);
+      }
+    };
+    if (moved.stays) {
+      const occ::handle<Geom2d_Curve> a = mapped(one, first, last, map);
+      const occ::handle<Geom2d_Curve> b = seam ? mapped(two, first, last, map) : a;
+      double tolerance = BRep_Tool::Tolerance(edge);
+      if (!BRep_Tool::Degenerated(edge)) {
+        double from = 0.0;
+        double to = 0.0;
+        const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge, from, to);
+        if (!curve.IsNull()) {
+          double gap = curve_gap(*curve, *a, *surface, first, last, steps);
+          if (seam) {
+            gap = std::max(gap, curve_gap(*curve, *b, *surface, first, last, steps));
+          }
+          tolerance = std::max(tolerance, gap * 1.05);
+        }
+      }
+      on_face(edge, a, b, tolerance);
+      moved.made = edge;
+      continue;
+    }
+    TopoDS_Edge made;
+    if (BRep_Tool::Degenerated(edge)) {
+      builder.MakeEdge(made);
+      const occ::handle<Geom2d_Curve> a = mapped(one, first, last, map);
+      on_face(made, a, a, Precision::Confusion());
+      builder.Degenerated(made, true);
+    } else {
+      occ::handle<Geom_Curve> curve;
+      occ::handle<Geom2d_Curve> a;
+      occ::handle<Geom2d_Curve> b;
+      const std::optional<IsoLine> line = iso_line(*one, first, last, map, u_size, v_size);
+      const std::optional<IsoLine> other =
+          seam ? iso_line(*two, first, last, map, u_size, v_size) : std::optional<IsoLine>();
+      if (line && (!seam || other)) {
+        // The surface's own curve, its parameter the edge's.
+        const double sense = line->to > line->from ? 1.0 : -1.0;
+        const double low = std::min(line->from, line->to);
+        const double high = std::max(line->from, line->to);
+        occ::handle<Geom_BSplineCurve> iso = occ::down_cast<Geom_BSplineCurve>(
+            line->keeps_u ? surface->UIso(line->value) : surface->VIso(line->value));
+        iso = occ::down_cast<Geom_BSplineCurve>(iso->Copy());
+        iso->Segment(low, high);
+        first = sense > 0.0 ? low : -high;
+        last = sense > 0.0 ? high : -low;
+        if (sense < 0.0) {
+          iso->Reverse();
+        }
+        NCollection_Array1<double> knots = iso->Knots();
+        const double k1 = knots.First();
+        const double k2 = knots.Last();
+        for (double& k : knots) {
+          k = first + (k - k1) / (k2 - k1) * (last - first);
+        }
+        iso->SetKnots(knots);
+        curve = iso;
+        const auto straight = [&](const IsoLine& l) -> occ::handle<Geom2d_Curve> {
+          return l.keeps_u ? new Geom2d_Line(gp_Pnt2d(l.value, 0.0), gp_Dir2d(0.0, sense))
+                           : new Geom2d_Line(gp_Pnt2d(0.0, l.value), gp_Dir2d(sense, 0.0));
+        };
+        a = straight(*line);
+        b = seam ? straight(*other) : a;
+      } else {
+        a = mapped(one, first, last, map);
+        b = seam ? mapped(two, first, last, map) : a;
+        const occ::handle<Geom2dAdaptor_Curve> on = new Geom2dAdaptor_Curve(a, first, last);
+        const occ::handle<GeomAdaptor_Surface> base = new GeomAdaptor_Surface(surface);
+        Adaptor3d_CurveOnSurface lying(on, base);
+        double most = 0.0;
+        double mean = 0.0;
+        GeomLib::BuildCurve3d(1.0e-6, lying, first, last, curve, most, mean, GeomAbs_C1, 14, 200);
+        if (curve.IsNull()) {
+          throw std::runtime_error("an edge of the face could not be made on the new surface");
+        }
+      }
+      double gap = curve_gap(*curve, *a, *surface, first, last, steps);
+      if (seam) {
+        gap = std::max(gap, curve_gap(*curve, *b, *surface, first, last, steps));
+      }
+      const double tolerance = std::max(Precision::Confusion(), gap * 1.05);
+      builder.MakeEdge(made, curve, tolerance);
+      on_face(made, a, b, tolerance);
+    }
+    builder.Range(made, first, last);
+    TopoDS_Vertex start;
+    TopoDS_Vertex finish;
+    TopExp::Vertices(edge, start, finish);
+    for (const auto& [vertex, orientation] :
+         {std::pair(start, TopAbs_FORWARD), std::pair(finish, TopAbs_REVERSED)}) {
+      if (!vertex.IsNull()) {
+        const TopoDS_Vertex& end = ends.at(body.vertex_index(vertex)).made;
+        builder.UpdateVertex(end, BRep_Tool::Tolerance(made) * 1.01);
+        builder.Add(made, end.Oriented(orientation));
+      }
+    }
+    moved.made = made;
+  }
+  for (const auto& [e, moved] : edges) {
+    TopoDS_Vertex start;
+    TopoDS_Vertex finish;
+    TopExp::Vertices(moved.made, start, finish);
+    for (const TopoDS_Vertex& vertex : {start, finish}) {
+      if (!vertex.IsNull() && moved.stays) {
+        builder.UpdateVertex(vertex, BRep_Tool::Tolerance(moved.made));
+      }
+    }
+  }
+  for (TopoDS_Iterator wires(old); wires.More(); wires.Next()) {
+    if (wires.Value().ShapeType() != TopAbs_WIRE) {
+      continue;
+    }
+    const TopoDS_Shape& wire = wires.Value();
+    TopoDS_Wire made;
+    builder.MakeWire(made);
+    for (TopoDS_Iterator it(wire.Oriented(TopAbs_FORWARD)); it.More(); it.Next()) {
+      builder.Add(made, edges.at(body.edge_index(it.Value())).made.Oriented(it.Value().Orientation()));
+    }
+    made.Closed(wire.Closed());
+    builder.Add(fresh, made.Oriented(wire.Orientation()));
+  }
+  fresh.Orientation(body.face(f).Orientation());
+
+  // The body with the face in its place.
+  const std::function<TopoDS_Shape(const TopoDS_Shape&)> rebuilt = [&](const TopoDS_Shape& shape) -> TopoDS_Shape {
+    if (shape.ShapeType() == TopAbs_FACE) {
+      return shape.IsSame(old) ? fresh.Oriented(shape.Orientation()) : shape;
+    }
+    if (!TopExp_Explorer(shape, TopAbs_FACE).More()) {
+      return shape;
+    }
+    TopoDS_Shape made;
+    if (shape.ShapeType() == TopAbs_SHELL) {
+      TopoDS_Shell shell;
+      builder.MakeShell(shell);
+      made = shell;
+    } else if (shape.ShapeType() == TopAbs_COMPOUND) {
+      TopoDS_Compound compound;
+      builder.MakeCompound(compound);
+      made = compound;
+    } else {
+      throw std::invalid_argument("the body is not made of surfaces alone");
+    }
+    for (TopoDS_Iterator it(shape); it.More(); it.Next()) {
+      builder.Add(made, rebuilt(it.Value()));
+    }
+    made.Closed(shape.Closed());
+    return made;
+  };
+  TopoDS_Shape result = rebuilt(body.occt());
+  if (result.ShapeType() == TopAbs_FACE) {
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    builder.Add(shell, result);
+    result = shell;
+  }
+  BRepTools::RemoveUnusedPCurves(result);
+  for (auto& [e, moved] : edges) {
+    for (const int g : beside.at(e)) {
+      if (g != f) {
+        BRepLib::EncodeRegularity(moved.made, fresh, body.face(g));
+      } else if (BRep_Tool::IsClosed(moved.made, fresh)) {
+        BRepLib::EncodeRegularity(moved.made, fresh, fresh);
+      }
+    }
+  }
+  if (!BRepCheck_Analyzer(result).IsValid()) {
+    throw std::invalid_argument("the result is not a valid surface: its border or its trims cross themselves");
+  }
+  std::vector<Shape::NamedFace> names;
+  for (int g = 0; g < body.face_count(); ++g) {
+    names.push_back({g == f ? TopoDS_Shape(fresh) : TopoDS_Shape(body.face(g)), body.face_names(g)});
+  }
+  auto shape = std::make_shared<Shape>(result, names);
+  if (body.has_open_edge_names()) {
+    std::vector<Shape::NamedOpenEdge> open = body.named_open_edges();
+    for (Shape::NamedOpenEdge& named_edge : open) {
+      const auto found = edges.find(body.edge_index(named_edge.edge));
+      if (found != edges.end()) {
+        named_edge.edge = found->second.made;
+      }
+    }
+    shape->set_open_edge_names(open);
+  }
+  return shape;
+}
+
+// --- The moves
+
+struct Net {
+  FaceNet face;
+  bool exact = true; // the net before the moves is the face's surface
+  int nu = 0;
+  int nv = 0;
+  std::vector<bool> locked;
+  std::vector<gp_Pnt> before;
+  std::vector<gp_Pnt> after;
+};
+
+std::size_t slot(const Net& net, int u, int v) {
+  return static_cast<std::size_t>(u) * static_cast<std::size_t>(net.nv) + static_cast<std::size_t>(v);
+}
+
+void apply_moves(Net& net, const SurfaceEdit& edit) {
+  const std::array<bool, 4> points = detail::collapsed_sides(*net.face.net);
+  // The points that are one with (u, v): a side collapsed to a point.
+  const auto with = [&](std::vector<bool>& set, int u, int v) {
+    set[slot(net, u, v)] = true;
+    for (int side = 0; side < 4; ++side) {
+      if (!points[static_cast<std::size_t>(side)]) {
+        continue;
+      }
+      const bool on = side == kUStart ? u == 0 : side == kUEnd ? u == net.nu - 1 : side == kVStart ? v == 0
+                                                                                                  : v == net.nv - 1;
+      if (!on) {
+        continue;
+      }
+      for (int k = 0; k < (side < 2 ? net.nv : net.nu); ++k) {
+        set[side < 2 ? slot(net, u, k) : slot(net, k, v)] = true;
+      }
+    }
+  };
+  for (std::size_t m = 0; m < edit.moves.size(); ++m) {
+    const PoleMove& move = edit.moves[m];
+    const std::string which = "move " + std::to_string(m + 1);
+    if ((move.u < 0 && move.v < 0) || move.u >= net.nu || move.v >= net.nv) {
+      throw std::invalid_argument(placed_error(
+          "a move takes a control point the face does not have",
+          which + " takes u " + std::to_string(move.u) + ", v " + std::to_string(move.v) + " of a net of " +
+              std::to_string(net.nu) + " by " + std::to_string(net.nv) + " (counted from 0)"));
+    }
+    if (!std::isfinite(move.offset.Magnitude()) || !(move.radius >= 0.0) || !std::isfinite(move.radius)) {
+      throw std::invalid_argument("a move's offset and radius must be finite, the radius 0 or more");
+    }
+    std::vector<bool> taken(net.before.size(), false);
+    for (int u = move.u < 0 ? 0 : move.u; u < (move.u < 0 ? net.nu : move.u + 1); ++u) {
+      for (int v = move.v < 0 ? 0 : move.v; v < (move.v < 0 ? net.nv : move.v + 1); ++v) {
+        with(taken, u, v);
+      }
+    }
+    std::vector<gp_Pnt> centers;
+    for (std::size_t k = 0; k < taken.size(); ++k) {
+      if (!taken[k]) {
+        continue;
+      }
+      if (net.locked[k]) {
+        throw std::invalid_argument(placed_error(
+            "a move takes a control point of a locked border; unlock that side or move another point",
+            which + " takes the control point u " + std::to_string(k / static_cast<std::size_t>(net.nv)) + ", v " +
+                std::to_string(k % static_cast<std::size_t>(net.nv)) + ", which is locked",
+            {point_place(net.before[k])}));
+      }
+      centers.push_back(net.before[k]);
+    }
+    for (std::size_t k = 0; k < taken.size(); ++k) {
+      double share = taken[k] ? 1.0 : 0.0;
+      if (!taken[k] && !net.locked[k] && move.radius > 0.0) {
+        double nearest = std::numeric_limits<double>::infinity();
+        for (const gp_Pnt& center : centers) {
+          nearest = std::min(nearest, center.Distance(net.before[k]));
+        }
+        const double t = nearest / move.radius;
+        if (t < 1.0) {
+          share = move.linear ? 1.0 - t : 1.0 - t * t * (3.0 - 2.0 * t);
+        }
+      }
+      if (share > 0.0) {
+        net.after[k].Translate(move.offset * share);
+      }
+    }
+  }
+}
+
+Net net_of(const Shape& body, int f, const SurfaceEdit& edit) {
+  Net net;
+  net.face = detail::face_net(body.face(f));
+  const auto check_sides = [&] {
+    for (std::size_t side = 0; side < 4; ++side) {
+      const bool closed = side < 2 ? net.face.net->IsUPeriodic() : net.face.net->IsVPeriodic();
+      if (edit.locks[side] != BorderHold::Free && closed) {
+        throw std::invalid_argument(std::string("the face closes on itself in ") + (side < 2 ? "U" : "V") +
+                                    ", so it has no border to lock there");
+      }
+    }
+  };
+  check_sides();
+  if (edit.rebuild) {
+    BorderHolds holds = edit.locks;
+    for (BorderHold& hold : holds) {
+      hold = std::max(hold, BorderHold::G0);
+    }
+    for (std::size_t side = 0; side < 4; ++side) {
+      if (side < 2 ? net.face.net->IsUPeriodic() : net.face.net->IsVPeriodic()) {
+        holds[side] = BorderHold::Free;
+      }
+    }
+    detail::Refit refitted = detail::refit(net.face, *edit.rebuild, holds);
+    net.face = std::move(refitted.face);
+    net.exact = refitted.exact;
+  }
+  const Geom_BSplineSurface& surface = *net.face.net;
+  net.nu = surface.NbUPoles();
+  net.nv = surface.NbVPoles();
+  if (!edit.moves.empty() && (edit.u_count != net.nu || edit.v_count != net.nv)) {
+    throw std::invalid_argument("the face has a net of " + std::to_string(net.nu) + " by " + std::to_string(net.nv) +
+                                " control points now, and the moves were made on one of " +
+                                std::to_string(edit.u_count) + " by " + std::to_string(edit.v_count) +
+                                "; edit the feature and move the points again");
+  }
+  for (int u = 0; u < net.nu; ++u) {
+    for (int v = 0; v < net.nv; ++v) {
+      const std::array<int, 4> row{u, net.nu - 1 - u, v, net.nv - 1 - v};
+      bool locked = false;
+      for (std::size_t side = 0; side < 4; ++side) {
+        locked = locked || row[side] < static_cast<int>(edit.locks[side]);
+      }
+      net.locked.push_back(locked);
+      net.before.push_back(surface.Pole(u + 1, v + 1));
+    }
+  }
+  net.after = net.before;
+  apply_moves(net, edit);
+  return net;
+}
+
+} // namespace
+
+SurfacePoles surface_poles(const Shape& body, const std::string& face, const SurfaceEdit& edit) {
+  return named("surface control points", [&] {
+    const int f = one_face(body, face);
+    const Net net = net_of(body, f, edit);
+    const Geom_BSplineSurface& surface = *net.face.net;
+    SurfacePoles out;
+    out.u_degree = surface.UDegree();
+    out.v_degree = surface.VDegree();
+    out.u_count = net.nu;
+    out.v_count = net.nv;
+    out.u_closed = surface.IsUPeriodic();
+    out.v_closed = surface.IsVPeriodic();
+    out.rational = surface.IsURational() || surface.IsVRational();
+    out.trimmed = !net.face.natural;
+    out.u_knots.assign(surface.UKnots().begin(), surface.UKnots().end());
+    out.v_knots.assign(surface.VKnots().begin(), surface.VKnots().end());
+    out.u_multiplicities.assign(surface.UMultiplicities().begin(), surface.UMultiplicities().end());
+    out.v_multiplicities.assign(surface.VMultiplicities().begin(), surface.VMultiplicities().end());
+    out.poles = net.before;
+    out.moved = net.after;
+    out.locked = net.locked;
+    for (int u = 1; u <= net.nu; ++u) {
+      for (int v = 1; v <= net.nv; ++v) {
+        out.weights.push_back(surface.Weight(u, v));
+      }
+    }
+    out.deviation = net.exact ? net.face.conversion : detail::largest_deviation(body.face(f), net.face);
+    return out;
+  });
+}
+
+ShapePtr edit_surface(const Shape& body, const std::string& face, const SurfaceEdit& edit) {
+  return named("edit surface", [&] {
+    const int f = one_face(body, face);
+    require_sheet(body);
+    const Net net = net_of(body, f, edit);
+    const occ::handle<Geom_BSplineSurface> surface =
+        occ::down_cast<Geom_BSplineSurface>(net.face.net->Copy());
+    for (int u = 0; u < net.nu; ++u) {
+      for (int v = 0; v < net.nv; ++v) {
+        const gp_Pnt& to = net.after[slot(net, u, v)];
+        if (to.Distance(net.before[slot(net, u, v)]) > 0.0) {
+          surface->SetPole(u + 1, v + 1, to);
+        }
+      }
+    }
+    const ShapePtr copy = detail::working_copy(body);
+    ShapePtr result = on_surface(*copy, f, net.face, surface, net.face.map);
+    if (!net.exact) {
+      result->add_info("The rebuilt net lies within " +
+                       number(detail::largest_deviation(body.face(f), net.face)) +
+                       " mm of the face before the moves");
+    }
+    return result;
+  });
+}
+
+RebuiltSurface rebuild_surface(const Shape& body, const std::string& face, const NetFit& fit, BorderHold borders,
+                               std::optional<double> tolerance) {
+  if (tolerance) {
+    detail::require_positive("the tolerance of the rebuilt face", *tolerance);
+  }
+  return named("rebuild surface", [&] {
+    const int f = one_face(body, face);
+    require_sheet(body);
+    const FaceNet net = detail::face_net(body.face(f));
+    BorderHolds holds{borders, borders, borders, borders};
+    for (std::size_t side = 0; side < 4; ++side) {
+      if (side < 2 ? net.net->IsUPeriodic() : net.net->IsVPeriodic()) {
+        holds[side] = BorderHold::Free;
+      }
+    }
+    const detail::Refit refitted = detail::refit(net, fit, holds);
+    RebuiltSurface out;
+    out.exact = refitted.exact;
+    out.deviation = refitted.exact ? net.conversion : detail::largest_deviation(body.face(f), refitted.face);
+    out.u_count = refitted.face.net->NbUPoles();
+    out.v_count = refitted.face.net->NbVPoles();
+    if (tolerance && out.deviation > *tolerance) {
+      throw std::invalid_argument("the rebuilt face would lie up to " + number(out.deviation) +
+                                  " mm from the face, more than the tolerance of " + number(*tolerance) +
+                                  " mm; use more patches or a higher degree");
+    }
+    const ShapePtr copy = detail::working_copy(body);
+    out.body = on_surface(*copy, f, net, refitted.face.net, refitted.face.map);
+    return out;
+  });
+}
+
+} // namespace mitcad::geometry

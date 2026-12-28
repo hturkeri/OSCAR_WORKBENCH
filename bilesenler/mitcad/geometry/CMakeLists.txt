@@ -867,3 +867,11 @@ target_sources(mitcad_geometry PRIVATE
 target_sources(mitcad_geometry PRIVATE
   src/vertex_chamfer.cpp
   include/mitcad/geometry/vertex_chamfer.hpp)
+
+# Surface modelling: Edit Surface and Rebuild Surface, a face's control net
+# moved or refitted.
+target_sources(mitcad_geometry PRIVATE
+  src/surface_net.cpp
+  src/surface_net.hpp
+  src/surface_poles.cpp
+  include/mitcad/geometry/surface_poles.hpp)
