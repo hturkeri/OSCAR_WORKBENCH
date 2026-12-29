@@ -279,8 +279,8 @@ CommandDef variableOffsetCommand(const CommandContext& context) {
                    {kAlongU, QStringLiteral("Along U")},
                    {kAlongV, QStringLiteral("Along V")}},
                   kCorners)
-          .withTooltip(QObject::tr("At the four corners of the face's U and V range, or at positions along U or V. "
-                                   "Distances run along the face's normals, negative ones against them")),
+          .withTooltip(QObject::tr("At the face's four corners or along U or V; negative distances go against its "
+                                   "normals")),
       corner(0, QObject::tr("U Start, V Start")),
       corner(1, QObject::tr("U End, V Start")),
       corner(2, QObject::tr("U Start, V End")),
@@ -447,8 +447,8 @@ CommandDef sectionSurfaceCommand(const CommandContext& context) {
                    {kConic, QStringLiteral("Conics")},
                    {kCubic, QStringLiteral("Cubics")}},
                   kArc)
-          .withTooltip(QObject::tr("What the surface is in every plane square to the spine; cubics leave the edges "
-                                   "at their ends tangent to the faces beside them")),
+          .withTooltip(QObject::tr("What the surface is square to the spine; cubics leave their edges tangent to the "
+                                   "faces beside")),
       guide(kSpine, QObject::tr("Spine"),
             QObject::tr("Curves of one sketch or edges of one body without a corner: the sections are square to them")),
       guide(kStart, QObject::tr("Start Guide"), every),
