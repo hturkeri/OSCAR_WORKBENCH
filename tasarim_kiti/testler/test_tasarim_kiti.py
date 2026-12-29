@@ -99,6 +99,16 @@ class Ajanlar(unittest.TestCase):
         self.assertIn("Araçla sentez", m)
         self.assertIn("çıktısı ya da kendi varsayımıdır", m)
 
+    def test_lider_araci_yok_diye_durmaz(self):
+        """3. denemede lider, tüm ajanlara eklenen 'araç listende yoksa DUR' kuralı yüzünden devretmedi."""
+        with tempfile.TemporaryDirectory() as t:
+            self.kur.ajanlari_yaz(Path(t), "vllm/m", ["rag", "yanma-hesap"])
+            lider = (Path(t) / ".opencode" / "agents" / "lider-tasarim.md").read_text(encoding="utf-8")
+            uzman = (Path(t) / ".opencode" / "agents" / "t-boyut.md").read_text(encoding="utf-8")
+        self.assertNotIn("listende yoksa, çalışmıyorsa ya da hata veriyorsa DUR", lider)
+        self.assertIn("işi durdurma gerekçesi DEĞİLDİR", lider)
+        self.assertIn("yanma-hesap_ters_akis_tasarla", uzman)
+
     def test_ister_dosyalari_bilgi_dizinine_girer(self):
         with tempfile.TemporaryDirectory() as t:
             self.kur.bilgi_topla(Path(t), None, None)

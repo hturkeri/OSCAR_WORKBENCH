@@ -57,7 +57,13 @@ ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısının sonucunda
                "...` geçiyorsa onu yanma-hesap_combustor aracıyla çalıştır ({\"komut\": \"run\", \"argumanlar\": "
                "[...]}). Gereken araç listende yoksa, çalışmıyorsa ya da hata veriyorsa DUR: hangi aracın neden "
                "çalışmadığını öğrenciye söyle ve kurulumun denetlenmesini iste (kur.bat sonundaki araç sınaması). "
-               "Araç olmadan elde edilmiş bir sayıyı sonuç gibi sunma.")
+               "Araç olmadan elde edilmiş bir sayıyı sonuç gibi sunma. İşe özel bir araç varsa (ör. turboşaft için "
+               "yanma-hesap_ters_akis_tasarla, AeroJET için yanma-hesap_aerojet_ister_analiz) combustor CLI yerine onu "
+               "kullan; araç listeni yanma-hesap_ önekiyle tara.")
+LIDER_ARAC_KURALI = ("\n\nHesap kuralı: sen sayı üretmez, hesap aracı çağırmazsın; araçlar alt uzmanlardadır. Senin "
+                     "listende araç görünmemesi normaldir ve işi durdurma gerekçesi DEĞİLDİR: hesabı her zaman aracı olan "
+                     "uzmana subagent olarak devret ve kartını bekle. Yalnız uzman 'araç çalışmadı' diye dönerse bunu "
+                     "şefe olduğu gibi aktar; tahminle doldurma.")
 SEF_ARAC_KURALI = ("\n\nHesap kuralı: sen sayı üretmezsin; sayılar uzmanların araç çağrılarından gelir. Bir uzman aracı "
                    "çalışmadığı için sonuç veremezse bunu öğrenciye olduğu gibi aktar, tahminle doldurma.")
 # Bütün ajanlara: eksik/belirsiz girdide dur ve sor; korelasyonu geçerlilik aralığı dışına taşıma.
@@ -136,7 +142,9 @@ def ajanlari_yaz(hedef: Path, model: str, sunucular: list[str]):
         for r in _izinler(a, sunucular):
             on += [f"  - action: {json.dumps(r['action'])}", f"    resource: {json.dumps(r['resource'])}",
                    f"    effect: {r['effect']}"]
-        on += ["---", "", a["metin"] + (SEF_ORNEK_KURALI + SEF_ARAC_KURALI if ad == "sef" else ORNEK_KURALI + ARAC_KURALI) + SORU_KURALI, ""]
+        on += ["---", "", a["metin"] + (SEF_ORNEK_KURALI + SEF_ARAC_KURALI if ad == "sef" else
+                                   ORNEK_KURALI + (LIDER_ARAC_KURALI if ad.startswith("lider-") or ad == "denetci"
+                                                   else ARAC_KURALI)) + SORU_KURALI, ""]
         _yaz(hedef / ".opencode" / "agents" / f"{ad}.md", "\n".join(on))
 
 
