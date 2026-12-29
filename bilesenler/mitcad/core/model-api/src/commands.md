@@ -46521,8 +46521,9 @@ the smallest are refined on the exact surfaces. What is narrower than
 `spacing` can be missed. Mean and RMS are weighted by area. Where the
 nearest point is on an open border of the other body and the way to it is
 not square to its face, there is nothing to measure to: that area is told
-as `past_area` and takes no part in the numbers. After 200 000 points on a
-body the search ends with `complete` false and the difference left in
+as `past_area` and takes no part in the numbers. A deviation of exactly the
+tolerance or a band's limit is within it, above and below alike. After
+200 000 points on a body the search ends with `complete` false and the difference left in
 `resolved`.
 
 | Query | Fields | Result |

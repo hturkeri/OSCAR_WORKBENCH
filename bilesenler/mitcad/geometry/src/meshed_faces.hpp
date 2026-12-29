@@ -10,27 +10,24 @@
 #include <vector>
 
 #include <BRepAdaptor_Surface.hxx>
-#include <BRepTopAdaptor_FClass2d.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec.hxx>
 
+#include "face_trims.hpp"
 #include "mitcad/geometry/shape.hpp"
 
 namespace mitcad::geometry::detail {
 
-struct MeshedFace {
+// A face with its surface, its trims and the way out of the material.
+struct PlacedFace {
   int index = -1; // in the shape
   TopoDS_Face face;
   std::unique_ptr<BRepAdaptor_Surface> surface;
-  std::unique_ptr<BRepTopAdaptor_FClass2d> trims;
+  std::unique_ptr<FaceTrims> trims;
   // +1 where du x dv points out of the material, else -1.
   double sign = 1.0;
-  std::vector<gp_Pnt2d> uv;
-  std::vector<gp_Pnt> points;
-  // Counter-clockwise seen from outside.
-  std::vector<std::array<int, 3>> triangles;
 
   // In the face or on its border.
   bool holds(const gp_Pnt2d& at) const;
@@ -38,6 +35,19 @@ struct MeshedFace {
   // has none.
   gp_Vec normal(double u, double v) const;
 };
+
+struct MeshedFace : PlacedFace {
+  std::vector<gp_Pnt2d> uv;
+  std::vector<gp_Pnt> points;
+  // Counter-clockwise seen from outside.
+  std::vector<std::array<int, 3>> triangles;
+};
+
+// The faces (indices; every face when empty) copied and moved by
+// `placement`; faces that share an edge share its copy. A face without a
+// surface is refused in words.
+std::vector<PlacedFace> placed_faces(const Shape& shape, const std::vector<int>& faces,
+                                     const TopLoc_Location& placement);
 
 // The faces (indices; every face when empty) triangulated on a copy, moved
 // by `placement`, within `deflection` mm and `angle` radians. A face

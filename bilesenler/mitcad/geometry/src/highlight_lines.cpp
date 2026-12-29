@@ -79,7 +79,12 @@ public:
       const double g = miss(n, light);
       value.push_back(std::abs(g) < kSame * 1e-3 ? 0.0 : g);
     }
+    const auto zero = [&](int i) { return value[static_cast<std::size_t>(i)] == 0.0; };
     std::vector<Piece> pieces;
+    // The sides the line runs along: drawn once, whichever way the value
+    // goes beside them, on a face's border too.
+    std::map<std::pair<int, int>, bool> sides;
+    std::vector<std::array<gp_Pnt, 2>> drawn;
     for (const std::array<int, 3>& t : m_triangles) {
       std::vector<End> ends;
       bool lit = false;
@@ -88,6 +93,33 @@ public:
       }
       if (!lit) {
         continue;
+      }
+      if (zero(t[0]) + zero(t[1]) + zero(t[2]) == 2) {
+        const std::size_t k = !zero(t[0]) ? 1 : !zero(t[1]) ? 2 : 0;
+        const std::pair<int, int> side = std::minmax(t[k], t[(k + 1) % 3]);
+        auto found = sides.find(side);
+        if (found == sides.end()) {
+          const Node middle = node((at(side.first).uv.XY() + at(side.second).uv.XY()) * 0.5);
+          const bool runs = std::abs(miss(middle, light)) < kSame * 1e-3 &&
+                            at(side.first).point.Distance(at(side.second).point) > kSame;
+          found = sides.emplace(side, runs).first;
+          if (runs) {
+            Piece piece{end(at(side.first))};
+            between(end(at(side.first)), end(at(side.second)), light, 0, piece);
+            piece.push_back(end(at(side.second)));
+            // A closed surface's seam is a side twice.
+            if (std::none_of(drawn.begin(), drawn.end(), [&](const std::array<gp_Pnt, 2>& other) {
+                  return (other[0].Distance(piece.front().point) <= kSame && other[1].Distance(piece.back().point) <= kSame) ||
+                         (other[1].Distance(piece.front().point) <= kSame && other[0].Distance(piece.back().point) <= kSame);
+                })) {
+              drawn.push_back({piece.front().point, piece.back().point});
+              pieces.push_back(std::move(piece));
+            }
+          }
+        }
+        if (found->second) {
+          continue;
+        }
       }
       for (std::size_t k = 0; k < 3; ++k) {
         const int a = t[k];

@@ -18,8 +18,11 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <Extrema_ExtPC.hxx>
 #include <Geom2d_Curve.hxx>
+#include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <NCollection_List.hxx>
 #include <ShapeAnalysis_Surface.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -58,6 +61,7 @@ struct CutPoint {
   gp_Vec tangent; // unit, as the parameter runs
   gp_Vec normal;  // unit, in the plane, out of the material
   double curvature = kNaN;
+  bool on_face = false; // told by a face, not by the curve alone
 };
 
 // One edge of a cut on one face.
@@ -84,6 +88,12 @@ public:
     }
   }
 
+  // Whether the plane cuts the face there, not only touches it.
+  bool crosses() const {
+    CutPoint out = at(0.5 * (m_first + m_last));
+    return m_surface && out.on_face;
+  }
+
   double first() const { return m_first; }
   double last() const { return m_last; }
   TopoDS_Vertex vertex(bool end) const {
@@ -100,6 +110,7 @@ public:
     gp_Vec d2;
     m_curve.D2(t, out.point, d1, d2);
     if (m_surface && on_surface(t, d1, out)) {
+      out.on_face = true;
       return out;
     }
     // The curve itself: a border the plane runs along.
@@ -181,6 +192,67 @@ private:
   double m_last = 0.0;
 };
 
+// The faces beside a cut edge that runs along an edge between them (the
+// plane holds that edge): the material lies where they say, not the cut.
+class FacesBeside {
+public:
+  explicit FacesBeside(const TopoDS_Shape& cut) { TopExp::MapShapesAndAncestors(cut, TopAbs_EDGE, TopAbs_FACE, m_faces); }
+
+  // The cut edge on the first of them the plane cuts and not only touches;
+  // null where there is none.
+  std::unique_ptr<CutEdge> on(const TopoDS_Edge& edge, const CuttingPlane& plane) const {
+    const BRepAdaptor_Curve curve(edge);
+    const double first = curve.FirstParameter();
+    const double last = curve.LastParameter();
+    const std::array<gp_Pnt, 3> places{curve.Value(first + 0.25 * (last - first)), curve.Value(0.5 * (first + last)),
+                                       curve.Value(first + 0.75 * (last - first))};
+    for (int i = 1; i <= m_faces.Extent(); ++i) {
+      const TopoDS_Edge& beside = TopoDS::Edge(m_faces.FindKey(i));
+      if (BRep_Tool::Degenerated(beside) || !BRep_Tool::IsGeometric(beside)) {
+        continue;
+      }
+      const BRepAdaptor_Curve along(beside);
+      if (!std::all_of(places.begin(), places.end(), [&](const gp_Pnt& p) { return holds(along, p); })) {
+        continue;
+      }
+      for (const TopoDS_Shape& face : m_faces(i)) {
+        auto made = std::make_unique<CutEdge>(edge, TopoDS::Face(face), plane);
+        if (made->crosses()) {
+          return made;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+private:
+  static bool holds(const BRepAdaptor_Curve& curve, const gp_Pnt& p) {
+    constexpr double kNear = 1e-5;
+    const Extrema_ExtPC near(p, curve);
+    if (near.IsDone()) {
+      for (int i = 1; i <= near.NbExt(); ++i) {
+        if (near.SquareDistance(i) < kNear * kNear) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> m_faces;
+};
+
+// The length of the curve between two of its points, from its directions
+// there: exact on a line and an arc.
+double arc_length(const CutPoint& a, const CutPoint& b) {
+  const double chord = a.point.Distance(b.point);
+  if (a.tangent.Magnitude() < 0.5 || b.tangent.Magnitude() < 0.5) {
+    return chord;
+  }
+  const double half = 0.5 * a.tangent.Angle(b.tangent);
+  return half > 1e-9 && half < 1.0 ? chord * half / std::sin(half) : chord;
+}
+
 // The edge's points: denser where the chord strays or the curvature does
 // not run evenly.
 std::vector<CutPoint> sampled(const CutEdge& edge, double deviation, double straight) {
@@ -249,7 +321,10 @@ public:
       for (std::size_t i = 0; i < runs[r].size(); ++i) {
         const CutPoint& p = runs[r][i];
         if (i > 0) {
-          out.length += p.point.Distance(runs[r][i - 1].point);
+          const CutPoint& before_it = runs[r][i - 1];
+          const CutPoint middle = m_edges[m_links[r].edge]->at(0.5 * (before_it.t + p.t));
+          out.length += m_links[r].back ? arc_length(p, middle) + arc_length(middle, before_it)
+                                        : arc_length(before_it, middle) + arc_length(middle, p);
         }
         // A joint's two points both stay where the curvature jumps there.
         out.points.push_back(p.point);
@@ -567,6 +642,7 @@ std::vector<CutCurve> section_curvature(const Shape& body, const std::vector<int
   }
   const TopoDS_Shape cut = BRepBuilderAPI_Copy(picked, true, false).Shape();
   const double extent = std::max(detail::faces_extent(body, faces), 1e-6);
+  const FacesBeside beside(cut);
   std::vector<CutCurve> out;
   for (std::size_t p = 0; p < planes.size(); ++p) {
     throw_if_cancelled();
@@ -590,7 +666,13 @@ std::vector<CutCurve> section_curvature(const Shape& body, const std::vector<int
       if (!section.HasAncestorFaceOn1(edge, face)) {
         face = TopoDS_Face();
       }
-      edges.push_back(std::make_unique<CutEdge>(edge, face.IsNull() ? TopoDS_Face() : TopoDS::Face(face), planes[p]));
+      auto made = std::make_unique<CutEdge>(edge, face.IsNull() ? TopoDS_Face() : TopoDS::Face(face), planes[p]);
+      if (!made->crosses()) {
+        if (std::unique_ptr<CutEdge> other = beside.on(edge, planes[p])) {
+          made = std::move(other);
+        }
+      }
+      edges.push_back(std::move(made));
     }
     for (auto& [links, closed] : runs_of(edges)) {
       const Chain chain(edges, std::move(links), closed, extent);

@@ -7,16 +7,28 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
-#include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
+#include <BRepLib.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
+#include <ElCLib.hxx>
 #include <ElSLib.hxx>
+#include <GeomConvert.hxx>
+#include <GeomConvert_BSplineCurveToBezierCurve.hxx>
+#include <GeomConvert_BSplineSurfaceToBezierSurface.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_Array2.hxx>
 #include <NCollection_IndexedMap.hxx>
-#include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -24,9 +36,12 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Cone.hxx>
+#include <gp_Torus.hxx>
 #include <gp_Vec.hxx>
 
+#include "bezier_distance.hpp"
 #include "meshed_faces.hpp"
 
 namespace mitcad::geometry::detail {
@@ -41,12 +56,8 @@ constexpr double kMostLoose = 1e-3;
 // normal by less than this share of its length (or this length, mm).
 constexpr double kSquareShare = 1e-6;
 constexpr double kSquareLength = 1e-7;
-// Exact searches started without a nearer point before the rest is given
-// up (all of them lie equally near within their stray).
-constexpr int kIdleSearches = 48;
-// The reference's triangles: a share of the faces' extent, and an angle.
-constexpr double kMeshShare = 1e-3;
-constexpr double kMeshAngle = 0.25;
+// Round faces and edges are boxed in pieces of at most this angle.
+constexpr double kPiece = kPi / 8.0;
 
 struct Box {
   std::array<double, 3> low{kInfinity, kInfinity, kInfinity};
@@ -90,8 +101,7 @@ public:
   }
 
   // Calls `visit(item)` for the items whose boxes are nearer than
-  // `limit()`, nearer boxes first where the tree tells; `visit` returns
-  // false to end the search.
+  // `limit()`, nearer boxes first where the tree tells.
   template <typename Limit, typename Visit>
   void search(const gp_Pnt& p, const Limit& limit, const Visit& visit) const {
     if (m_nodes.empty()) {
@@ -107,8 +117,8 @@ public:
       const Node& node = m_nodes[at];
       if (node.left == 0) {
         for (std::size_t i = node.first; i < node.last; ++i) {
-          if (m_boxes[m_order[i]].distance(p) < limit() && !visit(m_order[i])) {
-            return;
+          if (m_boxes[m_order[i]].distance(p) < limit()) {
+            visit(m_order[i]);
           }
         }
         continue;
@@ -169,69 +179,6 @@ private:
   std::vector<Node> m_nodes;
 };
 
-// The shares of a triangle's corners in its point nearest to p.
-std::array<double, 3> nearest_in_triangle(const gp_Pnt& p, const gp_Pnt& a, const gp_Pnt& b, const gp_Pnt& c) {
-  const gp_Vec ab(a, b);
-  const gp_Vec ac(a, c);
-  const gp_Vec ap(a, p);
-  const double d1 = ab.Dot(ap);
-  const double d2 = ac.Dot(ap);
-  if (d1 <= 0.0 && d2 <= 0.0) {
-    return {1.0, 0.0, 0.0};
-  }
-  const gp_Vec bp(b, p);
-  const double d3 = ab.Dot(bp);
-  const double d4 = ac.Dot(bp);
-  if (d3 >= 0.0 && d4 <= d3) {
-    return {0.0, 1.0, 0.0};
-  }
-  const double vc = d1 * d4 - d3 * d2;
-  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
-    const double v = d1 / (d1 - d3);
-    return {1.0 - v, v, 0.0};
-  }
-  const gp_Vec cp(c, p);
-  const double d5 = ab.Dot(cp);
-  const double d6 = ac.Dot(cp);
-  if (d6 >= 0.0 && d5 <= d6) {
-    return {0.0, 0.0, 1.0};
-  }
-  const double vb = d5 * d2 - d1 * d6;
-  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
-    const double w = d2 / (d2 - d6);
-    return {1.0 - w, 0.0, w};
-  }
-  const double va = d3 * d6 - d5 * d4;
-  if (va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0) {
-    const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-    return {0.0, 1.0 - w, w};
-  }
-  const double sum = va + vb + vc;
-  if (!(sum > 0.0)) {
-    return {1.0, 0.0, 0.0};
-  }
-  return {va / sum, vb / sum, vc / sum};
-}
-
-gp_Pnt weighted(const std::array<double, 3>& w, const gp_Pnt& a, const gp_Pnt& b, const gp_Pnt& c) {
-  return gp_Pnt(a.XYZ() * w[0] + b.XYZ() * w[1] + c.XYZ() * w[2]);
-}
-
-struct Triangle {
-  std::size_t face = 0;
-  std::array<int, 3> corners{};
-  double stray = 0.0;
-};
-
-struct Chord {
-  std::size_t edge = 0;
-  double first = 0.0;
-  double last = 0.0;
-  gp_Pnt a;
-  gp_Pnt b;
-  double stray = 0.0;
-};
-
 // An edge beside one face: where the edge runs on it.
 struct EdgeSide {
   std::size_t face = 0;
@@ -246,6 +193,8 @@ struct FaceEdge {
   std::vector<EdgeSide> sides;
   // The corners at its two ends.
   std::array<int, 2> corners{-1, -1};
+  // How far its Bezier pieces may lie from it (0: they are it).
+  double stray = 0.0;
   bool open() const { return sides.size() < 2; }
 };
 
@@ -253,6 +202,24 @@ struct Corner {
   gp_Vec normal{0.0, 0.0, 0.0}; // the faces' normals, weighted by their angles
   std::vector<gp_Vec> normals;  // one by one
   bool open = false;            // at the end of an open edge
+};
+
+// A part of a face: of a plain one a rectangle of its parameters, of
+// another a Bezier patch.
+struct FacePart {
+  std::size_t face = 0;
+  int patch = -1;
+};
+
+// A part of an edge between two of its parameters: a line, an arc, or a
+// Bezier piece.
+struct EdgePart {
+  std::size_t edge = 0;
+  double first = 0.0;
+  double last = 0.0;
+  gp_Pnt a;
+  gp_Pnt b;
+  int patch = -1;
 };
 
 struct FaceFoot {
@@ -280,6 +247,58 @@ void cone_parameters(const gp_Cone& cone, const gp_Pnt& p, double& u, double& v)
   }
 }
 
+// The patch's four sides as curves.
+void take_sides(const Geom_BezierSurface& made, BezierPatch& patch) {
+  for (const bool along_u : {true, false}) {
+    const int count = along_u ? made.NbUPoles() : made.NbVPoles();
+    const int across = along_u ? made.NbVPoles() : made.NbUPoles();
+    for (const bool end : {false, true}) {
+      const int row = end ? across : 1;
+      std::vector<gp_Pnt> poles;
+      std::vector<double> weights;
+      for (int k = 1; k <= count; ++k) {
+        poles.push_back(along_u ? made.Pole(k, row) : made.Pole(row, k));
+        weights.push_back(along_u ? made.Weight(k, row) : made.Weight(row, k));
+      }
+      BezierPatch curve(count - 1, 0, poles, weights);
+      curve.u = along_u ? patch.u : patch.v;
+      patch.creases.push_back({std::move(curve), along_u, (along_u ? patch.v : patch.u)[end ? 1 : 0]});
+    }
+  }
+}
+
+// Whether the normals of two neighbouring patches differ along a side they
+// share.
+bool has_crease(const NCollection_Array2<occ::handle<Geom_BezierSurface>>& patch) {
+  const auto differ = [](const Geom_BezierSurface& a, const Geom_BezierSurface& b, bool in_u) {
+    constexpr int kPlaces = 8;
+    for (int k = 0; k <= kPlaces; ++k) {
+      const double s = (k + 0.5) / (kPlaces + 1.0);
+      gp_Pnt p;
+      gp_Vec du;
+      gp_Vec dv;
+      a.D1(in_u ? 1.0 : s, in_u ? s : 1.0, p, du, dv);
+      const gp_Vec before = du.Crossed(dv);
+      b.D1(in_u ? 0.0 : s, in_u ? s : 0.0, p, du, dv);
+      const gp_Vec after = du.Crossed(dv);
+      const double sizes = before.Magnitude() * after.Magnitude();
+      if (sizes > 0.0 && before.Dot(after) < sizes * (1.0 - 1e-13)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (int i = 1; i <= patch.UpperRow(); ++i) {
+    for (int j = 1; j <= patch.UpperCol(); ++j) {
+      if ((i > 1 && differ(*patch(i - 1, j), *patch(i, j), true)) ||
+          (j > 1 && differ(*patch(i, j - 1), *patch(i, j), false))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool square_to(const gp_Vec& way, const gp_Vec& normal) {
   const double along = way.Dot(normal);
   const double off = (way - normal * along).Magnitude();
@@ -289,114 +308,299 @@ bool square_to(const gp_Vec& way, const gp_Vec& normal) {
 } // namespace
 
 struct NearestOnFaces::Data {
-  std::vector<MeshedFace> faces;
-  std::vector<Triangle> triangles;
-  BoxTree triangle_tree;
+  std::vector<PlacedFace> faces;
+  std::vector<BezierPatch> patches; // of the faces
+  std::vector<double> strays;       // of each face's patches from it (0: they are it)
+  std::vector<bool> creased;
+  std::vector<FacePart> parts;
+  BoxTree part_tree;
   std::vector<FaceEdge> edges;
-  std::vector<Chord> chords;
-  BoxTree chord_tree;
+  std::vector<BezierPatch> pieces; // of the edges
+  std::vector<EdgePart> edge_parts;
+  BoxTree edge_tree;
   std::vector<Corner> corners;
   // Apexes and poles, which no edge with a length ends at: the corner and
-  // where it is; and the faces that have one.
+  // where it is.
   std::vector<std::pair<int, gp_Pnt>> apexes;
-  std::vector<bool> polar;
   // How far the edges' curves run beside the faces at most: an edge and a
   // face's point are told apart by more than this.
   double loose = kSame;
 
-  void take_triangles();
-  void take_edges(double deflection);
+  void take_faces();
+  void take_plain(std::size_t face, std::vector<Box>& boxes);
+  void take_patches(std::size_t face, std::vector<Box>& boxes);
+  void take_edges();
   void take_corners(const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& vertices);
-  void take_chords(std::size_t edge, double deflection);
+  void take_edge_parts(std::size_t edge, std::vector<Box>& boxes);
 
-  FaceFoot on_face(const gp_Pnt& p, std::size_t face, const gp_Pnt2d& start) const;
+  // On a plain face's whole surface.
+  FaceFoot plain_foot(const gp_Pnt& p, std::size_t face) const;
+  FaceFoot foot_at(const gp_Pnt& p, std::size_t face, const gp_Pnt2d& uv) const;
   // Followed from the start by Newton's steps, wherever that ends.
   FaceFoot followed(const gp_Pnt& p, std::size_t face, const gp_Pnt2d& start) const;
   // Whether the face's surface tells its nearest point by itself.
   bool plain(std::size_t face) const { return faces[face].surface->GetType() <= GeomAbs_Torus; }
-  double on_edge(const gp_Pnt& p, const Chord& chord, double start) const;
+  double on_edge(const gp_Pnt& p, std::size_t edge, double start) const;
   gp_Vec face_normal(const FaceFoot& foot) const;
   // The sum of the normals beside an edge at its parameter, and each.
   gp_Vec edge_normal(const FaceEdge& edge, double t, std::vector<gp_Vec>& each) const;
+
+  // The middle of the face's parameters.
+  gp_XY middle(const PlacedFace& face) const {
+    const std::array<double, 2>& low = face.trims->low();
+    const std::array<double, 2>& high = face.trims->high();
+    return gp_XY(0.5 * (low[0] + high[0]), 0.5 * (low[1] + high[1]));
+  }
 };
 
-void NearestOnFaces::Data::take_triangles() {
+void NearestOnFaces::Data::take_faces() {
   std::vector<Box> boxes;
+  strays.assign(faces.size(), 0.0);
+  creased.assign(faces.size(), false);
   for (std::size_t f = 0; f < faces.size(); ++f) {
-    const MeshedFace& face = faces[f];
-    for (const std::array<int, 3>& t : face.triangles) {
-      std::array<gp_Pnt, 3> p;
-      std::array<gp_Pnt2d, 3> uv;
-      for (std::size_t k = 0; k < 3; ++k) {
-        p[k] = face.points[static_cast<std::size_t>(t[k])];
-        uv[k] = face.uv[static_cast<std::size_t>(t[k])];
+    if (plain(f)) {
+      take_plain(f, boxes);
+    } else {
+      take_patches(f, boxes);
+    }
+  }
+  part_tree.build(std::move(boxes));
+}
+
+void NearestOnFaces::Data::take_plain(std::size_t f, std::vector<Box>& boxes) {
+  const BRepAdaptor_Surface& s = *faces[f].surface;
+  const FaceTrims& trims = *faces[f].trims;
+  const std::array<double, 2>& low = trims.low();
+  const std::array<double, 2>& high = trims.high();
+  // The largest second derivatives each way: how far a rectangle's
+  // surface strays from what its four corners span.
+  double bend_u = 0.0;
+  double bend_v = 0.0;
+  switch (s.GetType()) {
+  case GeomAbs_Cylinder:
+    bend_u = s.Cylinder().Radius();
+    break;
+  case GeomAbs_Cone: {
+    const double lean = std::sin(s.Cone().SemiAngle());
+    bend_u = std::max(std::abs(s.Cone().RefRadius() + low[1] * lean), std::abs(s.Cone().RefRadius() + high[1] * lean));
+    break;
+  }
+  case GeomAbs_Sphere:
+    bend_u = bend_v = s.Sphere().Radius();
+    break;
+  case GeomAbs_Torus:
+    bend_u = s.Torus().MajorRadius() + s.Torus().MinorRadius();
+    bend_v = s.Torus().MinorRadius();
+    break;
+  default:
+    break;
+  }
+  const auto count = [&](std::size_t k, double bend) {
+    if (bend > 0.0) {
+      return std::clamp(static_cast<int>(std::ceil((high[k] - low[k]) / kPiece)), 1, 64);
+    }
+    // A face with an uneven outline leaves parts of its box out.
+    return trims.pieces() > 4 ? 4 : 1;
+  };
+  const int nu = count(0, bend_u);
+  const int nv = count(1, bend_v);
+  const double du = (high[0] - low[0]) / nu;
+  const double dv = (high[1] - low[1]) / nv;
+  const double stray = 0.125 * (bend_u * du * du + bend_v * dv * dv) + 1e-9;
+  for (int i = 0; i < nu; ++i) {
+    for (int j = 0; j < nv; ++j) {
+      const double u = low[0] + i * du;
+      const double v = low[1] + j * dv;
+      if (nu * nv > 1 && !trims.reaches(u, u + du, v, v + dv)) {
+        continue;
       }
-      // How far the surface strays from the triangle, read at the middle
-      // and halfway along the sides, with a margin.
-      constexpr double kThird = 1.0 / 3.0;
-      double stray = 0.0;
-      for (const std::array<double, 3>& w :
-           {std::array<double, 3>{kThird, kThird, kThird}, std::array<double, 3>{0.5, 0.5, 0.0},
-            std::array<double, 3>{0.0, 0.5, 0.5}, std::array<double, 3>{0.5, 0.0, 0.5}}) {
-        const gp_XY at = uv[0].XY() * w[0] + uv[1].XY() * w[1] + uv[2].XY() * w[2];
-        stray = std::max(stray, face.surface->Value(at.X(), at.Y()).Distance(weighted(w, p[0], p[1], p[2])));
-      }
-      Triangle triangle;
-      triangle.face = f;
-      triangle.corners = t;
-      triangle.stray = 1.5 * stray + 1e-7;
       Box box;
-      for (const gp_Pnt& corner : p) {
-        box.add(corner, triangle.stray);
+      for (const double cu : {u, u + du}) {
+        for (const double cv : {v, v + dv}) {
+          box.add(s.Value(cu, cv), stray);
+        }
       }
-      triangles.push_back(triangle);
+      parts.push_back({f, -1});
       boxes.push_back(box);
     }
   }
-  triangle_tree.build(std::move(boxes));
 }
 
-void NearestOnFaces::Data::take_chords(std::size_t index, double deflection) {
-  const FaceEdge& edge = edges[index];
-  const auto add = [&](const auto& self, double t0, const gp_Pnt& p0, double t1, const gp_Pnt& p1, int depth) -> void {
-    const double middle = 0.5 * (t0 + t1);
-    const gp_Pnt pm = edge.curve->Value(middle);
-    double stray = pm.Distance(gp_Pnt((p0.XYZ() + p1.XYZ()) * 0.5));
-    for (const double w : {0.25, 0.75}) {
-      stray = std::max(stray, edge.curve->Value(t0 + w * (t1 - t0))
-                                  .Distance(gp_Pnt(p0.XYZ() * (1.0 - w) + p1.XYZ() * w)));
+void NearestOnFaces::Data::take_patches(std::size_t f, std::vector<Box>& boxes) {
+  const PlacedFace& face = faces[f];
+  occ::handle<Geom_Surface> surface = BRep_Tool::Surface(face.face);
+  while (const auto trimmed = occ::down_cast<Geom_RectangularTrimmedSurface>(surface)) {
+    surface = trimmed->BasisSurface();
+  }
+  const std::array<double, 2>& low = face.trims->low();
+  const std::array<double, 2>& high = face.trims->high();
+  occ::handle<Geom_BSplineSurface> spline = occ::down_cast<Geom_BSplineSurface>(surface);
+  bool exact = true;
+  if (!spline.IsNull()) {
+    spline = occ::down_cast<Geom_BSplineSurface>(spline->Copy());
+  } else if (!occ::down_cast<Geom_BezierSurface>(surface).IsNull()) {
+    spline = GeomConvert::SurfaceToBSplineSurface(surface);
+  } else {
+    exact = false;
+    spline = GeomConvert::SurfaceToBSplineSurface(
+        new Geom_RectangularTrimmedSurface(surface, low[0], high[0], low[1], high[1]));
+  }
+  if (spline.IsNull()) {
+    throw std::runtime_error("a face's surface could not be prepared to measure to it");
+  }
+  if (spline->IsUPeriodic()) {
+    spline->SetUNotPeriodic();
+  }
+  if (spline->IsVPeriodic()) {
+    spline->SetVNotPeriodic();
+  }
+  GeomConvert_BSplineSurfaceToBezierSurface convert(spline);
+  NCollection_Array2<occ::handle<Geom_BezierSurface>> patch(1, convert.NbUPatches(), 1, convert.NbVPatches());
+  NCollection_Array1<double> u(1, convert.NbUPatches() + 1);
+  NCollection_Array1<double> v(1, convert.NbVPatches() + 1);
+  convert.Patches(patch);
+  convert.UKnots(u);
+  convert.VKnots(v);
+  creased[f] = has_crease(patch);
+  const double period_u = face.surface->IsUPeriodic() ? face.surface->UPeriod() : 0.0;
+  const double period_v = face.surface->IsVPeriodic() ? face.surface->VPeriod() : 0.0;
+  for (int i = 1; i <= convert.NbUPatches(); ++i) {
+    for (int j = 1; j <= convert.NbVPatches(); ++j) {
+      bool reached = false;
+      for (const double a : {0.0, -period_u, period_u}) {
+        for (const double b : {0.0, -period_v, period_v}) {
+          reached = reached || face.trims->reaches(u(i) + a, u(i + 1) + a, v(j) + b, v(j + 1) + b);
+        }
+      }
+      if (!reached) {
+        continue;
+      }
+      const Geom_BezierSurface& made = *patch(i, j);
+      std::vector<gp_Pnt> poles;
+      std::vector<double> weights;
+      for (int k = 1; k <= made.NbUPoles(); ++k) {
+        for (int l = 1; l <= made.NbVPoles(); ++l) {
+          poles.push_back(made.Pole(k, l));
+          weights.push_back(made.Weight(k, l));
+        }
+      }
+      BezierPatch taken(made.UDegree(), made.VDegree(), poles, weights);
+      taken.u = {u(i), u(i + 1)};
+      taken.v = {v(j), v(j + 1)};
+      if (creased[f]) {
+        take_sides(made, taken);
+      }
+      if (!exact) {
+        // How far the pieces run beside the surface, with a margin.
+        constexpr int kPlaces = 4;
+        for (int a = 0; a <= kPlaces; ++a) {
+          for (int b = 0; b <= kPlaces; ++b) {
+            const double su = (a + 0.5 * (b % 2)) / (kPlaces + 0.5);
+            const double sv = (b + 0.5 * (a % 2)) / (kPlaces + 0.5);
+            const FaceFoot foot = followed(made.Value(su, sv), f, gp_Pnt2d(u(i) + su * (u(i + 1) - u(i)),
+                                                                          v(j) + sv * (v(j + 1) - v(j))));
+            strays[f] = std::max(strays[f], foot.distance > kSame ? 2.0 * foot.distance : 0.0);
+          }
+        }
+      }
+      Box box;
+      box.low = taken.low;
+      box.high = taken.high;
+      parts.push_back({f, static_cast<int>(patches.size())});
+      patches.push_back(std::move(taken));
+      boxes.push_back(box);
     }
-    if (stray > deflection && depth < 12) {
-      self(self, t0, p0, middle, pm, depth + 1);
-      self(self, middle, pm, t1, p1, depth + 1);
-      return;
+  }
+  // The boxes hold the face itself.
+  for (std::size_t i = boxes.size(); i-- > 0 && parts[i].face == f;) {
+    for (std::size_t k = 0; k < 3; ++k) {
+      boxes[i].low[k] -= strays[f] + kSame;
+      boxes[i].high[k] += strays[f] + kSame;
     }
-    Chord chord;
-    chord.edge = index;
-    chord.first = t0;
-    chord.last = t1;
-    chord.a = p0;
-    chord.b = p1;
-    chord.stray = 1.5 * stray + 1e-7;
-    chords.push_back(chord);
-  };
-  constexpr int kPieces = 8;
-  for (int i = 0; i < kPieces; ++i) {
-    const double t0 = edge.first + (edge.last - edge.first) * i / kPieces;
-    const double t1 = edge.first + (edge.last - edge.first) * (i + 1) / kPieces;
-    add(add, t0, edge.curve->Value(t0), t1, edge.curve->Value(t1), 0);
   }
 }
 
-void NearestOnFaces::Data::take_edges(double deflection) {
+void NearestOnFaces::Data::take_edge_parts(std::size_t index, std::vector<Box>& boxes) {
+  FaceEdge& edge = edges[index];
+  const auto type = edge.curve->GetType();
+  if (type == GeomAbs_Line || type == GeomAbs_Circle) {
+    const double turn = type == GeomAbs_Circle ? kPiece : edge.last - edge.first;
+    const int count = std::max(1, static_cast<int>(std::ceil((edge.last - edge.first) / turn - 1e-9)));
+    const double step = (edge.last - edge.first) / count;
+    const double stray = type == GeomAbs_Circle ? edge.curve->Circle().Radius() * step * step / 8.0 : 0.0;
+    for (int i = 0; i < count; ++i) {
+      EdgePart part;
+      part.edge = index;
+      part.first = edge.first + i * step;
+      part.last = i + 1 == count ? edge.last : part.first + step;
+      part.a = edge.curve->Value(part.first);
+      part.b = edge.curve->Value(part.last);
+      Box box;
+      box.add(part.a, stray + kSame);
+      box.add(part.b, stray + kSame);
+      edge_parts.push_back(part);
+      boxes.push_back(box);
+    }
+    return;
+  }
+  double first = 0.0;
+  double last = 0.0;
+  occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge.edge, first, last);
+  if (curve.IsNull()) {
+    TopoDS_Edge built = edge.edge;
+    if (!BRepLib::BuildCurve3d(built) || (curve = BRep_Tool::Curve(built, first, last)).IsNull()) {
+      throw std::invalid_argument("an edge of the faces measured against has no curve");
+    }
+  }
+  const bool exact = type == GeomAbs_BSplineCurve || type == GeomAbs_BezierCurve;
+  const occ::handle<Geom_BSplineCurve> spline =
+      GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+  GeomConvert_BSplineCurveToBezierCurve convert(spline);
+  NCollection_Array1<double> knots(1, convert.NbArcs() + 1);
+  convert.Knots(knots);
+  const double shift = edge.first - knots(1);
+  const std::size_t start = boxes.size();
+  for (int i = 1; i <= convert.NbArcs(); ++i) {
+    const occ::handle<Geom_BezierCurve> arc = convert.Arc(i);
+    std::vector<gp_Pnt> poles;
+    std::vector<double> weights;
+    for (int k = 1; k <= arc->NbPoles(); ++k) {
+      poles.push_back(arc->Pole(k));
+      weights.push_back(arc->Weight(k));
+    }
+    BezierPatch taken(arc->Degree(), 0, poles, weights);
+    taken.u = {knots(i) + shift, knots(i + 1) + shift};
+    for (int k = 0; !exact && k <= 8; ++k) {
+      const gp_Pnt p = arc->Value(k / 8.0);
+      const double t = on_edge(p, index, taken.u[0] + (taken.u[1] - taken.u[0]) * k / 8.0);
+      const double off = edge.curve->Value(t).Distance(p);
+      edge.stray = std::max(edge.stray, off > kSame ? 2.0 * off : 0.0);
+    }
+    Box box;
+    box.low = taken.low;
+    box.high = taken.high;
+    EdgePart part;
+    part.edge = index;
+    part.patch = static_cast<int>(pieces.size());
+    pieces.push_back(std::move(taken));
+    edge_parts.push_back(part);
+    boxes.push_back(box);
+  }
+  for (std::size_t i = start; i < boxes.size(); ++i) {
+    for (std::size_t k = 0; k < 3; ++k) {
+      boxes[i].low[k] -= edge.stray + kSame;
+      boxes[i].high[k] += edge.stray + kSame;
+    }
+  }
+}
+
+void NearestOnFaces::Data::take_edges() {
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> map;
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> vertices;
-  polar.assign(faces.size(), false);
   for (std::size_t f = 0; f < faces.size(); ++f) {
     for (TopExp_Explorer it(faces[f].face, TopAbs_EDGE); it.More(); it.Next()) {
       const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
       if (BRep_Tool::Degenerated(edge)) {
-        polar[f] = true;
         const TopoDS_Vertex apex = TopExp::FirstVertex(edge);
         if (!apex.IsNull()) {
           apexes.emplace_back(vertices.Add(apex) - 1, BRep_Tool::Pnt(apex));
@@ -432,8 +636,9 @@ void NearestOnFaces::Data::take_edges(double deflection) {
       edges[index].sides.push_back(side);
     }
   }
+  std::vector<Box> boxes;
   for (std::size_t e = 0; e < edges.size(); ++e) {
-    take_chords(e, deflection);
+    take_edge_parts(e, boxes);
     for (const EdgeSide& side : edges[e].sides) {
       constexpr int kPlaces = 11;
       for (int i = 0; i <= kPlaces; ++i) {
@@ -444,14 +649,7 @@ void NearestOnFaces::Data::take_edges(double deflection) {
     }
   }
   loose = std::min(loose, kMostLoose);
-  std::vector<Box> boxes;
-  for (const Chord& chord : chords) {
-    Box box;
-    box.add(chord.a, chord.stray);
-    box.add(chord.b, chord.stray);
-    boxes.push_back(box);
-  }
-  chord_tree.build(std::move(boxes));
+  edge_tree.build(std::move(boxes));
   take_corners(vertices);
 }
 
@@ -473,7 +671,7 @@ void NearestOnFaces::Data::take_corners(
       }
     }
   }
-  for (const MeshedFace& face : faces) {
+  for (const PlacedFace& face : faces) {
     // In the surface's own sense the material lies to the left of the
     // boundary as it runs.
     const TopoDS_Face forward = TopoDS::Face(face.face.Oriented(TopAbs_FORWARD));
@@ -495,11 +693,7 @@ void NearestOnFaces::Data::take_corners(
         const BRepAdaptor_Curve2d on(out, forward);
         if (BRep_Tool::Degenerated(out)) {
           // An apex or a pole: the normals all round it, read beside it.
-          gp_XY inner(0.0, 0.0);
-          for (const gp_Pnt2d& uv : face.uv) {
-            inner += uv.XY();
-          }
-          inner /= static_cast<double>(std::max<std::size_t>(face.uv.size(), 1));
+          const gp_XY inner = middle(face);
           constexpr int kAround = 32;
           for (int k = 0; k < kAround; ++k) {
             const double t = on.FirstParameter() + (on.LastParameter() - on.FirstParameter()) * (k + 0.5) / kAround;
@@ -620,83 +814,48 @@ FaceFoot NearestOnFaces::Data::followed(const gp_Pnt& p, std::size_t index, cons
       break;
     }
   }
-  const gp_Vec normal = faces[index].normal(foot.uv.X(), foot.uv.Y());
+  return foot_at(p, index, foot.uv);
+}
+
+FaceFoot NearestOnFaces::Data::foot_at(const gp_Pnt& p, std::size_t index, const gp_Pnt2d& uv) const {
+  const PlacedFace& face = faces[index];
+  FaceFoot foot;
+  foot.face = index;
+  foot.uv = uv;
+  foot.point = face.surface->Value(uv.X(), uv.Y());
+  foot.distance = foot.point.Distance(p);
+  const gp_Vec normal = face.normal(uv.X(), uv.Y());
   foot.square = normal.Magnitude() > 0.5 && square_to(gp_Vec(foot.point, p), normal);
   return foot;
 }
 
-FaceFoot NearestOnFaces::Data::on_face(const gp_Pnt& p, std::size_t index, const gp_Pnt2d& start) const {
-  const MeshedFace& face = faces[index];
-  const BRepAdaptor_Surface& s = *face.surface;
-  FaceFoot foot;
-  if (plain(index)) {
-    double u = 0.0;
-    double v = 0.0;
-    switch (s.GetType()) {
-    case GeomAbs_Plane:
-      ElSLib::Parameters(s.Plane(), p, u, v);
-      break;
-    case GeomAbs_Cylinder:
-      ElSLib::Parameters(s.Cylinder(), p, u, v);
-      break;
-    case GeomAbs_Cone:
-      cone_parameters(s.Cone(), p, u, v);
-      break;
-    case GeomAbs_Sphere:
-      ElSLib::Parameters(s.Sphere(), p, u, v);
-      break;
-    default:
-      ElSLib::Parameters(s.Torus(), p, u, v);
-      break;
-    }
-    foot.face = index;
-    foot.uv = gp_Pnt2d(u, v);
-    foot.point = s.Value(u, v);
-    foot.distance = foot.point.Distance(p);
-    const gp_Vec normal = face.normal(u, v);
-    foot.square = normal.Magnitude() < 0.5 || square_to(gp_Vec(foot.point, p), normal);
-  } else {
-    foot = followed(p, index, start);
-    if (!foot.square && polar[index]) {
-      // Beside a pole the way round it may be long in the parameters: begun
-      // again from the nearest place on the lines through where it ended.
-      constexpr int kRound = 24;
-      gp_Pnt2d again = foot.uv;
-      double near = foot.distance;
-      for (int k = 0; k < kRound; ++k) {
-        const double share = (k + 0.5) / kRound;
-        for (const gp_Pnt2d& at :
-             {gp_Pnt2d(s.FirstUParameter() + share * (s.LastUParameter() - s.FirstUParameter()), foot.uv.Y()),
-              gp_Pnt2d(foot.uv.X(), s.FirstVParameter() + share * (s.LastVParameter() - s.FirstVParameter()))}) {
-          const double there = s.Value(at.X(), at.Y()).Distance(p);
-          if (there < near) {
-            near = there;
-            again = at;
-          }
-        }
-      }
-      const FaceFoot second = followed(p, index, again);
-      if (second.distance < foot.distance) {
-        foot = second;
-      }
-    }
+FaceFoot NearestOnFaces::Data::plain_foot(const gp_Pnt& p, std::size_t index) const {
+  const BRepAdaptor_Surface& s = *faces[index].surface;
+  double u = 0.0;
+  double v = 0.0;
+  switch (s.GetType()) {
+  case GeomAbs_Plane:
+    ElSLib::Parameters(s.Plane(), p, u, v);
+    break;
+  case GeomAbs_Cylinder:
+    ElSLib::Parameters(s.Cylinder(), p, u, v);
+    break;
+  case GeomAbs_Cone:
+    cone_parameters(s.Cone(), p, u, v);
+    break;
+  case GeomAbs_Sphere:
+    ElSLib::Parameters(s.Sphere(), p, u, v);
+    break;
+  default:
+    ElSLib::Parameters(s.Torus(), p, u, v);
+    break;
   }
-  if (face.holds(foot.uv)) {
-    return foot;
-  }
-  // Outside the trims: the edges tell. The start bounds the distance where
-  // it is in the face itself (a triangle beside a hollow border reaches a
-  // little past it).
-  foot.uv = start;
-  foot.point = s.Value(start.X(), start.Y());
-  foot.distance = face.holds(start) ? foot.point.Distance(p) : kInfinity;
-  foot.square = false;
-  return foot;
+  return foot_at(p, index, gp_Pnt2d(u, v));
 }
 
-double NearestOnFaces::Data::on_edge(const gp_Pnt& p, const Chord& chord, double start) const {
-  const FaceEdge& edge = edges[chord.edge];
-  double t = start;
+double NearestOnFaces::Data::on_edge(const gp_Pnt& p, std::size_t index, double start) const {
+  const FaceEdge& edge = edges[index];
+  double t = std::clamp(start, edge.first, edge.last);
   double now = edge.curve->Value(t).Distance(p);
   for (int round = 0; round < 40; ++round) {
     gp_Pnt q;
@@ -733,17 +892,27 @@ double NearestOnFaces::Data::on_edge(const gp_Pnt& p, const Chord& chord, double
 }
 
 gp_Vec NearestOnFaces::Data::face_normal(const FaceFoot& foot) const {
-  const MeshedFace& face = faces[foot.face];
+  const PlacedFace& face = faces[foot.face];
+  if (!foot.square && creased[foot.face]) {
+    // A crease in the surface: the normals round it.
+    const gp_XY size(face.trims->high()[0] - face.trims->low()[0], face.trims->high()[1] - face.trims->low()[1]);
+    gp_Vec sum(0.0, 0.0, 0.0);
+    for (const double a : {-1e-6, 1e-6}) {
+      for (const double b : {-1e-6, 1e-6}) {
+        const gp_Pnt2d uv(foot.uv.X() + a * size.X(), foot.uv.Y() + b * size.Y());
+        if (face.holds(uv)) {
+          sum += face.normal(uv.X(), uv.Y());
+        }
+      }
+    }
+    return sum;
+  }
   const gp_Vec normal = face.normal(foot.uv.X(), foot.uv.Y());
   if (normal.Magnitude() > 0.5) {
     return normal;
   }
   // A pole: read beside it, towards the middle of the face's parameters.
-  gp_XY inner(0.0, 0.0);
-  for (const gp_Pnt2d& uv : face.uv) {
-    inner += uv.XY();
-  }
-  inner /= static_cast<double>(std::max<std::size_t>(face.uv.size(), 1));
+  const gp_XY inner = middle(face);
   const gp_XY beside = foot.uv.XY() + (inner - foot.uv.XY()) * 1e-4;
   return face.normal(beside.X(), beside.Y());
 }
@@ -763,74 +932,73 @@ gp_Vec NearestOnFaces::Data::edge_normal(const FaceEdge& edge, double t, std::ve
 
 NearestOnFaces::NearestOnFaces(const Shape& shape, const std::vector<int>& faces, const TopLoc_Location& placement)
     : m_data(std::make_unique<Data>()) {
-  const double extent = std::max(faces_extent(shape, faces), 1e-3);
-  m_data->faces = meshed_faces(shape, faces, placement, kMeshShare * extent, kMeshAngle);
-  m_data->take_triangles();
-  m_data->take_edges(kMeshShare * extent);
+  m_data->faces = placed_faces(shape, faces, placement);
+  m_data->take_faces();
+  m_data->take_edges();
 }
 
 NearestOnFaces::~NearestOnFaces() = default;
 
+namespace {
+
+// Bezier parts searched with what the caller knows already.
+template <typename Limit, typename Take> class Feet final : public PatchFeet {
+public:
+  Feet(const Limit& limit, const Take& take) : m_limit(limit), m_take(take) {}
+  double limit() const override { return m_limit(); }
+  void take(double u, double v, bool inner) override { m_take(u, v, inner); }
+
+private:
+  const Limit& m_limit;
+  const Take& m_take;
+};
+
+} // namespace
+
 Nearest NearestOnFaces::to(const gp_Pnt& p) const {
   const Data& data = *m_data;
-  FaceFoot best;
-  int idle = 0;
-  std::vector<std::size_t> told; // plain faces, told by one search
-  data.triangle_tree.search(
-      p, [&best] { return best.distance; },
-      [&](std::size_t item) {
-        const Triangle& t = data.triangles[item];
-        const MeshedFace& face = data.faces[t.face];
-        const gp_Pnt& a = face.points[static_cast<std::size_t>(t.corners[0])];
-        const gp_Pnt& b = face.points[static_cast<std::size_t>(t.corners[1])];
-        const gp_Pnt& c = face.points[static_cast<std::size_t>(t.corners[2])];
-        const std::array<double, 3> w = nearest_in_triangle(p, a, b, c);
-        if (weighted(w, a, b, c).Distance(p) - t.stray >= best.distance) {
-          return true;
-        }
-        if (std::find(told.begin(), told.end(), t.face) != told.end()) {
-          return true;
-        }
-        const gp_XY uv = face.uv[static_cast<std::size_t>(t.corners[0])].XY() * w[0] +
-                         face.uv[static_cast<std::size_t>(t.corners[1])].XY() * w[1] +
-                         face.uv[static_cast<std::size_t>(t.corners[2])].XY() * w[2];
-        const FaceFoot foot = data.on_face(p, t.face, gp_Pnt2d(uv));
-        if (foot.square && data.plain(t.face)) {
-          told.push_back(t.face);
-        }
-        if (foot.distance < best.distance - kSame || (foot.square && !best.square && foot.distance <= best.distance)) {
-          best = foot;
-          idle = 0;
-          return true;
-        }
-        return ++idle < kIdleSearches;
-      });
-  // An edge is the nearest where it is nearer, or as near as a face's
-  // point that is not square below p.
+  // The edges first: their nearest point bounds what a face can add, which
+  // is a place where the way to it is square to the face.
   std::size_t edge = data.edges.size();
   double at = 0.0;
-  double near = best.square ? best.distance - data.loose : best.distance + data.loose;
-  idle = 0;
-  data.chord_tree.search(
+  double near = kInfinity;
+  const auto nearer_edge = [&](std::size_t index, double t) {
+    const double distance = data.edges[index].curve->Value(t).Distance(p);
+    if (distance < near) {
+      near = distance;
+      edge = index;
+      at = t;
+    }
+  };
+  data.edge_tree.search(
       p, [&near] { return near; },
       [&](std::size_t item) {
-        const Chord& chord = data.chords[item];
-        const gp_Vec along(chord.a, chord.b);
-        const double length2 = along.SquareMagnitude();
-        const double share = length2 > 0.0 ? std::clamp(gp_Vec(chord.a, p).Dot(along) / length2, 0.0, 1.0) : 0.0;
-        if (chord.a.Translated(along * share).Distance(p) - chord.stray >= near) {
-          return true;
+        const EdgePart& part = data.edge_parts[item];
+        const FaceEdge& on = data.edges[part.edge];
+        if (part.patch >= 0) {
+          const auto limit = [&] { return near + on.stray; };
+          const auto take = [&](double t, double, bool) { nearer_edge(part.edge, data.on_edge(p, part.edge, t)); };
+          Feet<decltype(limit), decltype(take)> feet(limit, take);
+          search_patch(data.pieces[static_cast<std::size_t>(part.patch)], p, feet);
+          return;
         }
-        const double t = data.on_edge(p, chord, chord.first + share * (chord.last - chord.first));
-        const double distance = data.edges[chord.edge].curve->Value(t).Distance(p);
-        if (distance < near) {
-          near = distance;
-          edge = chord.edge;
-          at = t;
-          idle = 0;
-          return true;
+        if (on.curve->GetType() == GeomAbs_Line) {
+          const gp_Vec along(part.a, part.b);
+          const double length2 = along.SquareMagnitude();
+          const double share = length2 > 0.0 ? std::clamp(gp_Vec(part.a, p).Dot(along) / length2, 0.0, 1.0) : 0.0;
+          if (part.a.Translated(along * share).Distance(p) < near) {
+            nearer_edge(part.edge, part.first + share * (part.last - part.first));
+          }
+          return;
         }
-        return ++idle < kIdleSearches;
+        double t = ElCLib::Parameter(on.curve->Circle(), p);
+        t += 2.0 * kPi * std::ceil((part.first - t) / (2.0 * kPi));
+        if (t <= part.last) {
+          nearer_edge(part.edge, t);
+        } else {
+          nearer_edge(part.edge, part.first);
+          nearer_edge(part.edge, part.last);
+        }
       });
   int corner = -1;
   gp_Pnt apex;
@@ -841,8 +1009,45 @@ Nearest NearestOnFaces::to(const gp_Pnt& p) const {
       apex = place;
     }
   }
+  FaceFoot best;
+  best.face = data.faces.size();
+  best.distance = near + data.loose;
+  std::vector<std::size_t> told; // plain faces, told by one look
+  data.part_tree.search(
+      p, [&best] { return best.distance; },
+      [&](std::size_t item) {
+        const FacePart& part = data.parts[item];
+        const PlacedFace& face = data.faces[part.face];
+        const auto consider = [&](const FaceFoot& foot) {
+          const bool counts = foot.square || (data.creased[part.face] && foot.distance < near - kSame);
+          if (counts && foot.distance < best.distance && face.holds(foot.uv)) {
+            best = foot;
+          }
+        };
+        if (part.patch < 0) {
+          if (std::find(told.begin(), told.end(), part.face) == told.end()) {
+            told.push_back(part.face);
+            consider(data.plain_foot(p, part.face));
+          }
+          return;
+        }
+        const auto limit = [&] { return best.distance + data.strays[part.face]; };
+        const auto take = [&](double u, double v, bool inner) {
+          const gp_Pnt2d uv(u, v);
+          consider(inner ? data.followed(p, part.face, uv) : data.foot_at(p, part.face, uv));
+        };
+        Feet<decltype(limit), decltype(take)> feet(limit, take);
+        search_patch(data.patches[static_cast<std::size_t>(part.patch)], p, feet);
+      });
+  // A face's point as near as the edge's, as far as the edge runs beside
+  // its faces, is the edge's place seen on the face.
+  const gp_Pnt border = corner >= 0 ? apex : edge < data.edges.size() ? data.edges[edge].curve->Value(at) : p;
+  const bool on_face =
+      best.face < data.faces.size() &&
+      (best.distance <= near ||
+       best.point.Distance(border) <= 2.0 * std::sqrt(2.0 * near * data.loose) + 2.0 * data.loose);
   Nearest found;
-  if (corner < 0 && edge == data.edges.size()) {
+  if (on_face) {
     found.point = best.point;
     const double side = gp_Vec(best.point, p).Dot(data.face_normal(best));
     found.distance = side < 0.0 ? -best.distance : best.distance;

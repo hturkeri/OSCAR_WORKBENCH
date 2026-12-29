@@ -14,7 +14,6 @@
 #include <Bnd_Box.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <Poly_Triangulation.hxx>
-#include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -46,12 +45,9 @@ std::vector<int> asked(const Shape& shape, const std::vector<int>& faces) {
 
 } // namespace
 
-bool MeshedFace::holds(const gp_Pnt2d& at) const {
-  const TopAbs_State state = trims->Perform(at);
-  return state == TopAbs_IN || state == TopAbs_ON;
-}
+bool PlacedFace::holds(const gp_Pnt2d& at) const { return trims->holds(at); }
 
-gp_Vec MeshedFace::normal(double u, double v) const {
+gp_Vec PlacedFace::normal(double u, double v) const {
   gp_Pnt p;
   gp_Vec du;
   gp_Vec dv;
@@ -72,11 +68,11 @@ double faces_extent(const Shape& shape, const std::vector<int>& faces) {
   return box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
 }
 
-std::vector<MeshedFace> meshed_faces(const Shape& shape, const std::vector<int>& faces, const TopLoc_Location& placement,
-                                     double deflection, double angle) {
-  const std::vector<int> indices = asked(shape, faces);
-  // The faces asked alone, copied: the shape keeps its own triangulation,
-  // and faces that share an edge still share its copy.
+namespace {
+
+// The faces asked alone, copied: the shape keeps its own triangulation,
+// and faces that share an edge still share its copy.
+TopoDS_Shape copied(const Shape& shape, const std::vector<int>& indices) {
   TopoDS_Compound picked;
   BRep_Builder builder;
   builder.MakeCompound(picked);
@@ -87,29 +83,55 @@ std::vector<MeshedFace> meshed_faces(const Shape& shape, const std::vector<int>&
     }
     builder.Add(picked, shape.face(f));
   }
-  TopoDS_Shape copy = BRepBuilderAPI_Copy(picked, false, false).Shape();
-  const BRepMesh_IncrementalMesh mesher(copy, deflection, false, angle, true);
-  copy.Location(placement * copy.Location());
+  return BRepBuilderAPI_Copy(picked, false, false).Shape();
+}
+
+// The copy's faces in the order asked.
+std::vector<PlacedFace> placed(const TopoDS_Shape& copy, const std::vector<int>& indices) {
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> map;
   TopExp::MapShapes(copy, TopAbs_FACE, map);
   if (map.Extent() != static_cast<int>(indices.size())) {
     throw std::runtime_error("the copied body lost a face");
   }
-  std::vector<MeshedFace> out;
+  std::vector<PlacedFace> out;
   for (std::size_t i = 0; i < indices.size(); ++i) {
+    PlacedFace face;
+    face.index = indices[i];
+    face.face = TopoDS::Face(map(static_cast<int>(i) + 1));
+    const bool mirrored = face.face.Location().Transformation().IsNegative();
+    face.sign = (face.face.Orientation() == TopAbs_REVERSED) != mirrored ? -1.0 : 1.0;
+    face.surface = std::make_unique<BRepAdaptor_Surface>(face.face, false);
+    face.trims = std::make_unique<FaceTrims>(face.face, *face.surface);
+    out.push_back(std::move(face));
+  }
+  return out;
+}
+
+} // namespace
+
+std::vector<PlacedFace> placed_faces(const Shape& shape, const std::vector<int>& faces,
+                                     const TopLoc_Location& placement) {
+  const std::vector<int> indices = asked(shape, faces);
+  TopoDS_Shape copy = copied(shape, indices);
+  copy.Location(placement * copy.Location());
+  return placed(copy, indices);
+}
+
+std::vector<MeshedFace> meshed_faces(const Shape& shape, const std::vector<int>& faces, const TopLoc_Location& placement,
+                                     double deflection, double angle) {
+  const std::vector<int> indices = asked(shape, faces);
+  TopoDS_Shape copy = copied(shape, indices);
+  const BRepMesh_IncrementalMesh mesher(copy, deflection, false, angle, true);
+  copy.Location(placement * copy.Location());
+  std::vector<MeshedFace> out;
+  for (PlacedFace& face : placed(copy, indices)) {
     MeshedFace meshed;
-    meshed.index = indices[i];
-    meshed.face = TopoDS::Face(map(static_cast<int>(i) + 1));
+    static_cast<PlacedFace&>(meshed) = std::move(face);
     TopLoc_Location location;
     const occ::handle<Poly_Triangulation> mesh = BRep_Tool::Triangulation(meshed.face, location);
     if (mesh.IsNull() || !mesh->HasUVNodes() || mesh->NbTriangles() == 0) {
       throw std::runtime_error("a face could not be divided into triangles to measure it");
     }
-    const bool turned =
-        (meshed.face.Orientation() == TopAbs_REVERSED) != location.Transformation().IsNegative();
-    meshed.sign = turned ? -1.0 : 1.0;
-    meshed.surface = std::make_unique<BRepAdaptor_Surface>(meshed.face, false);
-    meshed.trims = std::make_unique<BRepTopAdaptor_FClass2d>(meshed.face, Precision::PConfusion());
     for (int n = 1; n <= mesh->NbNodes(); ++n) {
       const gp_Pnt2d uv = mesh->UVNode(n);
       meshed.uv.push_back(uv);
@@ -120,7 +142,7 @@ std::vector<MeshedFace> meshed_faces(const Shape& shape, const std::vector<int>&
       int b = 0;
       int c = 0;
       mesh->Triangle(t).Get(a, b, c);
-      if (turned) {
+      if (meshed.sign < 0.0) {
         std::swap(b, c);
       }
       meshed.triangles.push_back({a - 1, b - 1, c - 1});
