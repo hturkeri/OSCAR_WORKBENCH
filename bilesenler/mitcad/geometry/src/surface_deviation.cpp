@@ -13,8 +13,10 @@
 
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRep_Tool.hxx>
+#include <NCollection_Map.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 
@@ -37,6 +39,8 @@ constexpr double kStartAngle = 0.2;
 // Triangles a border of the reference crosses are halved this many times
 // beyond the spacing, so that the area past it is told finely.
 constexpr double kBorderShare = 0.125;
+// A triangle this much narrower than long is a sliver.
+constexpr double kNarrow = 1e-3;
 // Extremes refined: the best points at least a spacing apart.
 constexpr std::size_t kSeeds = 8;
 
@@ -81,30 +85,39 @@ public:
     std::vector<std::array<int, 3>> next;
     for (const std::array<int, 3>& t : m_pending) {
       const std::array<int, 3> mid{middle(t[0], t[1]), middle(t[1], t[2]), middle(t[2], t[0])};
-      bool split = false;
+      // Only the sides that need it are halved: along a crease of the
+      // distance (over a rim) the triangles stay long, across it they get
+      // short.
+      std::array<double, 3> lengths{};
+      std::array<double, 3> strays{};
       double apart = 0.0;
-      double longest = 0.0;
       int past = 0;
       for (std::size_t k = 0; k < 3; ++k) {
         const Sample& a = at(t[k]);
         const Sample& b = at(t[(k + 1) % 3]);
         const Sample& m = at(mid[k]);
-        longest = std::max(longest, a.point.Distance(b.point));
+        lengths[k] = a.point.Distance(b.point);
         past += (a.past ? 1 : 0) + (m.past ? 1 : 0);
         if (!a.past && !b.past && !m.past) {
-          apart = std::max(apart, std::abs(m.value - 0.5 * (a.value + b.value)));
+          strays[k] = std::abs(m.value - 0.5 * (a.value + b.value));
+          apart = std::max(apart, strays[k]);
         }
       }
-      split = longest > spacing || apart > accuracy || (past > 0 && past < 6 && longest > kBorderShare * spacing);
-      // A step at an edge of the reference can never be resolved.
-      if (longest < 1e-4 * spacing) {
-        split = false;
+      std::array<bool, 3> halved{};
+      for (std::size_t k = 0; k < 3; ++k) {
+        // A step at an edge of the reference can never be resolved.
+        halved[k] = lengths[k] >= 1e-4 * spacing &&
+                    (lengths[k] > spacing || strays[k] > accuracy ||
+                     (past > 0 && past < 6 && lengths[k] > kBorderShare * spacing));
+      }
+      const bool split = halved[0] || halved[1] || halved[2];
+      // A sliver keeps its shape with every side halved; with some of them
+      // it may come back again and again.
+      if (split && !last && sliver(t, *std::max_element(lengths.begin(), lengths.end()))) {
+        halved = {true, true, true};
       }
       if (split && !last) {
-        next.push_back({t[0], mid[0], mid[2]});
-        next.push_back({mid[0], t[1], mid[1]});
-        next.push_back({mid[2], mid[1], t[2]});
-        next.push_back({mid[0], mid[1], mid[2]});
+        divide(t, mid, halved, next);
         continue;
       }
       if (split) {
@@ -118,6 +131,57 @@ public:
 
 private:
   const Sample& at(int i) const { return m_samples[static_cast<std::size_t>(i)]; }
+
+  // Whether the triangle is far narrower than its longest side, in space or
+  // on the surface at its middle (beside a pole one may be without the
+  // other).
+  bool sliver(const std::array<int, 3>& t, double longest) const {
+    const Sample& a = at(t[0]);
+    const Sample& b = at(t[1]);
+    const Sample& c = at(t[2]);
+    const gp_XY middle = (a.uv.XY() + b.uv.XY() + c.uv.XY()) / 3.0;
+    gp_Pnt p;
+    gp_Vec du;
+    gp_Vec dv;
+    m_face.surface->D1(middle.X(), middle.Y(), p, du, dv);
+    const double flat = std::abs((b.uv.XY() - a.uv.XY()).Crossed(c.uv.XY() - a.uv.XY())) * du.Crossed(dv).Magnitude();
+    const double chords = gp_Vec(a.point, b.point).Crossed(gp_Vec(a.point, c.point)).Magnitude();
+    return std::min(flat, chords) < kNarrow * longest * longest;
+  }
+
+  // The triangle's parts when the sides marked are halved.
+  void divide(const std::array<int, 3>& t, const std::array<int, 3>& mid, const std::array<bool, 3>& halved,
+              std::vector<std::array<int, 3>>& out) const {
+    const auto count = std::count(halved.begin(), halved.end(), true);
+    if (count == 3) {
+      out.push_back({t[0], mid[0], mid[2]});
+      out.push_back({mid[0], t[1], mid[1]});
+      out.push_back({mid[2], mid[1], t[2]});
+      out.push_back({mid[0], mid[1], mid[2]});
+      return;
+    }
+    // Turned so that the odd side comes first: the one halved, or the one
+    // not halved.
+    const auto k = static_cast<std::size_t>(std::find(halved.begin(), halved.end(), count == 1) - halved.begin());
+    const int a = t[k];
+    const int b = t[(k + 1) % 3];
+    const int c = t[(k + 2) % 3];
+    if (count == 1) {
+      out.push_back({a, mid[k], c});
+      out.push_back({mid[k], b, c});
+      return;
+    }
+    const int bc = mid[(k + 1) % 3];
+    const int ca = mid[(k + 2) % 3];
+    out.push_back({c, ca, bc});
+    if (at(a).point.Distance(at(bc).point) <= at(b).point.Distance(at(ca).point)) {
+      out.push_back({a, b, bc});
+      out.push_back({a, bc, ca});
+    } else {
+      out.push_back({a, b, ca});
+      out.push_back({b, bc, ca});
+    }
+  }
 
   int middle(int a, int b) {
     const std::pair<int, int> key = std::minmax(a, b);
@@ -221,85 +285,112 @@ Candidate climbed(const FaceSamples& face, std::size_t index, const Sample& star
   return best;
 }
 
-// The largest along the face's edges, refined between the samples beside
-// the best few.
-void along_edges(const FaceSamples& face, std::size_t index, double side, double spacing, Candidate& best) {
-  for (TopExp_Explorer it(face.face().face, TopAbs_EDGE); it.More(); it.Next()) {
-    const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
-    if (BRep_Tool::Degenerated(edge)) {
-      continue;
-    }
-    const BRepAdaptor_Curve2d on(edge, face.face().face);
-    const double first = on.FirstParameter();
-    const double last = on.LastParameter();
-    double length = 0.0;
-    gp_Pnt before;
-    for (int i = 0; i <= 32; ++i) {
-      const gp_Pnt2d uv = on.Value(first + (last - first) * i / 32);
-      const gp_Pnt p = face.face().surface->Value(uv.X(), uv.Y());
-      length += i > 0 ? p.Distance(before) : 0.0;
-      before = p;
-    }
-    const int count = std::clamp(static_cast<int>(std::ceil(length / spacing)), 8, 400);
-    const auto value = [&](double t) {
-      Candidate c{index, face.measured(on.Value(t)), -kInfinity};
-      c.score = c.sample.past ? -kInfinity : side * c.sample.value;
-      return c;
-    };
-    std::vector<Candidate> row;
-    for (int i = 0; i <= count; ++i) {
-      row.push_back(value(first + (last - first) * i / count));
-    }
-    std::vector<std::size_t> order(row.size());
-    for (std::size_t i = 0; i < order.size(); ++i) {
-      order[i] = i;
-    }
-    std::sort(order.begin(), order.end(), [&row](std::size_t a, std::size_t b) { return row[a].score > row[b].score; });
-    for (std::size_t n = 0; n < std::min<std::size_t>(3, order.size()); ++n) {
-      const std::size_t i = order[n];
-      if (row[i].score > best.score) {
-        best = row[i];
-      }
-      // Nothing to gain between samples that stay well under the best.
-      const double beside = std::max(i > 0 ? std::abs(row[i].score - row[i - 1].score) : 0.0,
-                                     i + 1 < row.size() ? std::abs(row[i].score - row[i + 1].score) : 0.0);
-      if (row[i].score + beside < best.score) {
+// The distance along the measured faces' edges, each edge once.
+struct EdgeRow {
+  std::size_t face = 0;
+  BRepAdaptor_Curve2d on;
+  double first = 0.0;
+  double step = 0.0;
+  std::vector<Sample> samples;
+};
+
+std::vector<EdgeRow> edge_rows(const std::vector<FaceSamples>& faces, double spacing) {
+  std::vector<EdgeRow> out;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> seen;
+  for (std::size_t f = 0; f < faces.size(); ++f) {
+    throw_if_cancelled();
+    const detail::MeshedFace& face = faces[f].face();
+    for (TopExp_Explorer it(face.face, TopAbs_EDGE); it.More(); it.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+      if (BRep_Tool::Degenerated(edge) || !seen.Add(edge)) {
         continue;
       }
-      const double step = (last - first) / count;
-      double low = std::max(first, first + (static_cast<double>(i) - 1.0) * step);
-      double high = std::min(last, first + (static_cast<double>(i) + 1.0) * step);
-      constexpr double kGolden = 0.6180339887498949;
-      double a = high - kGolden * (high - low);
-      double b = low + kGolden * (high - low);
-      Candidate ca = value(a);
-      Candidate cb = value(b);
-      for (int round = 0; round < 45; ++round) {
-        if (ca.score > cb.score) {
-          high = b;
-          b = a;
-          cb = ca;
-          a = high - kGolden * (high - low);
-          ca = value(a);
-        } else {
-          low = a;
-          a = b;
-          ca = cb;
-          b = low + kGolden * (high - low);
-          cb = value(b);
-        }
+      EdgeRow row;
+      row.face = f;
+      row.on.Initialize(edge, face.face);
+      row.first = row.on.FirstParameter();
+      const double range = row.on.LastParameter() - row.first;
+      double length = 0.0;
+      gp_Pnt before;
+      for (int i = 0; i <= 32; ++i) {
+        const gp_Pnt2d uv = row.on.Value(row.first + range * i / 32);
+        const gp_Pnt p = face.surface->Value(uv.X(), uv.Y());
+        length += i > 0 ? p.Distance(before) : 0.0;
+        before = p;
       }
-      for (const Candidate& c : {ca, cb}) {
-        if (c.score > best.score) {
-          best = c;
-        }
+      const int count = std::clamp(static_cast<int>(std::ceil(length / spacing)), 8, 400);
+      row.step = range / count;
+      for (int i = 0; i <= count; ++i) {
+        row.samples.push_back(faces[f].measured(row.on.Value(row.first + row.step * i)));
+      }
+      out.push_back(std::move(row));
+    }
+  }
+  return out;
+}
+
+// The largest along an edge, refined between the samples beside the best
+// few.
+void along_edge(const FaceSamples& face, const EdgeRow& edge, double side, Candidate& best) {
+  const auto scored = [&](const Sample& sample) {
+    return Candidate{edge.face, sample, sample.past ? -kInfinity : side * sample.value};
+  };
+  const auto value = [&](double t) { return scored(face.measured(edge.on.Value(t))); };
+  const std::size_t count = edge.samples.size();
+  std::vector<double> score;
+  for (const Sample& sample : edge.samples) {
+    score.push_back(scored(sample).score);
+  }
+  std::vector<std::size_t> order(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    order[i] = i;
+  }
+  std::sort(order.begin(), order.end(), [&score](std::size_t a, std::size_t b) { return score[a] > score[b]; });
+  for (std::size_t n = 0; n < std::min<std::size_t>(3, count); ++n) {
+    const std::size_t i = order[n];
+    if (score[i] > best.score) {
+      best = scored(edge.samples[i]);
+    }
+    // Nothing to gain between samples that stay well under the best, or
+    // where the distance is the same all along.
+    const double beside = std::max(i > 0 ? std::abs(score[i] - score[i - 1]) : 0.0,
+                                   i + 1 < count ? std::abs(score[i] - score[i + 1]) : 0.0);
+    if (!(score[i] + beside > best.score + 1e-10)) {
+      continue;
+    }
+    double low = edge.first + edge.step * static_cast<double>(i > 0 ? i - 1 : i);
+    double high = edge.first + edge.step * static_cast<double>(i + 1 < count ? i + 1 : i);
+    constexpr double kGolden = 0.6180339887498949;
+    double a = high - kGolden * (high - low);
+    double b = low + kGolden * (high - low);
+    Candidate ca = value(a);
+    Candidate cb = value(b);
+    for (int round = 0; round < 45; ++round) {
+      if (ca.score > cb.score) {
+        high = b;
+        b = a;
+        cb = ca;
+        a = high - kGolden * (high - low);
+        ca = value(a);
+      } else {
+        low = a;
+        a = b;
+        ca = cb;
+        b = low + kGolden * (high - low);
+        cb = value(b);
+      }
+    }
+    for (const Candidate& c : {ca, cb}) {
+      if (c.score > best.score) {
+        best = c;
       }
     }
   }
 }
 
 // The largest (`side` 1) or the smallest (-1) distance over the faces.
-std::optional<DeviationExtreme> extreme(const std::vector<FaceSamples>& faces, double side, double spacing) {
+std::optional<DeviationExtreme> extreme(const std::vector<FaceSamples>& faces, const std::vector<EdgeRow>& edges,
+                                        double side, double spacing) {
   std::vector<Candidate> all;
   for (std::size_t f = 0; f < faces.size(); ++f) {
     for (const Sample& sample : faces[f].samples()) {
@@ -330,8 +421,8 @@ std::optional<DeviationExtreme> extreme(const std::vector<FaceSamples>& faces, d
       best = found;
     }
   }
-  for (std::size_t f = 0; f < faces.size(); ++f) {
-    along_edges(faces[f], f, side, spacing, best);
+  for (const EdgeRow& edge : edges) {
+    along_edge(faces[edge.face], edge, side, best);
   }
   if (!(best.score > -kInfinity)) {
     return std::nullopt;
@@ -411,8 +502,9 @@ SurfaceDeviation surface_deviation(const Shape& body, const std::vector<int>& fa
     out.face_triangles.push_back(static_cast<std::uint32_t>(face.triangles().size()));
   }
   throw_if_cancelled();
-  out.largest = extreme(sampled, 1.0, out.spacing);
-  out.smallest = extreme(sampled, -1.0, out.spacing);
+  const std::vector<EdgeRow> edges = edge_rows(sampled, out.spacing);
+  out.largest = extreme(sampled, edges, 1.0, out.spacing);
+  out.smallest = extreme(sampled, edges, -1.0, out.spacing);
   return out;
 }
 

@@ -247,6 +247,38 @@ void cone_parameters(const gp_Cone& cone, const gp_Pnt& p, double& u, double& v)
   }
 }
 
+// Whether the normals of two neighbouring patches differ along a side they
+// share.
+bool has_crease(const NCollection_Array2<occ::handle<Geom_BezierSurface>>& patch) {
+  const auto differ = [](const Geom_BezierSurface& a, const Geom_BezierSurface& b, bool in_u) {
+    constexpr int kPlaces = 8;
+    for (int k = 0; k <= kPlaces; ++k) {
+      const double s = (k + 0.5) / (kPlaces + 1.0);
+      gp_Pnt p;
+      gp_Vec du;
+      gp_Vec dv;
+      a.D1(in_u ? 1.0 : s, in_u ? s : 1.0, p, du, dv);
+      const gp_Vec before = du.Crossed(dv);
+      b.D1(in_u ? 0.0 : s, in_u ? s : 0.0, p, du, dv);
+      const gp_Vec after = du.Crossed(dv);
+      const double sizes = before.Magnitude() * after.Magnitude();
+      if (sizes > 0.0 && before.Dot(after) < sizes * (1.0 - 1e-13)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (int i = 1; i <= patch.UpperRow(); ++i) {
+    for (int j = 1; j <= patch.UpperCol(); ++j) {
+      if ((i > 1 && differ(*patch(i - 1, j), *patch(i, j), true)) ||
+          (j > 1 && differ(*patch(i, j - 1), *patch(i, j), false))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool square_to(const gp_Vec& way, const gp_Vec& normal) {
   const double along = way.Dot(normal);
   const double off = (way - normal * along).Magnitude();
@@ -402,12 +434,6 @@ void NearestOnFaces::Data::take_patches(std::size_t f, std::vector<Box>& boxes) 
   if (spline->IsVPeriodic()) {
     spline->SetVNotPeriodic();
   }
-  for (int i = 2; i < spline->NbUKnots(); ++i) {
-    creased[f] = creased[f] || spline->UMultiplicity(i) >= spline->UDegree();
-  }
-  for (int i = 2; i < spline->NbVKnots(); ++i) {
-    creased[f] = creased[f] || spline->VMultiplicity(i) >= spline->VDegree();
-  }
   GeomConvert_BSplineSurfaceToBezierSurface convert(spline);
   NCollection_Array2<occ::handle<Geom_BezierSurface>> patch(1, convert.NbUPatches(), 1, convert.NbVPatches());
   NCollection_Array1<double> u(1, convert.NbUPatches() + 1);
@@ -415,6 +441,7 @@ void NearestOnFaces::Data::take_patches(std::size_t f, std::vector<Box>& boxes) 
   convert.Patches(patch);
   convert.UKnots(u);
   convert.VKnots(v);
+  creased[f] = has_crease(patch);
   const double period_u = face.surface->IsUPeriodic() ? face.surface->UPeriod() : 0.0;
   const double period_v = face.surface->IsVPeriodic() ? face.surface->VPeriod() : 0.0;
   for (int i = 1; i <= convert.NbUPatches(); ++i) {
@@ -970,7 +997,7 @@ Nearest NearestOnFaces::to(const gp_Pnt& p) const {
         const FacePart& part = data.parts[item];
         const PlacedFace& face = data.faces[part.face];
         const auto consider = [&](const FaceFoot& foot) {
-          const bool counts = foot.square || (data.creased[part.face] && foot.distance < near);
+          const bool counts = foot.square || (data.creased[part.face] && foot.distance < near - kSame);
           if (counts && foot.distance < best.distance && face.holds(foot.uv)) {
             best = foot;
           }

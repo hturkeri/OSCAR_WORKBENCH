@@ -24,43 +24,58 @@ double choose(int n, int k) {
   return out;
 }
 
+// The largest degree of a net: twice OpenCASCADE's largest.
+constexpr std::size_t kMostOrder = 52;
+using Row = std::array<double, kMostOrder>;
+
+// One degree up, in place: `row` holds the Bernstein polynomials of degree
+// `degree` - 1 at t.
+void raise(Row& row, int degree, double t) {
+  const auto n = static_cast<std::size_t>(degree);
+  row[n] = t * row[n - 1];
+  for (std::size_t k = n - 1; k > 0; --k) {
+    row[k] = (1.0 - t) * row[k] + t * row[k - 1];
+  }
+  row[0] *= 1.0 - t;
+}
+
+void values(int n, double t, Row& row) {
+  row[0] = 1.0;
+  for (int k = 1; k <= n; ++k) {
+    raise(row, k, t);
+  }
+}
+
 // The Bernstein polynomials of degree n at t with their first two
 // derivatives.
 struct Basis {
-  std::array<double, 64> value{};
-  std::array<double, 64> first{};
-  std::array<double, 64> second{};
+  Row value;
+  Row first;
+  Row second;
 
   Basis(int n, double t) {
-    const auto raise = [t](const std::array<double, 64>& from, int to, std::array<double, 64>& out) {
-      for (int i = to; i >= 0; --i) {
+    first[0] = second[0] = 0.0;
+    value[0] = 1.0;
+    // From the differences of the degrees below.
+    const auto apart = [](const Row& from, int degree, double times, Row& out) {
+      for (int i = 0; i <= degree + 1; ++i) {
         const auto k = static_cast<std::size_t>(i);
-        out[k] = (i < to ? (1.0 - t) * from[k] : 0.0) + (i > 0 ? t * from[k - 1] : 0.0);
+        out[k] = times * ((i > 0 ? from[k - 1] : 0.0) - (i <= degree ? from[k] : 0.0));
       }
     };
-    std::array<double, 64> now{};
-    now[0] = 1.0;
-    std::array<double, 64> one{};
-    std::array<double, 64> two{};
     for (int k = 1; k <= n; ++k) {
       if (k == n - 1) {
-        two = now;
+        Row once;
+        apart(value, n - 2, n - 1, once);
+        apart(once, n - 1, n, second);
       }
       if (k == n) {
-        one = now;
+        apart(value, n - 1, n, first);
       }
-      raise(std::array<double, 64>(now), k, now);
+      raise(value, k, t);
     }
-    value = now;
-    for (int i = 0; i <= n; ++i) {
-      const auto k = static_cast<std::size_t>(i);
-      const auto at = [&](const std::array<double, 64>& b, int j, int degree) {
-        return j < 0 || j > degree ? 0.0 : b[static_cast<std::size_t>(j)];
-      };
-      first[k] = n > 0 ? n * (at(one, i - 1, n - 1) - at(one, i, n - 1)) : 0.0;
-      second[k] = n > 1 ? n * (n - 1) *
-                              (at(two, i - 2, n - 2) - 2.0 * at(two, i - 1, n - 2) + at(two, i, n - 2))
-                        : 0.0;
+    if (n == 1) {
+      second[1] = 0.0;
     }
   }
 };
@@ -251,14 +266,18 @@ private:
       } else if (!hold_t) {
         dt = -gt / tt;
       }
+      // Near enough: the caller follows it to the end on the exact surface.
+      if (std::abs(ds) + std::abs(dt) < 1e-9) {
+        break;
+      }
       double share = 1.0;
       bool moved = false;
-      for (int half = 0; half < 40; ++half, share *= 0.5) {
+      for (int half = 0; half < 20; ++half, share *= 0.5) {
         const double next_s = std::clamp(s + share * ds, 0.0, 1.0);
         const double next_t = std::clamp(t + share * dt, 0.0, 1.0);
         const double then = value(m_net.data(), next_s, next_t);
         if (then < now) {
-          moved = std::abs(next_s - s) + std::abs(next_t - t) > 1e-13;
+          moved = std::abs(next_s - s) + std::abs(next_t - t) > 1e-10;
           s = next_s;
           t = next_t;
           now = then;
@@ -273,15 +292,17 @@ private:
   }
 
   double value(const double* net, double s, double t) const {
-    const Basis bu(m_nu, s);
-    const Basis bv(m_nv, t);
+    Row bu;
+    Row bv;
+    values(m_nu, s, bu);
+    values(m_nv, t, bv);
     double out = 0.0;
     for (int i = 0; i <= m_nu; ++i) {
       double row = 0.0;
       for (int j = 0; j <= m_nv; ++j) {
-        row += net[at(i, j)] * bv.value[static_cast<std::size_t>(j)];
+        row += net[at(i, j)] * bv[static_cast<std::size_t>(j)];
       }
-      out += row * bu.value[static_cast<std::size_t>(i)];
+      out += row * bu[static_cast<std::size_t>(i)];
     }
     return out;
   }
@@ -353,7 +374,7 @@ private:
           break;
         }
         const double next = value(f, s, t) / value(f + m_count, s, t);
-        if (std::abs(next - g) <= 1e-14 * (g + next)) {
+        if (std::abs(next - g) <= 1e-11 * (g + next)) {
           break;
         }
         g = next;

@@ -14,7 +14,7 @@
 // reported apart.
 //
 // The points are the corners and the middles of the sides of triangles over
-// the measured faces, halved until no side is longer than `spacing` and
+// the measured faces, their sides halved until none is longer than `spacing` and
 // the distance at each middle is within `accuracy` of the mean of its two
 // ends. So a feature narrower than `spacing` may be missed, and a value
 // between the points is known within about `accuracy`; both are reported,
