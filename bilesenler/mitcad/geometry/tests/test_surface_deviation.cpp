@@ -8,14 +8,20 @@
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRep_Builder.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -25,9 +31,11 @@
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_SphericalSurface.hxx>
 #include <Geom_SurfaceOfRevolution.hxx>
+#include <TopExp_Explorer.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
 
 #include "mitcad/geometry/input_check.hpp"
@@ -419,6 +427,67 @@ void test_a_creased_spline_face() {
   CHECK(off < 1e-7);
 }
 
+void test_round_the_centres_of_spline_walls() {
+  // A wavy tube, its spline wall with creases across it: all round, the
+  // wall lies about equally far and slopes nowhere to a level place.
+  BRepOffsetAPI_ThruSections loft(true, false);
+  for (int k = 0; k < 5; ++k) {
+    BRepBuilderAPI_MakeWire wire;
+    const gp_Ax2 at(gp_Pnt(2.0 * std::sin(k + 1.0), 0.7 * k, 12.0 * k), gp_Dir(0.1 * k, 0, 1));
+    wire.Add(BRepBuilderAPI_MakeEdge(gp_Circ(at, 14.0 + 4.0 * std::sin(1.7 * k + 1.0))).Edge());
+    loft.AddWire(wire.Wire());
+  }
+  loft.Build();
+  // A spline cylinder with a corner cut away: seen from its axis it is
+  // equally far all round, also where it is no longer there.
+  const TopoDS_Shape cut = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(20.0, 40.0).Shape(),
+                                           BRepPrimAPI_MakeBox(gp_Pnt(3, -30, 10), 30.0, 60.0, 40.0).Shape())
+                               .Shape();
+  const TopoDS_Shape spline = BRepBuilderAPI_NurbsConvert(cut, true).Shape();
+  const auto start = std::chrono::steady_clock::now();
+  SurfaceDeviationOptions options;
+  options.accuracy = 0.05;
+  options.spacing = 2.5;
+  double off = 0.0;
+  const auto told = [&off](const gp_Pnt& p, double value, const TopoDS_Shape& faces) {
+    const BRepExtrema_DistShapeShape exact(BRepBuilderAPI_MakeVertex(p).Vertex(), faces);
+    CHECK(exact.IsDone());
+    off = std::max(off, std::abs(std::abs(value) - exact.Value()));
+  };
+  const auto skin = [](const TopoDS_Shape& solid) {
+    TopoDS_Compound out;
+    BRep_Builder().MakeCompound(out);
+    for (TopExp_Explorer face(solid, TopAbs_FACE); face.More(); face.Next()) {
+      BRep_Builder().Add(out, face.Current());
+    }
+    return out;
+  };
+  const SurfaceDeviation d =
+      geo::surface_deviation(ball(gp_Pnt(12, 10, 14), 18.0), {}, shape(loft.Shape()), {}, gp_Trsf(), options);
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  for (std::size_t i = 0; i < d.points.size(); i += 97) {
+    told(d.points[i], d.values[i], skin(loft.Shape()));
+  }
+  show("a wavy tube", d, off);
+  std::printf("  %.1f s\n", seconds);
+  CHECK(d.complete);
+  CHECK(off < 1e-6);
+  const geo::Shape cylinder = shape(spline);
+  const geo::detail::NearestOnFaces nearest(cylinder, {}, TopLoc_Location());
+  off = 0.0;
+  for (int i = 0; i <= 40; ++i) {
+    for (const double x : {0.0, 1e-7, 1e-3, -2.0}) {
+      const gp_Pnt p(x, 0, i);
+      told(p, nearest.to(p).distance, skin(cut));
+    }
+  }
+  std::printf("  on a cut cylinder's axis: off by %.2g\n", off);
+  CHECK(off < 1e-6);
+  // Far over the time it takes: endless before the sides were searched as
+  // curves.
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < 120.0);
+}
+
 void test_two_thousand_faces() {
   // Prisms of 2000 sides round one another: the flat sides alike, 1 mm
   // apart; each point against every side.
@@ -485,6 +554,7 @@ MITCAD_BUNDLED_TEST(surface_deviation) {
   RUN(test_flush_ends_of_round_bodies);
   RUN(test_a_creased_spline_face);
   RUN(test_many_faces);
+  RUN(test_round_the_centres_of_spline_walls);
   RUN(test_two_thousand_faces);
   RUN(test_refusals_and_limits);
 #undef RUN

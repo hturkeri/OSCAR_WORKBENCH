@@ -247,6 +247,26 @@ void cone_parameters(const gp_Cone& cone, const gp_Pnt& p, double& u, double& v)
   }
 }
 
+// The patch's four sides as curves.
+void take_sides(const Geom_BezierSurface& made, BezierPatch& patch) {
+  for (const bool along_u : {true, false}) {
+    const int count = along_u ? made.NbUPoles() : made.NbVPoles();
+    const int across = along_u ? made.NbVPoles() : made.NbUPoles();
+    for (const bool end : {false, true}) {
+      const int row = end ? across : 1;
+      std::vector<gp_Pnt> poles;
+      std::vector<double> weights;
+      for (int k = 1; k <= count; ++k) {
+        poles.push_back(along_u ? made.Pole(k, row) : made.Pole(row, k));
+        weights.push_back(along_u ? made.Weight(k, row) : made.Weight(row, k));
+      }
+      BezierPatch curve(count - 1, 0, poles, weights);
+      curve.u = along_u ? patch.u : patch.v;
+      patch.creases.push_back({std::move(curve), along_u, (along_u ? patch.v : patch.u)[end ? 1 : 0]});
+    }
+  }
+}
+
 // Whether the normals of two neighbouring patches differ along a side they
 // share.
 bool has_crease(const NCollection_Array2<occ::handle<Geom_BezierSurface>>& patch) {
@@ -467,7 +487,9 @@ void NearestOnFaces::Data::take_patches(std::size_t f, std::vector<Box>& boxes) 
       BezierPatch taken(made.UDegree(), made.VDegree(), poles, weights);
       taken.u = {u(i), u(i + 1)};
       taken.v = {v(j), v(j + 1)};
-      taken.creased = creased[f];
+      if (creased[f]) {
+        take_sides(made, taken);
+      }
       if (!exact) {
         // How far the pieces run beside the surface, with a margin.
         constexpr int kPlaces = 4;

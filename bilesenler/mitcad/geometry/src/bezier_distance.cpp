@@ -352,16 +352,7 @@ private:
         take(window, f[0] / weight(f, 0) <= f[m_count - 1] / weight(f, m_count - 1) ? 0.0 : 1.0, 0.0, false);
         return;
       }
-      if (!m_patch.creased) {
-        return;
-      }
-      for (const int i : {0, m_nu}) {
-        for (const int j : {0, m_nv}) {
-          if (f[at(i, j)] < m_feet.limit() * m_feet.limit() * weight(f, at(i, j))) {
-            take(window, i > 0 ? 1.0 : 0.0, j > 0 ? 1.0 : 0.0, false);
-          }
-        }
-      }
+      return;
     }
     if (upper.convex && lower.convex) {
       double s = 0.5;
@@ -379,9 +370,15 @@ private:
         }
         g = next;
       }
-      if (level || m_patch.creased || m_nv == 0) {
+      if (level || m_nv == 0) {
         take(window, s, t, level);
       }
+      return;
+    }
+    // Everywhere as far (round a centre): any place tells it, and where the
+    // face ends inside the part, its edge does.
+    if (std::sqrt(to) - std::sqrt(from) <= kSame) {
+      take(window, 0.5, m_nv > 0 ? 0.5 : 0.0, true);
       return;
     }
     if (depth >= kDeepest) {
@@ -467,6 +464,30 @@ private:
   std::vector<double> m_net;
 };
 
-void search_patch(const BezierPatch& patch, const gp_Pnt& p, PatchFeet& feet) { PatchSearch(patch, p, feet); }
+namespace {
+
+// The feet on a side of a patch as feet of the patch.
+class SideFeet final : public PatchFeet {
+public:
+  SideFeet(const BezierPatch::Side& side, PatchFeet& feet) : m_side(side), m_feet(feet) {}
+  double limit() const override { return m_feet.limit(); }
+  void take(double t, double, bool) override {
+    m_side.along_u ? m_feet.take(t, m_side.at, false) : m_feet.take(m_side.at, t, false);
+  }
+
+private:
+  const BezierPatch::Side& m_side;
+  PatchFeet& m_feet;
+};
+
+} // namespace
+
+void search_patch(const BezierPatch& patch, const gp_Pnt& p, PatchFeet& feet) {
+  for (const BezierPatch::Side& side : patch.creases) {
+    SideFeet on_side(side, feet);
+    PatchSearch(side.curve, p, on_side);
+  }
+  PatchSearch(patch, p, feet);
+}
 
 } // namespace mitcad::geometry::detail

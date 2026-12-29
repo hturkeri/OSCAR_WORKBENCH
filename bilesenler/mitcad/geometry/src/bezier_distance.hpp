@@ -30,9 +30,11 @@ struct BezierPatch {
   // Its poles' box.
   std::array<double, 3> low{};
   std::array<double, 3> high{};
-  // A crease (a knot without a common tangent) may lie at its sides: the
-  // nearest place there need not be a level one.
-  bool creased = false;
+  // Its sides as curves, where a crease (a knot without a common tangent)
+  // may lie on them: the nearest place there need not be a level one. In
+  // the patch's own parameters, the side's as u.
+  struct Side;
+  std::vector<Side> creases;
 
   // From poles and weights, u after v: pole (i, j) at i * (v_degree + 1) + j.
   BezierPatch(int u_degree, int v_degree, const std::vector<gp_Pnt>& poles, const std::vector<double>& weights);
@@ -46,6 +48,12 @@ private:
   std::vector<double> m_square;
   std::vector<gp_XYZ> m_mixed;
   std::vector<double> m_weight;
+};
+
+struct BezierPatch::Side {
+  BezierPatch curve;
+  bool along_u = false; // u runs along it
+  double at = 0.0;      // the other parameter
 };
 
 // What a search asks and tells.
