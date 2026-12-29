@@ -492,6 +492,8 @@ void inspectionTests() {
   addSurfaceOverlay(surfaceOverlayJson(lit, lit, QStringLiteral("Highlight1")), colors, stripes);
   CHECK(stripes.zebra[0].size() == 18 && stripes.zebra[1].size() == 9 && stripes.isoLines.size() == 1);
   CHECK(stripes.legend.size() == 3);
+  // Before the bands, which are drawn 0.05 mm off the face.
+  CHECK(stripes.isoLines.size() == 1 && stripes.isoLines[0][2] > 0.05F);
 }
 
 } // namespace
