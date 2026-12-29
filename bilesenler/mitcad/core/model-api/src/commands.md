@@ -46385,7 +46385,10 @@ large or too small; a ball that does not fit into a hollow of a face, or
 passes over an edge where two faces of a chain meet at an angle; a path
 that turns more tightly than the ball is round, over which the blend would
 pass through itself (round the narrow ends where a pipe leans through a
-plane); faces that meet at less than 0.09 degrees; faces of
+plane); two parts of the blend that pass through each other, as in a narrow
+neck; faces that meet at less than 0.09 degrees; a trim whose border cannot
+be laid on the faces within 0.005 mm, as at times round a freeform face that
+closes on itself (without `trim` the blend is made); faces of
 one body that would need the ball on their front and on their back; a trim
 of a solid, or where the blend does not reach across the faces; the same
 face on both sides.
@@ -46439,7 +46442,10 @@ Refused in words, with the place: a deformation that folds the body or
 turns it inside out (too tight a bend, a pull too steep for its radius: a
 `smooth` one along a face folds past the radius / 1.875); parts of the body
 that come to pass through each other (the straight ends beside a bend of 270
-degrees; where a body is too large to tell, a warning says so);
+degrees, two fins close together; points that lay less than 0.01 mm apart,
+or less than twenty times what the faces are off each other, are not looked
+at, nor crossings less deep than about a thousandth of the body's size;
+where a body is too large to tell, a warning says so);
 one no face follows within 0.001 mm; a bend of a full turn or more; a
 `toward` along the axis; a range that does not reach the body.
 
