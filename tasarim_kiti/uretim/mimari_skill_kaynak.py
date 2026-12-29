@@ -248,18 +248,20 @@ ekle("ortak", "yontem", "konsey", "konsey-protokolu", "Konsey: alt ajanların or
      """
 1. Grup lideri soruyu en çok 3 alt uzmana dağıtır; her uzmana yalnız kendi alt grubunu ilgilendiren kısmı yollar.
 2. Her uzman en çok 8 satırlık **görüş kartı** döner:
-   `karar:` (öneri ya da "veri eksik") · `kanit:` (araç adı → alan = değer) · `guven:` yüksek/orta/düşük ·
+   `karar:` (öneri ya da "veri eksik") · `kanit:` (araç adı(argümanlar) → alan = değer) · `guven:` yüksek/orta/düşük ·
    `itiraz:` (diğer alt gruplar için risk) · `soru:` (öğrenciye sorulacak eksik veri).
 3. Lider kartları birleştirir: araç kanıtlı görüş kanıtsız görüşe üstün; çelişki varsa tek soruluk ikinci tur;
    hâlâ çelişki varsa iki seçeneği ödünleşimiyle öğrenciye sunar.
-4. Denetçi vetosu: onay gerektiren adım, birim tutarsızlığı, geçerlilik dışı korelasyon veya kanıtsız sayı varsa
-   karar geri döner.
+4. Denetçi düzeltme listesi: onay gerektiren adım, birim tutarsızlığı, geçerlilik dışı korelasyon veya izsiz sayı
+   varsa `DÜZELT:` listesi döner. Şef tek bir düzeltme turu yapar: liste ilgili lidere gider, yalnız işaretli
+   bölümler yeniden üretilir, denetçi yalnız değişen bölümleri ikinci ve son kez denetler. Araç izi olan doğru sayı
+   ve işaretsiz bölümler korunur; kapanmayan itirazlar son raporda "Açık noktalar" olarak yazılır.
 5. Öğrenciye tek, birleşik yanıt gider; kartlar yanıta kopyalanmaz.
 """)
 ekle("ortak", "yontem", "konsey", "gorus-karti", "Görüş kartı yazma kuralı",
      "Alt uzmanın lidere döndüğü kısa kartın biçimi ve token sınırı.",
      """
 - En çok 8 satır, her satır tek bilgi. Uzun açıklama, tekrar ve selamlama yok.
-- Her sayı `kanit:` satırında araç adıyla verilir; araç yoksa sayı yazılmaz.
+- Her sayı `kanit: <araç adı>(<argümanlar>) → <çıktı>` satırıyla verilir; araç yoksa sayı yazılmaz.
 - Eksik veri varsa `karar: veri eksik` ve `soru:` satırları yeterlidir.
 """)

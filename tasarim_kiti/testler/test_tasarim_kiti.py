@@ -121,8 +121,20 @@ class Ajanlar(unittest.TestCase):
         """Luna turu: denetçi bağlamda yazan enjektör sayısını 'eksik' sayıp veto etti."""
         m = self.kur.AJANLAR["denetci"]["metin"]
         self.assertIn("bağlam/ister", m)
-        self.assertIn("yalnız ona bağlı sayıyı engeller", m)
+        self.assertIn("ona bağlı sayıyı engeller", m)
         self.assertIn("Eksik girdi yalnız kendisine bağlı sayıyı", self.kur.SORU_KURALI)
+
+    def test_denetci_duzeltme_listesi_doner(self):
+        """Luna turu: veto doğru sayıları geri çektirdi; denetçi düzeltme listesi dönmeli, şef bir tur düzeltmeli."""
+        A = self.kur.AJANLAR
+        self.assertIn("'DÜZELT:'", A["denetci"]["metin"])
+        self.assertIn("yuvarlama farkı", A["denetci"]["metin"])
+        self.assertIn("yanma-hesap", A["denetci"]["mcp"])
+        self.assertIn("tek bir düzeltme turu", A["sef"]["metin"])
+        self.assertIn("ikinci kez", A["sef"]["metin"])
+        self.assertIn("üçüncü tur yok", A["sef"]["metin"])
+        self.assertIn("İkinci denetimde yalnız değişen bölümlere", A["denetci"]["metin"])
+        self.assertIn("kanit: <araç adı>(<argümanlar>) → <çıktı>", A["lider-tasarim"]["metin"])
 
     def test_lider_araci_yok_diye_durmaz(self):
         """3. denemede lider, tüm ajanlara eklenen 'araç listende yoksa DUR' kuralı yüzünden devretmedi."""

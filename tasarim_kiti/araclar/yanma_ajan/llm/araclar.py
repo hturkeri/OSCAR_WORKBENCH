@@ -271,9 +271,9 @@ def delik_alanlari(model: str = "R02", x_birincil_mm: float = 40.5, x_ikincil_mm
             roller[rol] += alan
         satir.append({"ad": r["ad"], "x_mm": r["x_mm"], "d_mm": r["d_mm"], "N": r["N"], "rol": rol,
                       "alan_mm2": round(alan, 2), "toplama_dahil": dahil})
-    haric = sum(r["alan_mm2"] for r in satir if r["toplama_dahil"] and not
-                any(n.startswith(r["ad"] + " deseni") for n in notlar))
-    if bastirilmis_dahil and haric != round(toplam, 2):
+    haric = sum(r["N"] * math.pi * r["d_mm"] ** 2 / 4 for r in satir
+                if not any(n.startswith(r["ad"] + " deseni") for n in notlar))
+    if bastirilmis_dahil and round(haric, 2) != round(toplam, 2):
         notlar.insert(0, f"UYARI: bastırılmış desenler toplama katıldı; model bu delikleri içermiyor. Modeldeki "
                          f"(bastırılmış hariç) toplam {haric:.2f} mm²; geometri için o değeri kullan.")
     return {"model": y.name, "siralar": satir, "toplam_alan_mm2": round(toplam, 2),
