@@ -93,6 +93,12 @@ class Ajanlar(unittest.TestCase):
             d = _j.loads((Path(t) / "opencode.json").read_text(encoding="utf-8"))
             self.assertEqual(d["provider"]["vllm"]["options"]["apiKey"], "{env:VLLM_API_KEY}")
 
+    def test_eksik_veri_kurali_arac_ciktisini_sormaz(self):
+        """3. ödev denemesinde ajan delik çapı, H_t, yakıt gibi araç çıktılarını 'eksik' sayıp durdu."""
+        m = next((KIT / "skills").rglob("or-y-eksik-veri-tumu/SKILL.md")).read_text(encoding="utf-8")
+        self.assertIn("Araçla sentez", m)
+        self.assertIn("çıktısı ya da kendi varsayımıdır", m)
+
     def test_ister_dosyalari_bilgi_dizinine_girer(self):
         with tempfile.TemporaryDirectory() as t:
             self.kur.bilgi_topla(Path(t), None, None)

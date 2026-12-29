@@ -15,6 +15,7 @@ madde madde listele, her birinin neden gerektiğini bir cümleyle söyle ve dur.
 | İstek türü | Zorunlu girdiler |
 |---|---|
 | Sıfırdan boyutlandırma | P3, T3, hava debisi, yakıt tipi ve FAR/T4, izin verilen ΔP3-4/P3, zarf (yarıçaplar, boy), tasarım dışı noktalar |
+| Araçla sentez (`ters_akis_tasarla`, `yanma_odasi_tasarla`, `aerojet_ister_analiz`) | Yalnız aracın zorunlu argümanları: hava debisi, P3, T3, T4, ΔP3-4/P3 (AeroJET'te değişen ister). Yakıt (Jet-A), zarf ölçeklemesi, H_t/R_c oranları, hava dağılımı, delik çap/sayı/Cd ve soğutma payı aracın **çıktısı ya da kendi varsayımıdır**: bunları sorma, araç çıktısındaki `varsayimlar` listesini rapora yaz |
 | Yalnız güç + T4 verilmiş (ör. shp, itki) | Yukarıdakiler; güçten hava debisi/P3/T3 türetilmez (çevrim verisi gerekir) |
 | İrtifa / yeniden ateşleme | Yel değirmeni (windmilling) P3, T3, debi; yakıt sıcaklığı; atomizör ve o debideki SMD; PZ hacmi ve hava payı; ateşleyici enerjisi/konumu. ISA ortamı araçla hesaplanabilir, oda girişi hesaplanamaz |
 | LBO / sönme teşhisi | Sönmenin olduğu nokta (P3, T3, debi, FAR, geçici rejim izi), hedef LBO FAR, PZ hava payı/hacmi, swirl sayısı, atomizör tipi ve SMD, yakıt kontrol sisteminin yavaşlama programı |
