@@ -317,6 +317,27 @@ fn the_deviation_and_its_bands() {
             .collect::<Vec<_>>()
     );
     assert!(answer["bodies"][0].get("mesh").is_none());
+    // The same thresholds, the tolerance and a band changed over: each body's
+    // share within the tolerance is worked out for the one asked, not kept
+    // from before. At exactly the tolerance the deviation is within it.
+    for (tolerance, band, within) in [(2.0, 0.5, 1.0), (0.5, 2.0, 0.0), (1.0, 0.5, 1.0)] {
+        let answer = query(
+            &doc,
+            json!({"query": "surface_deviation", "faces": [top()], "against": "F4.b0",
+                   "tolerance": tolerance, "bands": [band], "accuracy": 0.01}),
+        );
+        close(&answer["within"], within);
+        close(&answer["bodies"][0]["within"], within);
+    }
+    // A body that is gone is said without its id.
+    let gone = query(
+        &doc,
+        json!({"query": "surface_deviation", "faces": [top()], "against": "F9.b0"}),
+    );
+    assert_eq!(
+        gone["error"],
+        "the body measured against does not exist at the timeline marker"
+    );
     // The kept analysis answers the same, with its mesh.
     let def = json!({"type": "surface_deviation", "bodies": [], "faces": [top()], "against": "F4.b0",
                      "tolerance": 2.0});

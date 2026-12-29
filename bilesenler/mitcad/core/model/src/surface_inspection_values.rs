@@ -247,8 +247,12 @@ pub struct DeviationBand {
     pub area: f64,
 }
 
+/// A deviation within this of a threshold (mm) lies at it.
+const AT_THRESHOLD: f64 = 1e-9;
+
 /// The areas of the bands the thresholds part the deviation into, either
-/// way: from below the largest to above it.
+/// way: from below the largest to above it. A deviation at a threshold
+/// belongs to the band on the side of zero, above and below alike.
 pub fn deviation_bands(found: &SurfaceDeviation, thresholds: &[f64]) -> Vec<DeviationBand> {
     let mut borders: Vec<f64> = thresholds.iter().rev().map(|t| -t).collect();
     borders.extend(thresholds);
@@ -286,7 +290,9 @@ pub fn deviation_bands(found: &SurfaceDeviation, thresholds: &[f64]) -> Vec<Devi
         };
         let mut before = 0.0;
         for band in &mut bands {
-            let upto = band.to.map_or(1.0, under);
+            let upto = band
+                .to
+                .map_or(1.0, |v| under(v + AT_THRESHOLD.copysign(v)));
             band.area += area * (upto - before);
             before = upto;
         }
@@ -404,13 +410,23 @@ mod tests {
         }
         assert_eq!((bands[0].from, bands[0].to), (None, Some(-1.1)));
         assert_eq!((bands[2].from, bands[2].to), (Some(-0.3), Some(0.3)));
-        // Level: whole in the middle band, or on the far side.
+        // Level: whole in one band.
         let level = SurfaceDeviation {
             values: vec![Some(0.5); found.points.len()],
             ..found.clone()
         };
         let bands = deviation_bands(&level, &[0.3, 1.1]);
         assert!((bands[3].area - 1600.0).abs() < CLOSE, "{bands:?}");
+        // Exactly at a threshold, above or below (rounding too): in the
+        // band on the side of zero.
+        for (value, band) in [(0.3, 2), (-0.3, 2), (1.1, 3), (-1.1, 1), (-0.300_000_000_000_01, 2)] {
+            let at = SurfaceDeviation {
+                values: vec![Some(value); found.points.len()],
+                ..found.clone()
+            };
+            let bands = deviation_bands(&at, &[0.3, 1.1]);
+            assert!((bands[band].area - 1600.0).abs() < CLOSE, "{value}: {bands:?}");
+        }
         // Triangles with a corner past an open border are left out.
         let mut past = found;
         past.values[0] = None;

@@ -226,7 +226,8 @@ fn highlight<K: Kernel>(
     let width = a.width.unwrap_or(0.5 * spacing);
     if width >= spacing {
         return Err(Stop::Failed(ApiError(format!(
-            "the band width must be less than the spacing, which is {spacing} here"
+            "the band width must be less than the spacing, which is {} here",
+            (spacing * 1e6).round() / 1e6
         ))));
     }
     let row = LightRow {
@@ -557,6 +558,7 @@ fn deviation<K: Kernel>(
     tolerance: &MeshTolerance,
     geometry: bool,
 ) -> Result<Value, Stop> {
+    doc.surface_deviation_check(a).map_err(Stop::Refused)?;
     let reference = doc.print_bodies(&[a.against]).map_err(Stop::Refused)?;
     let reference: &PrintBody<'_, K::Shape> = reference
         .first()
@@ -569,6 +571,15 @@ fn deviation<K: Kernel>(
             reference_faces.push(face.clone());
         }
     }
+    // Said of the body it is about, not of the one measured.
+    for face in &reference_faces {
+        if matches!(doc.kernel().count_faces(reference.shape, face), Ok(0)) {
+            return Err(Stop::Refused(format!(
+                "{}: a face measured against is not on the body",
+                reference.name
+            )));
+        }
+    }
     let accuracy = a.accuracy_used();
     let thresholds = a.thresholds();
     let settings = json!({
@@ -579,6 +590,9 @@ fn deviation<K: Kernel>(
         "spacing": a.spacing,
         "accuracy": accuracy,
         "thresholds": thresholds,
+        // Which of the thresholds it is: the same ones may be another
+        // tolerance with other bands.
+        "tolerance": a.tolerance,
     });
     let mut results = Vec::with_capacity(bodies.len());
     for (body, faces) in bodies {
@@ -600,7 +614,15 @@ fn deviation<K: Kernel>(
                 let found = doc
                     .kernel()
                     .surface_deviation(body.shape, faces, reference.shape, &spec)
-                    .map_err(|e| format!("{}: {e}", body.name))?;
+                    .map_err(|e| {
+                        let error = e.to_string();
+                        let about = if error.contains("measured against") {
+                            &reference.name
+                        } else {
+                            &body.name
+                        };
+                        format!("{about}: {error}")
+                    })?;
                 let bands: Vec<Value> = deviation_bands(&found, &thresholds)
                     .iter()
                     .map(|b| json!({"from": b.from, "to": b.to, "area": b.area}))

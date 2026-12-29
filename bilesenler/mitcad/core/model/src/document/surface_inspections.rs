@@ -326,10 +326,9 @@ impl<K: Kernel> Document<K> {
     pub fn surface_deviation_check(&self, a: &SurfaceDeviationAnalysis) -> Result<(), String> {
         self.surface_targets(&a.bodies, &a.faces)?;
         if self.body_shape(a.against).is_none() {
-            return Err(format!(
-                "body {} does not exist at the timeline marker",
-                a.against
-            ));
+            return Err(
+                "the body measured against does not exist at the timeline marker".to_owned(),
+            );
         }
         Ok(())
     }
