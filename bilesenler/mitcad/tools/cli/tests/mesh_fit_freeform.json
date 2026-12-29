@@ -64,5 +64,16 @@
   {"expect": {"command": {"cmd": "add_feature", "def": {"type": "mesh_fit_surface", "body": "F20.b0", "surface": "bspline", "tolerance": "within", "refine": true}},
     "error_contains": "open at two ends"}},
   {"expect": {"command": {"cmd": "add_feature", "def": {"type": "mesh_fit_surface", "body": "F9.b0", "surface": "cylinder", "tolerance": "within", "refine": true}},
-    "error_contains": "are settings of a B-spline surface"}}
+    "error_contains": "are settings of a B-spline surface"}},
+
+  {"comment": "Sketch5 (F21) and Extrude4 (F22): a long strip, a line of 200 extruded by 10, 2000 mm2; its mesh Base5 (F23) trimmed (F24) to a border that keeps the four corners."},
+  {"cmd": "sketch.create"},
+  {"cmd": "sketch.add_line", "sketch": "F21", "start": [0, 200], "end": [200, 200]},
+  {"cmd": "add_feature", "def": {"type": "extrude", "curves": {"sketch": "F21", "curves": ["c1"]},
+    "extent": {"type": "distance", "distance": 10}, "operation": "new_body", "surface": true}},
+  {"cmd": "export", "path": "strip.stl", "bodies": ["F22.b0"], "refinement": {"deviation": 0.002, "angle": 0.1, "max_edge": 1}},
+  {"cmd": "import_file", "path": "strip.stl"},
+  {"cmd": "add_feature", "def": {"type": "mesh_fit_surface", "body": "F23.b0", "surface": "bspline", "tolerance": "within", "trim": true}},
+  {"expect": {"feature": "F24", "status": "ok"}},
+  {"expect": {"body": "F24.b0", "faces": 1, "edges": 4, "area": 2000, "min": [0, 200, 0], "max": [200, 200, 10], "tolerance": 1e-4}}
 ]

@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MIT
+//! Single vertices that stand far out of the mesh round them (a scanner's
+//! stray points): found before the fit, put back among their neighbours for
+//! it and told.
+
+use mitcad_vec3::{add_scaled, dot, norm, sub, unit};
+
+use super::super::{Point, scatter, symmetric_eigen};
+use super::map::{Sheet, neighbours};
+
+/// The vertices left out of a fit.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Strays {
+    pub vertices: Vec<u32>,
+    /// How far the farthest lies out of the mesh round it (mm).
+    pub farthest: f64,
+}
+
+/// How many times farther from the plane of the vertices round it than
+/// those lie themselves a stray one is.
+const FAR: f64 = 8.0;
+
+/// Finds the vertices farther out than `least` (mm) and moves them to where
+/// their neighbours tell the mesh is. None when they are more than stray
+/// ones.
+pub(super) fn put_back(sheet: &Sheet, points: &mut [Point], least: f64) -> Strays {
+    let mut out = Strays::default();
+    if points.len() < 25 {
+        return out;
+    }
+    let around = neighbours(points.len(), &sheet.triangles);
+    for v in 0..points.len() {
+        // Cheap first: a vertex within reach of its neighbours' middle is
+        // none.
+        let mut middle = [0.0; 3];
+        for &w in &around[v] {
+            middle = add_scaled(middle, points[w as usize], 1.0 / around[v].len() as f64);
+        }
+        if norm(sub(points[v], middle)) <= least {
+            continue;
+        }
+        let mut ring = vec![v as u32];
+        let mut from = 0;
+        for round in 0..3 {
+            if round == 2 && ring.len() > 8 {
+                break;
+            }
+            let to = ring.len();
+            for k in from..to {
+                for &w in &around[ring[k] as usize] {
+                    if !ring.contains(&w) {
+                        ring.push(w);
+                    }
+                }
+            }
+            from = to;
+        }
+        if ring.len() < 7 {
+            continue;
+        }
+        let places: Vec<Point> = ring[1..].iter().map(|&w| points[w as usize]).collect();
+        let (mean, m) = scatter(&places);
+        let (values, vectors) = symmetric_eigen(m);
+        // Vertices along a line have no plane.
+        if values[1] <= 1e-3 * values[2] {
+            continue;
+        }
+        let off = |p: Point| dot(sub(p, mean), vectors[0]);
+        let sum: f64 = places.iter().map(|p| off(*p).powi(2)).sum();
+        let far = off(points[v]).abs();
+        if far > least && far > FAR * (sum / places.len() as f64).sqrt() {
+            out.vertices.push(v as u32);
+            out.farthest = out.farthest.max(far);
+        }
+    }
+    if 50 * out.vertices.len() > points.len() {
+        return Strays::default();
+    }
+    let mut next = vec![None; points.len()];
+    let mut last = vec![None; points.len()];
+    for lp in &sheet.loops {
+        for (i, &v) in lp.iter().enumerate() {
+            let w = lp[(i + 1) % lp.len()];
+            next[v as usize] = Some(w);
+            last[w as usize] = Some(v);
+        }
+    }
+    for &v in &out.vertices {
+        let v = v as usize;
+        let middle = |of: &[u32]| {
+            of.iter().fold([0.0; 3], |sum, &w| {
+                add_scaled(sum, points[w as usize], 1.0 / of.len() as f64)
+            })
+        };
+        let place = if let (Some(a), Some(b)) = (last[v], next[v]) {
+            // On the border: between its neighbours along it, or, where the
+            // border turns a corner, across from the vertex inside.
+            let mut inner: Vec<u32> = around[v]
+                .iter()
+                .copied()
+                .filter(|w| ![a, b].contains(w))
+                .collect();
+            if inner.is_empty() {
+                inner = around[a as usize]
+                    .iter()
+                    .copied()
+                    .filter(|w| *w as usize != v && around[b as usize].contains(w))
+                    .collect();
+            }
+            let straight = middle(&[a, b]);
+            let along = |from: u32, to: u32| {
+                unit(sub(points[to as usize], points[from as usize])).unwrap_or([0.0; 3])
+            };
+            let before = last[a as usize].map_or([0.0; 3], |w| along(w, a));
+            let after = next[b as usize].map_or([0.0; 3], |w| along(b, w));
+            if inner.is_empty() || dot(before, after) > 0.7 {
+                straight
+            } else {
+                sub(add_scaled(straight, straight, 1.0), middle(&inner))
+            }
+        } else {
+            middle(&around[v])
+        };
+        points[v] = place;
+    }
+    out
+}
+
+impl Strays {
+    /// What was left out, in words; None when nothing was.
+    pub fn describe(&self) -> Option<String> {
+        let farthest = super::rounded(self.farthest);
+        match self.vertices.len() {
+            0 => None,
+            1 => Some(format!(
+                "1 point of the mesh stands {farthest} mm out of the mesh round it; the surface \
+                 is fitted without it"
+            )),
+            count => Some(format!(
+                "{count} single points of the mesh stand up to {farthest} mm out of the mesh round \
+                 them; the surface is fitted without them"
+            )),
+        }
+    }
+}

@@ -23065,6 +23065,14 @@ The timeline tells the largest, the mean and the RMS distance of the
 mesh's points from the surface. If the largest is more than the tolerance,
 the surface is still made, with a warning that says what stopped it: the
 noise, too few points in the mesh, or the most control points reached.
+Single points that stand far out of the scan are left out of the fit; a
+warning tells how many and how far out they are.
+
+A warning also tells when the surface ripples. This happens with few control
+points one way and many the other: choose numbers nearer each other. A
+surface that would pass through itself is refused. Often it only does so
+where it goes on past the region, for example at the slit of a tube: then
+turn on **Trim to Border**, or lay the region flat over **Its Triangles**.
 
 A region that cannot be laid flat is refused: a closed one, a tube open at
 both ends, one with a handle, or one in several pieces. Split it with

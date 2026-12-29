@@ -998,7 +998,8 @@ CommandDef meshFitSurfaceCommand(const CommandContext& context) {
       if (!base.isEmpty() && base != QStringLiteral("auto")) {
         result.def.insert(QStringLiteral("base"), base);
       }
-      if (state.value(QStringLiteral("smoothing")) != 1.0) {
+      // An expression whose value is 1 now may change.
+      if (state.expression(QStringLiteral("smoothing")).trimmed() != QStringLiteral("1")) {
         result.def.insert(QStringLiteral("smoothing"), state.expression(QStringLiteral("smoothing")));
       }
       if (state.checked(QStringLiteral("trim"))) {

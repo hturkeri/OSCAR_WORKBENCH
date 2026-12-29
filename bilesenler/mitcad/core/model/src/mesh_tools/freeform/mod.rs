@@ -15,17 +15,26 @@
 //!    what is left is the mesh's noise: neighbouring vertices' distances no
 //!    longer go together and more control points no longer make them less.
 //! 4. On request the surface is trimmed to the region's border ([`border`]).
+//! 5. What is kept is searched for places where it passes through itself or
+//!    ripples ([`sound`]).
+//!
+//! Single vertices far out of the mesh round them are left out ([`stray`]).
 
 mod band;
 mod border;
 mod map;
 mod net;
+mod sound;
+mod stray;
 #[cfg(test)]
 mod tests;
 
-use mitcad_vec3::{dot, norm, sub};
+use mitcad_vec3::{cross, dot, norm, sub};
+
+use sound::Fault;
 
 pub use net::Net;
+pub use stray::Strays;
 
 use super::{Point, TriangleMesh, area_normal};
 use crate::boundary::{BoundaryBody, BoundaryCurve, BoundaryEdge, BoundaryFace, BoundarySurface};
@@ -112,6 +121,10 @@ pub struct Freeform {
     pub border: Option<Border>,
     /// Holes of the region the surface bridges.
     pub holes: usize,
+    /// Points of the mesh it was fitted without.
+    pub strays: Strays,
+    /// What else to know of it, in words: it ripples somewhere.
+    pub caution: Option<String>,
 }
 
 /// The curve a surface is trimmed by.
@@ -120,6 +133,18 @@ pub struct Border {
     body: BoundaryBody,
     /// The largest distance of a vertex of the region's border from it.
     pub deviation: f64,
+    miss: Miss,
+}
+
+/// What keeps a border's curve from its farthest vertex.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Miss {
+    /// The surface lies as far from the mesh.
+    Surface,
+    /// The vertices lie to either side of it, one after the other.
+    Jagged,
+    /// It does not follow the border as tightly as that turns.
+    Curve,
 }
 
 /// A region laid flat: a place in the plane (mm) for each vertex.
@@ -145,6 +170,9 @@ struct Cloud<'a> {
     points: &'a [Point],
     weights: Vec<f64>,
     edges: Vec<[u32; 2]>,
+    triangles: &'a [[u32; 3]],
+    /// The triangles' area.
+    area: f64,
     /// The border's vertices along the least or the greatest u or v that a
     /// vertex starts at: the vertex, 0 for u or 1 for v, and that value.
     ends: Vec<(u32, usize, f64)>,
@@ -172,8 +200,18 @@ impl Cloud<'_> {
     ) -> Option<State> {
         let mut best: Option<State> = None;
         let mut before = f64::INFINITY;
+        let mut calm = f64::INFINITY;
         for _ in 0..rounds {
             let net = net::fit(self.points, &uv, &self.weights, counts, self.smoothing)?;
+            // Vertices far from a surface with too few control points one
+            // way slide sideways to their nearest points, more than the
+            // control points the other way lie apart: the next surface
+            // follows them in ripples. The one before is the better one.
+            let spread = self.spread(&net, &uv);
+            if spread > 1.01 * calm.max(self.area) {
+                break;
+            }
+            calm = calm.min(spread);
             let mut largest: f64 = 0.0;
             let mut at = uv.clone();
             let signed: Vec<f64> = self
@@ -193,11 +231,23 @@ impl Cloud<'_> {
             let sum: f64 = signed.iter().map(|d| d * d).sum();
             // Where the vertices go for the next surface, which is to end
             // where the region does: those along an end of the parameters
-            // stay there and move along it, others do not reach it.
-            for (t, to) in uv.iter_mut().zip(&at) {
-                for k in 0..2 {
-                    if self.range[k][0] < to[k] && to[k] < self.range[k][1] {
-                        t[k] = to[k];
+            // stay there and move along it, others do not reach it. Near
+            // an end they slide the less the nearer they are to it, or they
+            // would crowd at the ones that stay, and the surface ripple.
+            for k in 0..2 {
+                let slid: f64 = uv
+                    .iter()
+                    .zip(&at)
+                    .map(|(t, to)| (to[k] - t[k]).powi(2))
+                    .sum();
+                let reach = 12.0 * (slid / uv.len() as f64).sqrt();
+                let [low, high] = self.range[k];
+                for (t, to) in uv.iter_mut().zip(&at) {
+                    let room = (t[k] - low).min(high - t[k]).max(0.0);
+                    let share = if room < reach { room / reach } else { 1.0 };
+                    let to = t[k] + share * (to[k] - t[k]);
+                    if low < to && to < high {
+                        t[k] = to;
                     }
                 }
             }
@@ -220,6 +270,19 @@ impl Cloud<'_> {
             before = sum;
         }
         best
+    }
+
+    /// The surface's area under the triangles.
+    fn spread(&self, net: &Net, uv: &[[f64; 2]]) -> f64 {
+        self.triangles
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|v| uv[v as usize]);
+                let double = map::turn([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+                let [_, du, dv] = net.at([0, 1].map(|k| (a[k] + b[k] + c[k]) / 3.0));
+                0.5 * double.abs() * norm(cross(du, dv))
+            })
+            .sum()
     }
 
     /// The control points the vertices hold (those of the knot spans that
@@ -258,7 +321,17 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
     if options.trim && sheet.pieces > 1 {
         return Err(map::in_pieces(sheet.pieces));
     }
-    let points = sheet.points(mesh);
+    let mut points = sheet.points(mesh);
+    let strays = stray::put_back(&sheet, &mut points, 3.0 * options.tolerance);
+    let mut even;
+    let mut mesh = mesh;
+    if !strays.vertices.is_empty() {
+        even = mesh.clone();
+        for &v in &strays.vertices {
+            even.vertices[sheet.vertex[v as usize] as usize] = points[v as usize];
+        }
+        mesh = &even;
+    }
     let laid = map::lay_flat(mesh, &sheet, options.base)?;
     let mut low = [f64::INFINITY; 2];
     let mut high = [f64::NEG_INFINITY; 2];
@@ -335,6 +408,12 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
         points: &points,
         weights,
         edges,
+        triangles: &sheet.triangles,
+        area: sheet
+            .triangles
+            .iter()
+            .map(|t| super::area(&t.map(|v| points[v as usize])))
+            .sum(),
         ends,
         range,
         smoothing: options.smoothing,
@@ -357,23 +436,43 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
     }
     // The distances themselves, each vertex at its nearest point.
     let mut distances = Vec::with_capacity(points.len());
-    for (p, t) in points.iter().zip(&mut state.uv) {
+    for (v, (p, t)) in points.iter().zip(&mut state.uv).enumerate() {
         let (to, d) = state.net.nearest(*p, *t, 25);
         *t = to;
-        distances.push(d);
+        if strays.vertices.binary_search(&(v as u32)).is_err() {
+            distances.push(d);
+        }
     }
-    let border = if options.trim {
-        Some(border::trimmed(
+    let (border, outline) = if options.trim {
+        let (border, outline) = border::trimmed(
             &state.net,
             &sheet,
             &points,
             &state.uv,
             size,
             options.tolerance,
-        )?)
+        )?;
+        (Some(border), Some(outline))
     } else {
-        None
+        (None, None)
     };
+    let mut caution = None;
+    if let Some(fault) = Fault::of(&state.net, outline.as_ref(), mesh) {
+        // Trimming is advised where it helps.
+        let trimmed = Options {
+            trim: true,
+            ..*options
+        };
+        let trim = !options.trim
+            && fit_freeform(mesh, &trimmed)
+                .is_ok_and(|f| fault == Fault::Crosses || f.caution.is_none());
+        let chosen = options.counts.is_some();
+        let words = fault.describe(trim, laid.base == Base::Mesh, chosen, mesh);
+        if fault.refused() {
+            return Err(words);
+        }
+        caution = Some(words);
+    }
     Ok(Freeform {
         net: state.net,
         base: laid.base,
@@ -381,6 +480,8 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
         stop,
         border,
         holes: sheet.loops.len().saturating_sub(1),
+        strays,
+        caution,
     })
 }
 
