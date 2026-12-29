@@ -68,9 +68,11 @@ pub struct MatchSurfaceDef<P = ParamId> {
     /// asked, or comes apart from its neighbours, is refused. Matches saved
     /// without it (designs made before the result was measured) keep such a
     /// face with a warning until they are edited; adding or editing a match
-    /// sets it (`Document::resolve`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub measured: bool,
+    /// sets it where it is left out (`Document::resolve`). An explicit
+    /// `false`, which the script exported from such a design adds it with,
+    /// stays until it is edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured: Option<bool>,
     #[serde(skip)]
     pub values: PhantomData<P>,
 }
@@ -187,7 +189,7 @@ impl<K: Kernel> Evaluate<K> for MatchSurfaceDef {
             openings: &face_openings,
             range: self.range,
             target_range: self.target_range,
-            keep_unmet: !self.measured,
+            keep_unmet: self.measured != Some(true),
         };
         let target = sheet_edges::resolve_chain(
             ctx,

@@ -11,6 +11,7 @@ use mitcad_model::ids::{BodyUid, FeatureUid};
 use mitcad_model::test_support::{Block, block, def, top_edge};
 use mitcad_model::testing::MockKernel;
 use mitcad_model::{Document, FeatureStatus};
+use mitcad_model_api::script_export::{export_script, round_trip, script_text};
 
 fn add(doc: &mut Document<MockKernel>, value: Value) -> FeatureUid {
     let uid = doc.add_feature(&def(value), None).unwrap().uid;
@@ -115,6 +116,34 @@ fn a_match_saved_before_it_was_measured_is_kept_until_it_is_edited() {
     old.edit_feature(uid, &def(value)).unwrap();
     assert_eq!(
         matches(&old).last().unwrap(),
+        &format!("match_surface({face} to 1 edges, 0 openings, g1)")
+    );
+}
+
+/// The script exported from such a design makes the match as it is there,
+/// with its warning; edited after the replay it is measured as any other.
+#[test]
+fn the_script_of_a_match_saved_before_it_was_measured_rebuilds_it() {
+    let (mut b, walls, face, top) = block_and_walls();
+    let value = json!({"type": "match_surface", "body": walls, "face": face, "target": b.body,
+                       "edges": [top], "continuity": "g1"});
+    let uid = add(&mut b.doc, value.clone());
+    let exported = export_script(&b.doc, None).unwrap();
+    assert!(script_text(&exported.script).contains(r#""measured":true"#));
+    let mut saved: Value = serde_json::from_str(&b.doc.to_json()).unwrap();
+    assert_eq!(strip_measured(&mut saved), 1);
+    let mut old = Document::from_json(&saved.to_string(), MockKernel::default()).unwrap();
+    old.recompute();
+    let mut replay = Document::new(MockKernel::default());
+    let found = round_trip(&old, &mut replay).unwrap();
+    assert_eq!(found.skipped, None);
+    let kept = format!("match_surface({face} kept where unmet to 1 edges, 0 openings, g1)");
+    assert_eq!(matches(&replay).last().unwrap(), &kept);
+    let mut unmeasured = value;
+    unmeasured["measured"] = json!(false);
+    replay.edit_feature(uid, &def(unmeasured)).unwrap();
+    assert_eq!(
+        matches(&replay).last().unwrap(),
         &format!("match_surface({face} to 1 edges, 0 openings, g1)")
     );
 }
