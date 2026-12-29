@@ -446,6 +446,8 @@ void test_the_nets_of_swept_and_offset_faces() {
     const g::ShapePtr lifted =
         g::edit_surface(*sheets[i], "", edit_of(*sheets[i], {move(net.u_count - 1, -1, gp_Vec(0, 0, 3))}));
     CHECK(valid(*lifted));
+    // Only the offset one had to be approached, which is told.
+    CHECK(lifted->infos().empty() == (i != 1));
     // The row across stays, so does the face there.
     const g::RebuiltSurface higher =
         g::rebuild_surface(*sheets[i], "", {}, BorderHold::Free, {});
