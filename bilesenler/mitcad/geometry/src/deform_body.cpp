@@ -1088,7 +1088,7 @@ private:
     }
     const double least = std::min(0.01 * m_map.size(), std::max(kLeastApart, 20.0 * off));
     const detail::CrossingSearch search =
-        detail::find_crossing(result, faces, least, 0.02 * m_map.smallest(), [&](const detail::OnFace& a, const detail::OnFace& b) {
+        detail::find_crossing(result, faces, least, 0.1 * m_map.smallest(), [&](const detail::OnFace& a, const detail::OnFace& b) {
           return before(a).Distance(before(b));
         });
     if (search.found) {

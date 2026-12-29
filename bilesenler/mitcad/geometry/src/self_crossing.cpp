@@ -23,7 +23,7 @@ namespace {
 
 // The triangles: a share of the shape's extent, and an angle.
 constexpr double kMeshShare = 1.0e-3;
-constexpr double kMeshFinest = 1.0e-5;
+constexpr double kMeshFinest = 1.0e-4;
 constexpr double kMeshAngle = 0.5;
 constexpr std::size_t kMostTriangles = 600000;
 // Crossings of triangles followed to the surfaces before the search ends.
