@@ -36,6 +36,7 @@
 #include <Geom_Surface.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
+#include <NCollection_DataMap.hxx>
 #include <NCollection_HArray1.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
@@ -507,6 +508,46 @@ std::vector<Section> roll(const Roller& roller, const Section& seed, double way,
   return path;
 }
 
+// Sections put between two that lie much farther apart than their
+// neighbours: a path that turns from a straight run into a tight arc is
+// walked in long steps, then in short ones, and a curve through such points
+// swings out beside the arc.
+void grade(const Roller& roller, std::vector<Section>& path) {
+  constexpr double kMost = 2.5;
+  for (int pass = 0; pass < 40; ++pass) {
+    std::vector<Section> graded;
+    bool added = false;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+      graded.push_back(path[i]);
+      if (i + 1 == path.size() || path.size() > 15000) {
+        continue;
+      }
+      const double here = reach(path[i], path[i + 1]);
+      double beside = here;
+      if (i > 0) {
+        beside = std::min(beside, reach(path[i - 1], path[i]));
+      }
+      if (i + 2 < path.size()) {
+        beside = std::min(beside, reach(path[i + 1], path[i + 2]));
+      }
+      if (here <= kMost * beside || here < 1.0e-6 * roller.size()) {
+        continue;
+      }
+      const gp_Vec way(path[i].centre, path[i + 1].centre);
+      const std::optional<Section> between =
+          roller.advance(path[i].centre.Translated(way * 0.5), gp_Dir(way), path[i].radius, path[i], false);
+      if (between && reach(path[i], *between) < 0.75 * here && reach(*between, path[i + 1]) < 0.75 * here) {
+        graded.push_back(*between);
+        added = true;
+      }
+    }
+    path = std::move(graded);
+    if (!added) {
+      break;
+    }
+  }
+}
+
 March march(const Roller& roller, const Section& seed) {
   March out;
   out.path = roll(roller, seed, 1.0, out.closed);
@@ -520,6 +561,7 @@ March march(const Roller& roller, const Section& seed) {
       out.path = std::move(back);
     }
   }
+  grade(roller, out.path);
   for (std::size_t i = 0; i + 1 < out.path.size(); ++i) {
     out.length += reach(out.path[i], out.path[i + 1]);
   }
@@ -971,6 +1013,43 @@ Cloud cloud_of(const Side& side, int most) {
   return cloud;
 }
 
+// The points of a side nearest to where balls that touch the other side at
+// the cloud's points have their centres.
+Cloud opposite(const Side& side, const Cloud& other, double radius) {
+  Cloud cloud;
+  constexpr std::size_t kMost = 2000; // projections
+  const std::size_t stride = 1 + other.points.size() * side.faces.size() / kMost;
+  for (std::size_t k = 0; k < other.points.size(); k += stride) {
+    const gp_Pnt centre = other.points[k].p.Translated(other.points[k].n * radius);
+    Cloud::Point best;
+    double nearest = std::numeric_limits<double>::infinity();
+    for (int f = 0; f < static_cast<int>(side.faces.size()); ++f) {
+      const Support& support = side.faces[static_cast<std::size_t>(f)];
+      GeomAPI_ProjectPointOnSurf foot(centre, support.surface);
+      for (int i = 1; i <= foot.NbPoints(); ++i) {
+        double u = 0.0, v = 0.0;
+        foot.Parameters(i, u, v);
+        if (foot.Distance(i) < nearest && support.holds(u, v)) {
+          const Touch t = support.at(u, v);
+          if (t.n.SquareMagnitude() > 0.5) {
+            nearest = foot.Distance(i);
+            best = {f, u, v, t.p, t.n};
+          }
+        }
+      }
+    }
+    if (std::isfinite(nearest)) {
+      cloud.points.push_back(best);
+    }
+  }
+  return cloud;
+}
+
+Cloud joined(Cloud one, const Cloud& other) {
+  one.points.insert(one.points.end(), other.points.begin(), other.points.end());
+  return one;
+}
+
 // 1 where most of the other faces lie on the front of a side's faces.
 double facing(const Cloud& side, const Cloud& other) {
   int front = 0;
@@ -1376,7 +1455,6 @@ private:
   }
 
   void gather() {
-    Bnd_Box box;
     m_bodies = {detail::working_copy(*m_asked.first.body),
                 m_asked.second.body == m_asked.first.body ? nullptr : detail::working_copy(*m_asked.second.body)};
     m_one_body = m_bodies[1] == nullptr;
@@ -1384,7 +1462,9 @@ private:
       m_bodies[1] = m_bodies[0];
     }
     std::array<std::set<int>, 2> taken;
+    m_size = std::numeric_limits<double>::infinity();
     for (std::size_t i = 0; i < 2; ++i) {
+      Bnd_Box box;
       const BlendFaces& asked = i == 0 ? m_asked.first : m_asked.second;
       Side& side = m_sides[i];
       side.body = m_bodies[i].get();
@@ -1406,6 +1486,9 @@ private:
           BRepBndLib::Add(side.body->face(f), box);
         }
       }
+      // The ball's path is as long as the smaller side: a small wall on a
+      // large plate is measured by the wall.
+      m_size = std::min(m_size, box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent()));
     }
     if (m_one_body) {
       for (const int f : taken[0]) {
@@ -1416,10 +1499,10 @@ private:
         }
       }
     }
-    m_size = std::sqrt(box.SquareExtent());
     if (!(m_size > 0.0) || !std::isfinite(m_size)) {
       throw std::invalid_argument("the faces have no size");
     }
+    m_size += 2.0 * m_law.mean();
   }
 
   static std::string side_name(const Shape& body, int f) {
@@ -1511,7 +1594,13 @@ private:
   // The path of the ball of the mean radius.
   void path(double radius) {
     m_clouds = {cloud_of(m_sides[0], 4000), cloud_of(m_sides[1], 4000)};
-    const Seeds seeds = seeds_of(*m_roller, m_clouds, radius);
+    Seeds seeds = seeds_of(*m_roller, m_clouds, radius);
+    if (seeds.found.empty()) {
+      // The points of a large face can all miss the place beside a small one.
+      m_clouds = {joined(m_clouds[0], opposite(m_sides[0], m_clouds[1], radius)),
+                  joined(m_clouds[1], opposite(m_sides[1], m_clouds[0], radius))};
+      seeds = seeds_of(*m_roller, m_clouds, radius);
+    }
     if (seeds.found.empty()) {
       const std::string detail = "no ball of radius " + number(radius) + " mm; the faces are about " +
                                  number(seeds.nearest) + " mm apart at their nearest";
@@ -1973,11 +2062,16 @@ private:
     }
     const Shape blend(sheet, names);
     double widest = 0.0;
+    double narrowest = std::numeric_limits<double>::infinity();
     for (const BlendRadius& r : m_law.at) {
       widest = std::max(widest, r.radius);
+      narrowest = std::min(narrowest, r.radius);
     }
+    // (The sheet goes ahead with the ball everywhere, check_turn: places that
+    // meet again lie a good part of the ball or of its path apart.)
+    const double least = std::min(0.1 * narrowest, 0.02 * m_spine.length);
     const detail::CrossingSearch search =
-        detail::find_crossing(blend, {}, 0.02 * m_size, [&](const detail::OnFace& a, const detail::OnFace& b) {
+        detail::find_crossing(blend, {}, least, 0.02 * narrowest, [&](const detail::OnFace& a, const detail::OnFace& b) {
           double way = std::abs(a.uv.X() - b.uv.X());
           if (m_spine.closed) {
             way = std::min(way, m_spine.length - way);
@@ -2478,10 +2572,15 @@ private:
     // The pieces that hang together make a shell each.
     BRep_Builder builder;
     std::vector<int> group(pieces.size(), -1);
-    std::map<const void*, std::vector<std::size_t>> holders;
+    // (Edges by their place too: opposite edges of an extrusion are one shape
+    // at two places.)
+    NCollection_DataMap<TopoDS_Shape, std::vector<std::size_t>, TopTools_ShapeMapHasher> holders;
     for (std::size_t k = 0; k < pieces.size(); ++k) {
       for (TopExp_Explorer it(pieces[k].face, TopAbs_EDGE); it.More(); it.Next()) {
-        holders[it.Current().TShape().get()].push_back(k);
+        if (!holders.IsBound(it.Current())) {
+          holders.Bind(it.Current(), {});
+        }
+        holders.ChangeFind(it.Current()).push_back(k);
       }
     }
     std::vector<TopoDS_Shell> shells;
@@ -2498,7 +2597,7 @@ private:
         open.pop_back();
         builder.Add(shell, pieces[now].face);
         for (TopExp_Explorer it(pieces[now].face, TopAbs_EDGE); it.More(); it.Next()) {
-          for (const std::size_t next : holders[it.Current().TShape().get()]) {
+          for (const std::size_t next : holders.Find(it.Current())) {
             if (group[next] < 0) {
               group[next] = group[k];
               open.push_back(next);

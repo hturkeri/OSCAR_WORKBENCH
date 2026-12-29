@@ -39,9 +39,11 @@ struct CrossingSearch {
 
 // `apart` tells how far (mm) two points of the faces that came together lie
 // apart along them (in the shape they were made from): beside a joint they
-// are close, and what lies closer than `least` is no crossing. `faces`: only
-// these (by index; every face when empty).
-CrossingSearch find_crossing(const Shape& shape, const std::vector<int>& faces, double least,
+// are close, and what lies closer than `least` is no crossing. `fine`: how
+// closely (mm) the triangles follow the faces, within a thousandth and a
+// hundred thousandth of the shape's extent; crossings less deep are missed.
+// `faces`: only these (by index; every face when empty).
+CrossingSearch find_crossing(const Shape& shape, const std::vector<int>& faces, double least, double fine,
                              const std::function<double(const OnFace&, const OnFace&)>& apart);
 
 } // namespace mitcad::geometry::detail
