@@ -168,7 +168,12 @@
 //! "curve"}` or `{"body", "edge"}`, with `occurrence`), `teeth`, `size`,
 //! `limit`, mitcad#3636; `symmetry` with `bodies`, `mode` (`reference`,
 //! `faces`, `points`), `references`, `occurrences` (left out when none
-//! has one), `tolerance`, mitcad#3867).
+//! has one), `tolerance`, mitcad#3867; `highlight` with `bodies`, `faces`,
+//! `direction`, `occurrence`, `angle`, `count`, `spacing`, `distance`,
+//! `width`; `section_curvature` with `bodies`, `faces`, `direction`,
+//! `occurrence`, `count`, `spacing`, `start`, `teeth`, `size`;
+//! `surface_deviation` with `bodies`, `faces`, `against`,
+//! `against_faces`, `tolerance`, `bands`, `limit`, `spacing`, `accuracy`).
 //!
 //! Motion studies and contact sets (mitcad#454), when there are any:
 //! `motion_studies` (`name`, `steps`, `keys`: `joint`, `motion`, `points`

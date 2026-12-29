@@ -10146,6 +10146,158 @@ impl Kernel for MockKernel {
         deformed.history = format!("deformed({})", body.history);
         Ok(deformed)
     }
+
+    // Highlight lines, section curvature and surface deviation.
+
+    /// On each flat side the straight piece of each light's highlight.
+    fn highlight_lines(
+        &self,
+        shape: &MockShape,
+        faces: &[FaceName],
+        row: &mitcad_model_base::surface_inspection::LightRow,
+        deviation: f64,
+    ) -> Result<mitcad_model_base::surface_inspection::HighlightLines, KernelError> {
+        self.call("highlight_lines")?;
+        let tolerance = mitcad_model_base::exchange::MeshTolerance {
+            deviation,
+            ..mitcad_model_base::exchange::Refinement::default().tolerance()
+        };
+        let mut out = mitcad_model_base::surface_inspection::HighlightLines {
+            samples: self.surface_samples(shape, faces, &tolerance)?,
+            ..Default::default()
+        };
+        for (face, (quad, normal)) in mock_face_sides(shape, faces)?.into_iter().enumerate() {
+            let m = mitcad_vec3::cross(row.along, normal);
+            if mitcad_vec3::norm(m) < 1e-9 {
+                continue;
+            }
+            for line in 0..row.count {
+                let offset = (f64::from(line) - 0.5 * f64::from(row.count - 1)) * row.spacing;
+                let light = mitcad_vec3::add_scaled(row.center, row.across, offset);
+                if let Some(points) = mock_side_cut(&quad, light, m) {
+                    out.curves
+                        .push(mitcad_model_base::surface_inspection::HighlightCurve {
+                            line,
+                            face: face as u32,
+                            closed: false,
+                            points: points.to_vec(),
+                            normals: vec![normal; 2],
+                        });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The straight piece each plane cuts out of each flat side, on its
+    /// own.
+    fn section_curvature(
+        &self,
+        shape: &MockShape,
+        faces: &[FaceName],
+        planes: &[(mitcad_vec3::Vec3, mitcad_vec3::Vec3)],
+        _deviation: f64,
+    ) -> Result<Vec<mitcad_model_base::surface_inspection::CutCurve>, KernelError> {
+        self.call("section_curvature")?;
+        let sides = mock_face_sides(shape, faces)?;
+        let mut out = Vec::new();
+        for (plane, (origin, normal)) in planes.iter().enumerate() {
+            for (quad, side) in &sides {
+                if let Some(points) = mock_side_cut(quad, *origin, *normal) {
+                    out.push(mitcad_model_base::surface_inspection::CutCurve {
+                        plane: plane as u32,
+                        points: points.to_vec(),
+                        normals: vec![*side; 2],
+                        curvatures: vec![0.0; 2],
+                        length: mitcad_vec3::distance(points[0], points[1]),
+                        largest: Some((0.0, points[0])),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The distances of the flat sides' corners from the reference's
+    /// bounding box, moved by its placement, never turned.
+    fn surface_deviation(
+        &self,
+        shape: &MockShape,
+        faces: &[FaceName],
+        reference: &MockShape,
+        spec: &mitcad_model_base::surface_inspection::DeviationSpec<'_>,
+    ) -> Result<mitcad_model_base::surface_inspection::SurfaceDeviation, KernelError> {
+        use mitcad_model_base::surface_inspection::{DeviationExtreme, SurfaceDeviation};
+        self.call("surface_deviation")?;
+        mock_face_sides(reference, spec.reference_faces)?;
+        let bounds = reference.bounds.ok_or(KernelError::Unsupported(
+            "deviation from a body without bounds",
+        ))?;
+        let (min, max) = (
+            spec.placement.apply_point(bounds.min),
+            spec.placement.apply_point(bounds.max),
+        );
+        let mut out = SurfaceDeviation {
+            spacing: spec.spacing.unwrap_or(1.0),
+            complete: true,
+            ..Default::default()
+        };
+        for (quad, _) in mock_face_sides(shape, faces)? {
+            let first = out.points.len() as u32;
+            for p in quad {
+                let beyond: [f64; 3] = std::array::from_fn(|i| (min[i] - p[i]).max(p[i] - max[i]));
+                let deepest = beyond.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                let value = if deepest > 0.0 {
+                    mitcad_vec3::norm(beyond.map(|d| d.max(0.0)))
+                } else {
+                    deepest
+                };
+                let extreme = || {
+                    Some(DeviationExtreme {
+                        value,
+                        at: p,
+                        nearest: std::array::from_fn(|i| p[i].clamp(min[i], max[i])),
+                        face: String::new(),
+                    })
+                };
+                if out.largest.as_ref().is_none_or(|e| value > e.value) {
+                    out.largest = extreme();
+                }
+                if out.smallest.as_ref().is_none_or(|e| value < e.value) {
+                    out.smallest = extreme();
+                }
+                out.points.push(p);
+                out.values.push(Some(value));
+            }
+            out.triangles
+                .extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
+            out.face_triangles.push(2);
+        }
+        for t in &out.triangles {
+            let [a, b, c] = t.map(|i| out.points[i as usize]);
+            let area = 0.5
+                * mitcad_vec3::norm(mitcad_vec3::cross(
+                    mitcad_vec3::sub(b, a),
+                    mitcad_vec3::sub(c, a),
+                ));
+            let mean = t
+                .iter()
+                .filter_map(|&i| out.values[i as usize])
+                .sum::<f64>()
+                / 3.0;
+            out.area += area;
+            out.mean += area * mean;
+            out.mean_magnitude += area * mean.abs();
+            out.rms += area * mean * mean;
+        }
+        if out.area > 0.0 {
+            out.mean /= out.area;
+            out.mean_magnitude /= out.area;
+            out.rms = (out.rms / out.area).sqrt();
+        }
+        Ok(out)
+    }
 }
 
 /// The mock's corners of dressed edges (mitcad#3952): each three faces of
@@ -10314,6 +10466,26 @@ fn mock_face_sides(shape: &MockShape, faces: &[FaceName]) -> Result<Vec<MockSide
             (quad.map(corner), normal)
         })
         .collect())
+}
+
+/// Where the plane through `origin` square to `normal` crosses a flat side
+/// from one of its edges to another.
+fn mock_side_cut(
+    quad: &[[f64; 3]; 4],
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> Option<[[f64; 3]; 2]> {
+    let height = |p: [f64; 3]| mitcad_vec3::dot(mitcad_vec3::sub(p, origin), normal);
+    let mut found = Vec::new();
+    for i in 0..4 {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        let (ha, hb) = (height(a), height(b));
+        if (ha > 0.0) != (hb > 0.0) {
+            let t = ha / (ha - hb);
+            found.push(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])));
+        }
+    }
+    <[[f64; 3]; 2]>::try_from(found).ok()
 }
 
 /// A mock path curve's point at `fraction` of its parameter range: lines

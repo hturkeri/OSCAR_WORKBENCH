@@ -69,7 +69,7 @@ CONSTRUCT="$CONSTRUCT | Point at Center of Circle/Sphere/Torus | Point at Edge a
 CONSTRUCT="$CONSTRUCT | Point Offset from Plane or Face | Points from Coordinates"
 # The Surface tab's CONSTRUCT group ends with the construction sets (mitcad#2514).
 SURFACE_CONSTRUCT="$CONSTRUCT | - | New Construction Set | Deactivate Construction Set"
-INSPECT="Measure | Interference | Section Analysis | Print Analysis | Draft Analysis | Symmetry Check | Point Cloud Deviation | Minimum Radius | Continuity Analysis | Minimum Distance | Accessibility Analysis | Thickness Analysis | Zebra | Curvature Map | Isocurve Analysis | Environment Map | Curvature Comb | Check Geometry | Physical Properties | Center of Mass | Add Comment"
+INSPECT="Measure | Interference | Section Analysis | Print Analysis | Draft Analysis | Symmetry Check | Point Cloud Deviation | Minimum Radius | Continuity Analysis | Minimum Distance | Accessibility Analysis | Thickness Analysis | Zebra | Curvature Map | Isocurve Analysis | Environment Map | Highlight Lines | Section Curvature | Surface Deviation | Curvature Comb | Check Geometry | Physical Properties | Center of Mass | Add Comment"
 INSERT="Insert Component | Insert from Library"
 INSERT="$INSERT | - | Insert Mesh | Insert DXF | Insert SVG | Insert Points | Insert Board… | From an Open Design… | Component from Web… | Import…"
 INSERT="$INSERT | Image Reference | Point Cloud | Decal"

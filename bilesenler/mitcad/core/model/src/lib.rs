@@ -641,3 +641,13 @@ pub use document::{BodyTimeline, ClonedBody};
 // What the component that holds a joint's picks allows: a linked holder,
 // Flexible placements between it and the active component (mitcad#4005).
 pub use document::{FlexRoute, HolderReach, linked_owner};
+// Highlight Lines, Section Curvature and Surface Deviation: what the
+// kernel measures, the values worked out of it and the analyses kept in the
+// document.
+pub use mitcad_model_base::surface_inspection;
+pub mod surface_inspection_values;
+pub use document::{
+    DEFAULT_CURVATURE_SECTIONS, DEFAULT_LIGHTS, DEFAULT_SURFACE_TOLERANCE, HighlightAnalysis,
+    MAX_CURVATURE_SECTIONS, MAX_DEVIATION_BANDS, MAX_LIGHTS, SectionCurvatureAnalysis,
+    SurfaceDeviationAnalysis,
+};

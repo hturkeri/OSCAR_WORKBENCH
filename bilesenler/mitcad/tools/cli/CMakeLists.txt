@@ -5501,6 +5501,22 @@ if(BUILD_TESTING)
   endforeach()
 endif()
 
+# Surface Deviation, Highlight Lines and Section Curvature: balls, boxes, a
+# cylinder, a torus, a rounded box and free-form sheets against their known
+# distances, lit areas and curvatures, following their parameters, refused
+# in words, saved and opened again.
+if(BUILD_TESTING)
+  foreach(script surface_deviation surface_lines)
+    set(design "${CMAKE_CURRENT_BINARY_DIR}/${script}.mitcad")
+    add_test(NAME cli.${script}
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.json" --save "${design}")
+    set_tests_properties(cli.${script} PROPERTIES FIXTURES_SETUP cli_${script})
+    add_test(NAME cli.${script}_reopened
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}_reopened.json" --open "${design}")
+    set_tests_properties(cli.${script}_reopened PROPERTIES FIXTURES_REQUIRED cli_${script})
+  endforeach()
+endif()
+
 if(BUILD_TESTING AND WIN32)
   get_property(mitcad_cli_tests DIRECTORY PROPERTY TESTS)
   set_property(TEST ${mitcad_cli_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION

@@ -3755,6 +3755,9 @@ Analysis](#continuity-analysis)), Minimum Distance
 ([Minimum Distance](#minimum-distance)), Zebra, Curvature
 Map, Isocurve Analysis, Environment Map ([Zebra, Curvature Map, Isocurve
 Analysis and Environment Map](#zebra-curvature-map-isocurve-analysis-and-environment-map)),
+Highlight Lines, Section Curvature, Surface Deviation ([Highlight Lines,
+Section Curvature and Surface
+Deviation](#highlight-lines-section-curvature-and-surface-deviation)),
 Curvature Comb ([Curvature Comb](#curvature-comb)), Check Geometry
 ([Check Geometry](#check-geometry)),
 Physical Properties, Center of Mass ([Physical Properties and Center of
@@ -9829,9 +9832,56 @@ time: use the light bulb to show or hide it, and double-click it to edit
 it. If a body or a face is gone, the analysis is red and its tooltip
 tells why.
 
+#### Highlight Lines, Section Curvature and Surface Deviation
+
+These three analyses (Inspect group, after Environment Map) judge a
+surface more sharply, and compare it with another one. They work on
+**Bodies** or **Faces** and are kept in the **Analysis** folder like Zebra
+(`Highlight1`, `SectionCurvature1`, `SurfaceDeviation1`). Where a length
+is 0, MitCad picks a value that fits the bodies.
+
+- **Highlight Lines** shows how a row of straight light tubes would shine
+  on the faces. Thin lines mark the middle of each light and dark bands
+  its width. Where two faces meet, lines that jump show an edge, lines
+  that kink show faces that are only tangent, and lines that run on
+  smoothly show curvature continuous faces.
+  - **Direction:** from the bodies to the lights. With none: +Z.
+  - **Angle** (0): turns the lights about the direction.
+  - **Light Lines** (12), **Spacing**, **Distance**, **Band Width**: how
+    many lights, how far apart, how far from the bodies, and how wide.
+- **Section Curvature** cuts the faces with parallel planes and draws a
+  comb on each curve: the longer a tooth, the tighter the bend. Teeth
+  point outwards where the curve bulges and inwards where it is hollow. A
+  ring marks each place where the bend turns from one side to the other,
+  and a label the smallest radius.
+  - **Direction:** the sections are square to it. With none: +Z.
+  - **Sections** (5), **Spacing**: how many, and how far apart.
+  - **Centered:** clear it to set where the first section lies (**Start**,
+    from the design's origin).
+  - **Comb Density** (50), **Comb Scale** (1): the teeth's number and
+    length.
+- **Surface Deviation** colors the faces by their distance from the faces
+  of another body: gray within the tolerance, shading to magenta outside
+  the other body and to blue inside it. Use it to compare a rebuilt or
+  simplified surface with the one it came from. The panel shows the
+  largest distance either way and where it is, the mean, and how much of
+  the area lies in each band.
+  - **Reference Body:** the body to measure to. **Reference Faces:** only
+    these faces of it.
+  - **Tolerance** (0.1 mm), **Further Bands:** more distances that divide
+    the area, for example `0.2; 0.5`.
+  - **Color Limit:** where the colors reach their full strength.
+  - **Point Spacing:** the longest distance between measured points. A
+    bump narrower than this can be missed: set a smaller spacing to find
+    it.
+
+  Where a face reaches past the edge of an open surface there is nothing
+  to measure to. That area is shown in a pale gray and is not part of the
+  numbers.
+
 #### Curvature Comb
 
-**Curvature Comb** (Inspect group, after Environment Map) shows how
+**Curvature Comb** (Inspect group, after Surface Deviation) shows how
 sharply curves bend, so that you can check that a spline or an edge is
 smooth. Along each curve it draws a comb: short lines at right angles to
 the curve, each as long as the curve's curvature there, on the outer side

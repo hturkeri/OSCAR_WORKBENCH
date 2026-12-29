@@ -38746,3 +38746,35 @@ interface makes, opens in no panel (`editRefusal`).
 
 Code: `app/commands/FaceBlendCommands.cpp`,
 `app/commands/DeformBodyCommands.cpp`.
+
+## Highlight Lines, Section Curvature and Surface Deviation
+
+Three inspections after Environment Map in SOLID › INSPECT, made and kept
+as [the other surface quality
+analyses](#zebra-curvature-map-isocurve-analysis-and-environment-map-mitcad2517)
+are, with their Bodies and Faces inputs, their rows in the Analysis folder
+(*New* and *Edit* entries) and their overlay.
+
+| Command | Inputs |
+|---|---|
+| **Highlight Lines** (`inspect.highlight_lines`, icon `highlight-lines`) | Direction, Angle, Light Lines, Spacing, Distance, Band Width |
+| **Section Curvature** (`inspect.section_curvature`, icon `section-curvature`) | Direction, Sections, Spacing, Centered or Start, Comb Density, Comb Scale |
+| **Surface Deviation** (`inspect.surface_deviation`, icon `surface-deviation`) | Reference Body, Reference Faces, Tolerance, Further Bands (mm, `0.2; 0.5`), Color Limit, Point Spacing |
+
+A length of 0 is automatic. Surface Deviation starts with what is
+selected only, so that a body stays free to be measured to. The view draws
+the lit bands as a Zebra's stripes with the exact lines over them; the
+sections with their combs colored by curvature, a ring at each inflection
+and the smallest radius marked; the faces by their deviation (`Deviation…`
+roles) with the largest either way marked and what lies past an open border
+in `DeviationUnmeasured`.
+
+Log lines: `Inspect Highlight Lines: direction (0, 0, 1), 12 lines 5 mm
+apart, 2.5 mm wide: Body1 24 curves, lit …`, `Inspect Section Curvature:
+direction (0, 0, 1), 5 planes 4 mm apart: Body1 5 curves, largest 0.125, 0
+inflections`, `Inspect Surface Deviation: against Body2, tolerance 0.1 mm:
+Body1 from -1.0000 to 1.0000 mm, mean 0.0333, RMS 0.5774, …`.
+
+Code: `app/commands/SurfaceInspections.cpp` (definitions, words, overlay),
+`app/commands/InspectCommands.cpp` (the panels). Test:
+`app/tests/surface_analysis.cpp`.

@@ -797,6 +797,10 @@ pub const QUERY_PURPOSES: &[(&str, &str)] = &[
         "Gives a surface quality analysis of the faces of bodies, such as zebra stripes or curvature, as colored meshes for the view and its numbers.",
     ),
     (
+        "surface_deviation",
+        "Measures the signed distance from faces to the nearest point of another body's faces: the largest either way and where, the mean and RMS, and the area in each tolerance band.",
+    ),
+    (
         "curvature_comb",
         "Gives the curvature combs of curves and edges: their teeth for drawing them, each curve's tightest bend and smallest radius, the portions under a radius limit, and the radius at a picked place.",
     ),

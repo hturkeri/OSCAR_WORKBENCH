@@ -3386,7 +3386,8 @@ target_sources(mitcad PRIVATE commands/ContinuityAnalysis.cpp commands/Continuit
 # Map", "Isocurve Analysis", "Environment Map"): the definitions, the
 # surface_analysis query and its answer in words, and what the view draws
 # over the faces.
-target_sources(mitcad PRIVATE commands/SurfaceAnalysis.cpp commands/SurfaceAnalysis.hpp)
+target_sources(mitcad PRIVATE commands/SurfaceAnalysis.cpp commands/SurfaceAnalysis.hpp
+               commands/SurfaceInspections.cpp commands/SurfaceInspections.hpp)
 
 # Curvature Comb (mitcad#2520, app/COMMANDS.md "Curvature Comb"): the
 # curvature_comb query and its answer as teeth, envelope and inflection

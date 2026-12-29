@@ -216,6 +216,9 @@ impl super::AnalysisDef {
             Self::Curvature(a) => Some((&a.bodies, &a.faces)),
             Self::Isocurve(a) => Some((&a.bodies, &a.faces)),
             Self::Environment(a) => Some((&a.bodies, &a.faces)),
+            Self::Highlight(a) => Some((&a.bodies, &a.faces)),
+            Self::SectionCurvature(a) => Some((&a.bodies, &a.faces)),
+            Self::SurfaceDeviation(a) => Some((&a.bodies, &a.faces)),
             _ => None,
         }
     }

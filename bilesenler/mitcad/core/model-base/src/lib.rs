@@ -106,3 +106,5 @@ pub mod surface_laws;
 // carried through a deformation of space).
 pub mod deform_body;
 pub mod face_blend;
+// Highlight lines, section curvature and surface deviation.
+pub mod surface_inspection;
