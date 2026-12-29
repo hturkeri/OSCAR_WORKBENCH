@@ -3,8 +3,20 @@
 // old one against the distances asked for.
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepLib.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
+#include <Geom2dAPI_Interpolate.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_Circle.hxx>
+#include <Geom2d_Ellipse.hxx>
+#include <GeomAPI.hxx>
 #include <GeomAPI_IntCS.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
@@ -14,8 +26,15 @@
 #include <Geom_Line.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_SphericalSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_HArray1.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Ax2d.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_Pln.hxx>
 
 #include "mitcad/geometry/input_check.hpp"
 #include "mitcad/geometry/variable_offset.hpp"
@@ -222,6 +241,154 @@ void test_offsets_are_refused_in_words() {
   CHECK(refused([&] { geo::variable_offset("F5", *two, "", corners(1, 1, 1, 1)); }, "choose one"));
 }
 
+// A face trimmed by one closed curve, and by a circle inside it.
+geo::ShapePtr trimmed_by(const occ::handle<Geom_Surface>& surface, const occ::handle<Geom2d_Curve>& outside,
+                         const occ::handle<Geom2d_Curve>& hole) {
+  const auto wire = [&](const occ::handle<Geom2d_Curve>& curve) {
+    const TopoDS_Wire made = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(curve, surface).Edge()).Wire();
+    BRepLib::BuildCurves3d(made);
+    return made;
+  };
+  BRepBuilderAPI_MakeFace face(surface, wire(outside), true);
+  if (!hole.IsNull()) {
+    face.Add(TopoDS::Wire(wire(hole).Reversed()));
+  }
+  BRepLib::SameParameter(face.Face(), 1e-6, true);
+  return sheet({face.Face()});
+}
+
+// A closed spline whose control points stand well off it.
+occ::handle<Geom2d_BSplineCurve> oval(double cx, double cy, double rx, double ry) {
+  constexpr int kPoles = 5;
+  NCollection_Array1<gp_Pnt2d> poles(1, kPoles);
+  NCollection_Array1<double> knots(1, kPoles + 1);
+  NCollection_Array1<int> multiplicities(1, kPoles + 1);
+  for (int i = 0; i < kPoles; ++i) {
+    const double a = 2 * kPi * i / kPoles + 0.3;
+    poles(i + 1) = gp_Pnt2d(cx + rx * std::cos(a), cy + ry * std::sin(a));
+  }
+  for (int i = 0; i <= kPoles; ++i) {
+    knots(i + 1) = i;
+    multiplicities(i + 1) = 1;
+  }
+  return new Geom2d_BSplineCurve(poles, knots, multiplicities, 3, true);
+}
+
+void test_the_range_is_the_trim_curves_own() {
+  const occ::handle<Geom2d_BSplineCurve> trim = oval(50.0, 30.0, 60.0, 40.0);
+  double u1 = 1e9, u2 = -1e9, v1 = 1e9, v2 = -1e9;
+  for (int i = 0; i <= 200000; ++i) {
+    const gp_Pnt2d p = trim->Value(5.0 * i / 200000);
+    u1 = std::min(u1, p.X()), u2 = std::max(u2, p.X()), v1 = std::min(v1, p.Y()), v2 = std::max(v2, p.Y());
+  }
+  const geo::ShapePtr leaf = trimmed_by(new Geom_Plane(gp_Ax3()), trim, nullptr);
+  double a = 0, b = 0, c = 0, d = 0;
+  BRepTools::UVBounds(leaf->face(0), a, b, c, d);
+  std::printf("  spline trim: u %.5f to %.5f, a looser box %.5f to %.5f\n", u1, u2, a, b);
+  CHECK(b - a > 1.01 * (u2 - u1)); // the control points'
+  const auto wanted = [](double x, double y) { return (1 + 4 * x) * (1 - y) + (3 - 2 * x) * y; };
+  const geo::ShapePtr made = geo::variable_offset("F5", *leaf, "", corners(1, 5, 3, 1));
+  check_usable(made, "an offset inside a spline");
+  const Off off = measure(leaf->face(0), *made, wanted, u1, u2, v1, v2);
+  off.print("spline trim");
+  CHECK(off.distance < 1e-4 && off.back < 1e-4);
+}
+
+void test_laws_that_bend_across_curved_trims() {
+  const auto roof = [](double x) { return x < 0.5 ? 1 + 4 * x : 5 - 4 * x; };
+  const Law bent{{{0, 1}, {0.5, 3}, {1, 1}}, false};
+  const auto circle = [](double u, double v, double r) -> occ::handle<Geom2d_Curve> {
+    return new Geom2d_Circle(gp_Ax2d(gp_Pnt2d(u, v), gp_Dir2d(1, 0)), r);
+  };
+  const occ::handle<Geom_Surface> cylinder = new Geom_CylindricalSurface(gp_Ax3(), 20.0);
+  // The bend runs over both curves, either way.
+  for (const bool along_v : {false, true}) {
+    const geo::ShapePtr leaf = trimmed_by(freeform(), circle(1.5, 1.0, 0.9), circle(1.5, 1.0, 0.3));
+    const geo::ShapePtr made = geo::variable_offset("F5", *leaf, "", law(bent, along_v));
+    check_usable(made, "a bend across a freeform ring", 0.0);
+    CHECK(made->face_count() == 2 && geo::open_boundary_edges(*made).size() == 2);
+    const Off off = measure(leaf->face(0), *made, [&](double x, double y) { return roof(along_v ? y : x); }, 0.6, 2.4,
+                            0.1, 1.9);
+    off.print("freeform ring, bent law");
+    CHECK(off.distance < 1e-4 && off.back < 1e-4);
+    // All round a tube with a hole, and with one that cuts its seam.
+    BRepBuilderAPI_MakeFace holed(sheet(cylinder, 0.0, 2 * kPi, 0.0, 40.0)->face(0));
+    const TopoDS_Wire hole =
+        BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(new Geom2d_Ellipse(gp_Ax2d(gp_Pnt2d(kPi, 20), gp_Dir2d(0, 1)), 7.0, 0.35), cylinder).Edge()).Wire();
+    BRepLib::BuildCurves3d(hole);
+    holed.Add(TopoDS::Wire(hole.Reversed()));
+    BRepLib::SameParameter(holed.Face(), 1e-6, true);
+    const geo::ShapePtr tube = sheet({holed.Face()});
+    const geo::ShapePtr sleeve = geo::variable_offset("F5", *tube, "", law(bent, along_v));
+    check_usable(sleeve, "a bend across a hole in a tube", 0.0);
+    CHECK(geo::open_boundary_edges(*sleeve).size() == 3);
+    const Off round = measure(tube->face(0), *sleeve, [&](double x, double y) { return roof(along_v ? y : x); }, 0,
+                              2 * kPi, 0, 40);
+    std::printf("  tube with a hole: %d faces, distance %.2e mm, trims %.2e mm\n", sleeve->face_count(),
+                round.distance, round.back);
+    CHECK(round.back < 1e-4);
+    const TopoDS_Shape drilled =
+        BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(20.0, 40.0).Shape(),
+                        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-30, 0, 20), gp_Dir(1, 0, 0)), 7.0, 60.0).Shape())
+            .Shape();
+    int rounds = 0;
+    for (TopExp_Explorer f(drilled, TopAbs_FACE); f.More(); f.Next()) {
+      const BRepAdaptor_Surface side(TopoDS::Face(f.Current()));
+      if (side.GetType() != GeomAbs_Cylinder || std::abs(side.Cylinder().Radius() - 20.0) > 1e-9) {
+        continue;
+      }
+      ++rounds;
+      const geo::ShapePtr cut = sheet({TopoDS::Face(f.Current())});
+      const geo::ShapePtr over = geo::variable_offset("F5", *cut, "", law(bent, along_v));
+      check_usable(over, "a bend across a hole over the seam", 0.0);
+      CHECK(geo::open_boundary_edges(*over).size() == 4);
+      const Off off = measure(cut->face(0), *over, [&](double x, double y) { return roof(along_v ? y : x); }, 0,
+                              2 * kPi, 0, 40);
+      std::printf("  tube drilled over its seam: %d faces, trims %.2e mm\n", over->face_count(), off.back);
+      CHECK(off.back < 1e-4);
+    }
+    CHECK(rounds == 1);
+  }
+}
+
+void test_a_narrow_bend_is_not_folded() {
+  // A long panel with a bead 60 wide, its knots close together there only.
+  std::vector<double> xs;
+  for (int x = 0; x <= 5000; x += 100) {
+    xs.push_back(x);
+  }
+  for (int x = 2440; x <= 2640; ++x) {
+    if (x % 100 != 0) {
+      xs.push_back(x);
+    }
+  }
+  std::sort(xs.begin(), xs.end());
+  const int count = static_cast<int>(xs.size());
+  const occ::handle<NCollection_HArray1<gp_Pnt2d>> points = new NCollection_HArray1<gp_Pnt2d>(1, count);
+  const occ::handle<NCollection_HArray1<double>> at = new NCollection_HArray1<double>(1, count);
+  for (int i = 1; i <= count; ++i) {
+    const double x = xs[static_cast<std::size_t>(i) - 1];
+    const double q = (x - 2539.0) / 30.0;
+    points->SetValue(i, gp_Pnt2d(x, std::abs(q) < 1 ? 20 * std::pow(1 - q * q, 3) : 0.0));
+    at->SetValue(i, x);
+  }
+  Geom2dAPI_Interpolate through(points, at, false, 1e-9);
+  through.Perform();
+  const occ::handle<Geom_Surface> panel = new Geom_SurfaceOfLinearExtrusion(
+      GeomAPI::To3d(through.Curve(), gp_Pln(gp_Ax3(gp_Pnt(), gp_Dir(0, -1, 0), gp_Dir(1, 0, 0)))), gp_Dir(0, 1, 0));
+  const geo::ShapePtr part = sheet(panel, 0.0, 5000.0, 0.0, 1000.0);
+  GeomLProp_SLProps top(panel, 2539.0, 500.0, 2, 1e-9);
+  CHECK(top.IsCurvatureDefined()); // works them out
+  const double radius = 1.0 / std::max(std::abs(top.MaxCurvature()), std::abs(top.MinCurvature()));
+  std::printf("  bead: radius %.4f mm at its top\n", radius);
+  CHECK(radius > 7.0 && radius < 8.0);
+  // Down into the bend; up, the flanks' feet are less tight.
+  for (const double share : {1.05, 2.0, 3.0}) {
+    const double by = share * radius;
+    CHECK(refused([&] { geo::variable_offset("F5", *part, "", corners(-by, -by, -by, -by)); }, "fold over itself"));
+  }
+}
+
 } // namespace
 } // namespace test
 
@@ -231,6 +398,9 @@ MITCAD_BUNDLED_TEST(variable_offset) {
   RUN(test_a_plane_with_four_distances);
   RUN(test_analytic_faces);
   RUN(test_a_freeform_and_a_trimmed_face);
+  RUN(test_the_range_is_the_trim_curves_own);
+  RUN(test_laws_that_bend_across_curved_trims);
+  RUN(test_a_narrow_bend_is_not_folded);
   RUN(test_offsets_are_refused_in_words);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {

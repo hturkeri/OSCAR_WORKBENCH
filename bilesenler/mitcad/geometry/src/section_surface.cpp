@@ -302,6 +302,25 @@ public:
     return {place.point, place.d1.Normalized()};
   }
 
+  // How the spine bends at a length: towards its centre there, 1/mm.
+  gp_Vec bend(double s) const {
+    std::size_t k = m_starts.size() - 1;
+    while (k > 0 && m_starts[k] > s) {
+      --k;
+    }
+    return Track::bend(m_track.at(m_track.share(static_cast<int>(k), s - m_starts[k])));
+  }
+
+  // Refuses a closed spine with a corner where it closes.
+  void check_closing() const {
+    for (const Track::Joint& joint : m_track.joints()) {
+      if (joint.turn > kSpineCorner && joint.at == 0.0) {
+        refuse("the spine has a corner where it closes; it must run smoothly into its own start",
+               "a turn of " + number(joint.turn * 180.0 / kPi) + " degrees", {m_track.point(0.0)});
+      }
+    }
+  }
+
   // The length where a share of the track lies.
   double length_at(double x) const {
     const int k = std::min(static_cast<int>(x), m_track.count() - 1);
@@ -414,7 +433,77 @@ public:
     return found;
   }
 
+  // Refuses, with the place, a guide that runs back against the spine
+  // between its crossings.
+  void check_onward() const {
+    const double way = m_at.back().second < m_at.front().second ? -1.0 : 1.0;
+    const auto [low, high] = std::minmax(m_at.front().second, m_at.back().second);
+    const int looks = 2000 * m_track.count();
+    std::size_t i = 0;
+    for (int k = 0; k <= looks; ++k) {
+      const double x = way > 0.0 ? low + (high - low) * k / looks : high - (high - low) * k / looks;
+      while (i + 2 < m_at.size() && (m_at[i + 1].second - x) * way < 0.0) {
+        ++i;
+      }
+      const double step = m_at[i + 1].second - m_at[i].second;
+      const double share = step != 0.0 ? std::clamp((x - m_at[i].second) / step, 0.0, 1.0) : 0.0;
+      const double s = m_at[i].first + (m_at[i + 1].first - m_at[i].first) * share;
+      const Track::Place place = m_track.at(x);
+      if (place.d1.Dot(m_spine.plane(s).along) * way < -1.0e-9 * place.d1.Magnitude()) {
+        refuse_turning(s, place.point);
+      }
+    }
+  }
+
 private:
+  [[noreturn]] void refuse_turning(double s, const gp_Pnt& at) const {
+    refuse(std::string("the ") + m_name +
+               " guide turns back against the spine, so a plane square to the spine cuts it more than once",
+           "at " + number(s) + " of " + number(m_spine.length()) + " mm along the spine", {at});
+  }
+
+  // Why the guide does not cross the plane at a length, looked for as far
+  // as `most` round the place it was expected at.
+  [[noreturn]] void refuse_missed(double s, double guess, double most) const {
+    const SpinePlanes::Plane plane = m_spine.plane(s);
+    const std::string where = "at " + number(s) + " of " + number(m_spine.length()) + " mm along the spine";
+    const std::string guide = std::string("the ") + m_name + " guide ";
+    const double count = m_track.count();
+    const gp_Pnt here = m_track.point(guess);
+    m_spine.check_closing();
+    if (gp_Vec(plane.at, here).Dot(m_spine.bend(s)) > 1.0 - 1.0e-2) {
+      refuse(guide + "lies farther from the spine, on the inside of its bend, than the spine's radius there, where "
+                     "the planes square to the spine cross each other",
+             where, {plane.at, here});
+    }
+    // Followed past a turn already.
+    if (m_at.size() > 2) {
+      check_onward();
+    }
+    double before = 0.0;
+    bool along = true;
+    const double low = m_track.closed() ? guess - most : std::max(0.0, guess - most);
+    const double high = m_track.closed() ? guess + most : std::min(count, guess + most);
+    for (int i = 0; i <= 400; ++i) {
+      const Track::Place place = m_track.at(low + (high - low) * i / 400.0);
+      const double way = place.d1.Dot(plane.along) / std::max(place.d1.Magnitude(), 1.0e-300);
+      if (before * way < 0.0) {
+        refuse_turning(s, place.point);
+      }
+      before = std::abs(way) > 1.0e-6 ? way : before;
+      along = along && std::abs(way) < 1.0e-2;
+    }
+    if (along) {
+      refuse(guide + "runs along a plane square to the spine there instead of crossing it", where, {plane.at, here});
+    }
+    if (!m_track.closed()) {
+      const gp_Pnt end = m_track.point(guess < 0.5 * count ? 0.0 : count);
+      refuse(guide + "ends before the spine does; it must reach the plane square to the spine's end",
+             where + ", " + number(std::abs(plane.off(end))) + " mm short", {plane.at, end});
+    }
+    refuse(guide + "does not cross a plane square to the spine", where, {plane.at, here});
+  }
+
   double solved(const SpinePlanes::Plane& plane, double low, double high) const {
     double at_low = plane.off(m_track.point(low));
     double x = 0.5 * (low + high);
@@ -489,10 +578,7 @@ private:
         }
       }
     }
-    refuse(std::string("the ") + m_name +
-               " guide does not cross every plane square to the spine: it ends before the spine does, turns back or "
-               "runs along such a plane",
-           "at " + number(s) + " of " + number(m_spine.length()) + " mm along the spine", {plane.at, here.point});
+    refuse_missed(s, guess, most);
   }
 
   Track m_track;
@@ -806,6 +892,41 @@ void check_tangent(const Sections& sections, const occ::handle<Geom_BSplineSurfa
   }
 }
 
+// The reason, where one can be told, that no smooth surface runs through
+// the sections.
+void explain(const Sections& sections, const SectionSpec& spec) {
+  sections.spine().check_closing();
+  for (const std::unique_ptr<Guide>& guide : sections.guides()) {
+    guide->check_onward();
+  }
+  if (spec.shape == SectionShape::Arc && spec.radius) {
+    double least = 1.0e300;
+    double most = 0.0;
+    double at = 0.0;
+    for (int i = 0; i <= kStations; ++i) {
+      const double s = sections.length() * i / kStations;
+      const double chord = sections.at(s).a.Distance(sections.at(s).b);
+      least = std::min(least, chord);
+      if (chord > most) {
+        most = chord;
+        at = s;
+      }
+    }
+    if (most > 2.0 * *spec.radius * (1.0 - 1.0e-3) && most - least > 1.0e-6 * most) {
+      const Section& section = sections.at(at);
+      refuse("the distance between the guides reaches the arcs' diameter of " + number(2.0 * *spec.radius) +
+                 " mm, where the arcs change too sharply for a surface; take a larger radius",
+             number(most) + " mm apart at " + number(at) + " mm along the spine", {section.a, section.b});
+    }
+  }
+  if (spec.shape == SectionShape::Conic && spec.rho && (*spec.rho > 0.98 || *spec.rho < 0.02)) {
+    const bool sharp = *spec.rho > 0.5;
+    refuse("the conic's rho of " + number(*spec.rho) + " is too near " + (sharp ? "1" : "0") +
+               ": the sections would be " + (sharp ? "as sharp as a corner" : "as flat as a line"),
+           "", {});
+  }
+}
+
 } // namespace
 
 ShapePtr section_surface(const SectionSpec& spec) {
@@ -846,8 +967,14 @@ ShapePtr section_surface(const SectionSpec& spec) {
           fit.u_breaks.push_back({s, 1});
         }
       }
-      const detail::FittedSurface part = detail::fitted_surface(
-          fit, [&](double s, double v) { return sections.at(std::clamp(s, first, last)).at(v); }, kWhat);
+      detail::FittedSurface part;
+      try {
+        part = detail::fitted_surface(
+            fit, [&](double s, double v) { return sections.at(std::clamp(s, first, last)).at(v); }, kWhat);
+      } catch (const std::runtime_error&) {
+        explain(sections, spec);
+        throw;
+      }
       check_part(sections, part.surface);
       if (spec.shape == SectionShape::Cubic) {
         check_tangent(sections, part.surface);

@@ -39,5 +39,12 @@
   {"cmd": "edit_feature", "uid": "F6", "def": {"type": "variable_offset", "body": "F5.b0", "face": "F5:side0", "along": "v", "law": {"points": [{"at": 0, "value": -2}, {"at": 1, "value": -10}]}}},
   {"expect": {"feature": "F6", "status": "error", "error_contains": "curved"}},
   {"cmd": "undo"},
-  {"expect": {"feature": "F6", "status": "ok"}}
+  {"expect": {"feature": "F6", "status": "ok"}},
+
+  {"comment": "Cylinder3 (F14) of 40 mm with a hole of 14 mm across it (F15); VariableOffset4 (F16): its side by 1 mm to 3 mm half way round and back, in proportion: the bend runs over a hole."},
+  {"cmd": "add_feature", "def": {"type": "cylinder", "plane": {"type": "origin", "plane": "xy"}, "center": [200, 0], "diameter": 40, "height": 40, "operation": "new_body"}},
+  {"cmd": "add_feature", "def": {"type": "cylinder", "plane": {"type": "origin", "plane": "yz"}, "center": [0, 20], "diameter": 14, "height": 260, "operation": "cut", "participants": ["F14.b0"]}},
+  {"cmd": "add_feature", "def": {"type": "variable_offset", "body": "F14.b0", "face": "F14:side0", "along": "u", "law": {"points": [{"at": 0, "value": 1}, {"at": 0.5, "value": 3}, {"at": 1, "value": 1}]}}},
+  {"expect": {"feature": "F16", "status": "ok"}},
+  {"expect": {"query": {"query": "check_geometry", "bodies": ["F16.b0"], "intersections": false}, "result": {"bodies": [{"valid": true}]}}}
 ]

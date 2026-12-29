@@ -431,7 +431,7 @@ void test_section_surfaces_are_refused_in_words() {
   };
   const BoundaryCurve spine = chain({line(gp_Pnt(0, 0, 0), gp_Pnt(50, 0, 0))});
   geo::SectionSpec s = spec(SectionShape::Line, spine, along(-10, 0), along(10, 0, -5, 40));
-  CHECK(refused([&] { geo::section_surface(s); }, "the end guide does not cross every plane"));
+  CHECK(refused([&] { geo::section_surface(s); }, "the end guide ends before the spine does"));
   s.end = along(10, 0, 5, 60);
   CHECK(refused([&] { geo::section_surface(s); }, "at its start"));
   s.end = chain({line(gp_Pnt(-5, 10, 0), gp_Pnt(60, -30, 0))});
@@ -458,6 +458,18 @@ void test_section_surfaces_are_refused_in_words() {
   CHECK(refused([&] { geo::section_surface(s); }, "outside the triangle"));
   s.shape = SectionShape::Cubic;
   CHECK(refused([&] { geo::section_surface(s); }, "edges of a body"));
+  // The real reason, where the sections change too sharply.
+  geo::SectionSpec sharp = spec(SectionShape::Arc, spine, along(-100, 0), chain({line(gp_Pnt(0, -80, 0), gp_Pnt(50, 100, 0))}));
+  sharp.radius = 100.0;
+  CHECK(refused([&] { geo::section_surface(sharp); }, "reaches the arcs' diameter"));
+  geo::SectionSpec pointed = spec(SectionShape::Conic, spine, along(-10, 0), along(10, 0));
+  pointed.apex = along(0, 10);
+  pointed.rho = 0.99999;
+  CHECK(refused([&] { geo::section_surface(pointed); }, "too near 1"));
+  const BoundaryCurve turning = chain({spline({gp_Pnt(-5, 10, 0), gp_Pnt(15, 10, 0), gp_Pnt(28, 12, 0), gp_Pnt(24, 15, 0),
+                                               gp_Pnt(35, 17, 0), gp_Pnt(60, 17, 0)})});
+  CHECK(refused([&] { geo::section_surface(spec(SectionShape::Line, spine, along(-10, 0), turning)); },
+                "turns back against the spine"));
   s.shape = SectionShape::Line;
   s.spine = chain({line(gp_Pnt(0, 0, 0), gp_Pnt(25, 0, 0)), line(gp_Pnt(25, 0, 0), gp_Pnt(50, 5, 0))});
   CHECK(refused([&] { geo::section_surface(s); }, "has a corner"));

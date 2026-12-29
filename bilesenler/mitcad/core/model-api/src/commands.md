@@ -46207,16 +46207,32 @@ of `distance` and, in the `angle` mode, `angle_law` in place of `angle`.
 The positions are shares of the length of each chain of edges, corners
 included: a law runs on over them. A chain runs with the face beside it on
 its left, seen against that face's normal; a closed one from the start of
-its first edge in `edges`; `reverse_laws` counts from the other end. With
+its first edge in `edges`; `reverse_laws` counts from the other end (a
+closed chain the other way round from the same start). With
 `both_sides` a second strip lies opposite the first, each of its lines the
-other's continued: faces `<feature>:opposite(<edge>)` and
+other's continued except near mitred corners: faces `<feature>:opposite(<edge>)` and
 `<feature>:opposite_corner(<vertex>)`.
 
-The strip's lines are straight, each as long, square to the edges, as the
-law says there. Neighbouring strips share their edge. At a mitred corner
-the lines lean along the edges to meet at the corner's bisector, which
-changes neither the width nor the angle; where the faces beside the two
-edges differ at the corner, both change near it, within twice the width.
+The strip's lines are straight and square to the edges, each as long as
+the law says there. Neighbouring strips share their edge. Near a mitred
+corner, within twice the strip's width (or twice the length its border runs
+past or stops short of the edge's end, where that is more), the lines lean
+to meet the neighbour's; on an edge too short for the zones at its two ends
+they lean all along it. The strip's far border still keeps the width and
+the angle there, measured square to the edge:
+
+- On the outside of a corner, right up to the edge's end.
+- On the inside, up to where the two borders cross; the rest of the edge
+  has no full width, as the neighbour cuts it off. Where the borders do not
+  cross but pass each other in space (an angle or a width that changes with
+  an angle other than the tangent one, a curved face, different faces beside
+  the two edges), no strips can both meet and keep their laws: they are
+  brought together evenly, and the width and the angle leave the laws inside
+  the zone. `corners: "round"` has no zone, and keeps them everywhere.
+
+One closed edge with a corner where it closes is mitred (or rounded) there
+too when a law is given, in two faces; without a law its strip stays open
+at the corner.
 A face ends where a `linear` law bends. The strip is within 0.0001 mm of
 its lines.
 
@@ -46224,7 +46240,8 @@ Refused: both a value and its law, or neither; an `angle_law` in another
 mode; `reverse_laws` without a law; fewer than two positions, positions
 out of order or outside 0 to 1; a width of 0 or less; a closed chain whose
 law is not the same at 0 and at 1; a strip that folds over itself (wider
-than the edges' curve inwards). Without the new fields the feature is made
+than the edges' curve inwards); a direction that runs along an edge, or an
+angle measured from one that lies in the face's plane at an edge. Without the new fields the feature is made
 as before.
 
 ### variable_offset
@@ -46243,7 +46260,7 @@ given at the four `corners` of the face's range in its parameters U and V
 (`u0v0` the least of both, `u1v0` the greatest U and the least V, …), in
 proportion between them along U and V or `smooth` (level at the sides); or
 as a `law` `along` `u` (the default) or `v`, the same all across. The
-range is the box round the face's trims. The face keeps its trims: the
+range is the box round the face's trim curves. The face keeps its trims: the
 same curves in its parameters. Its name is `<feature>:offset(<face>)`, in
 pieces (`#k`) where a linear law bends. The body is not changed.
 
