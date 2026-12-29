@@ -20,6 +20,14 @@ pub struct Strays {
 /// those lie themselves a stray one is.
 const FAR: f64 = 8.0;
 
+/// The plane nearest to the points: a point and the normal; None for points
+/// along a line.
+fn plane(points: &[Point]) -> Option<(Point, Point)> {
+    let (mean, m) = scatter(points);
+    let (values, vectors) = symmetric_eigen(m);
+    (values[1] > 1e-3 * values[2]).then_some((mean, vectors[0]))
+}
+
 /// Finds the vertices farther out than `least` (mm) and moves them to where
 /// their neighbours tell the mesh is. None when they are more than stray
 /// ones.
@@ -55,20 +63,44 @@ pub(super) fn put_back(sheet: &Sheet, points: &mut [Point], least: f64) -> Stray
             }
             from = to;
         }
-        if ring.len() < 7 {
+        if ring.len() < 8 {
             continue;
         }
+        // Another stray one near by does not hide it: the vertices round it
+        // without the one farthest from their plane, or from their middle
+        // when that one tilts the plane.
         let places: Vec<Point> = ring[1..].iter().map(|&w| points[w as usize]).collect();
-        let (mean, m) = scatter(&places);
-        let (values, vectors) = symmetric_eigen(m);
-        // Vertices along a line have no plane.
-        if values[1] <= 1e-3 * values[2] {
+        let Some((mean, normal)) = plane(&places) else {
             continue;
-        }
-        let off = |p: Point| dot(sub(p, mean), vectors[0]);
-        let sum: f64 = places.iter().map(|p| off(*p).powi(2)).sum();
-        let far = off(points[v]).abs();
-        if far > least && far > FAR * (sum / places.len() as f64).sqrt() {
+        };
+        let median: Point = std::array::from_fn(|k| {
+            let mut along: Vec<f64> = places.iter().map(|p| p[k]).collect();
+            along.sort_by(f64::total_cmp);
+            along[along.len() / 2]
+        });
+        let farthest = |off: &dyn Fn(Point) -> f64| {
+            (0..places.len()).max_by(|&a, &b| off(places[a]).total_cmp(&off(places[b])))
+        };
+        let candidates = [
+            farthest(&|p| dot(sub(p, mean), normal).abs()),
+            farthest(&|p| norm(sub(p, median))),
+        ];
+        let found = candidates
+            .iter()
+            .flatten()
+            .filter_map(|&left_out| {
+                let mut rest = places.clone();
+                rest.swap_remove(left_out);
+                let (mean, normal) = plane(&rest)?;
+                let off = |p: Point| dot(sub(p, mean), normal).abs();
+                let sum: f64 = rest.iter().map(|p| off(*p).powi(2)).sum();
+                Some(((sum / rest.len() as f64).sqrt(), off(points[v])))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((varies, far)) = found else {
+            continue;
+        };
+        if far > least && far > FAR * varies {
             out.vertices.push(v as u32);
             out.farthest = out.farthest.max(far);
         }
@@ -85,7 +117,8 @@ pub(super) fn put_back(sheet: &Sheet, points: &mut [Point], least: f64) -> Stray
             last[w as usize] = Some(v);
         }
     }
-    for &v in &out.vertices {
+    // Again and again, for stray ones next to each other.
+    for &v in std::iter::repeat_n(&out.vertices, 20).flatten() {
         let v = v as usize;
         let middle = |of: &[u32]| {
             of.iter().fold([0.0; 3], |sum, &w| {

@@ -892,6 +892,7 @@ fn stray_points_are_left_out_and_told() {
         ("side", vec![[20.0, 0.0]]),
         ("corner", vec![[0.0, 0.0]]),
         ("other corner", vec![[40.0, 0.0]]),
+        ("two near each other", vec![[20.0, 15.0], [20.5, 15.5]]),
         (
             "twenty",
             (0..20)
