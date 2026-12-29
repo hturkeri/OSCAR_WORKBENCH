@@ -856,6 +856,12 @@ impl DocState {
         if let FeatureDef::SheetRules(rules) = &mut resolved {
             rules.flange_corner_relief.get_or_insert(true);
         }
+        // A match added or edited is refused where it does not meet its
+        // target; one saved before that was measured keeps its face, with a
+        // warning, until it is edited (mitcad#455).
+        if let FeatureDef::MatchSurface(matched) = &mut resolved {
+            matched.measured = true;
+        }
         // A bend table's CSV text or shipped table becomes its rows, and a
         // table or an unfold equation is checked as it is entered
         // (mitcad#3122): the rules' and a fold's own.

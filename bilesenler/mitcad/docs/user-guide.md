@@ -21403,14 +21403,19 @@ shares with other faces of its body stay where they are. So do the outer
 edges of the face that do not touch the matched edges.
 
 With **Match a Part**, only a part of the edges is matched. Start and End
-say where the part starts and ends along the face's edges. Beyond the
+say where the part starts and ends along the face's edges. Look at the
+front of the face and follow the edges with the face on your left: 0 % is
+where you begin. Beyond the
 part, the face goes smoothly back to where it was. With **Another Part of
 the Target**, you also say between which places of the target's edges the
-part goes.
+part goes. There, 0 % is the end of the target's edges that lies nearer
+the 0 % end of the face's edges.
 
 MitCad measures the result. If no smooth face can meet the edges with the
 continuity you chose, Match Surface says so and leaves the face as it
-was. Choose a lower continuity, or match only a part of the edges.
+was. Choose a lower continuity, or match only a part of the edges. A
+design from an older version keeps its matched faces. If one does not meet
+its target, the feature shows a warning that says what is missing.
 
 **Fair Surface** smooths B-spline faces in a tolerance. B-spline faces
 come from imports, fills and networks. The edges of the faces stay. With

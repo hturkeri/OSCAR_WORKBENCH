@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
@@ -559,6 +560,19 @@ Pairing paired(const Patch& patch, const SourceChain& source, const ChainCurve& 
   return pairing;
 }
 
+// Over this share of the chain's length to either side the rate at which the
+// target's curvature changes counts as one: across its knots it may jump,
+// and a surface that does not jump there meets it on the way.
+constexpr double kRateReach = 0.02;
+
+// A field that turns more sharply than this many times the smooth guide does
+// has bumps, as one too coarse for what it is to meet gets: a finer one is
+// tried.
+constexpr double kRough = 1.8;
+
+// How fast the surface runs inward, for a chain of the size.
+double place_speed(const gp_Vec& inward, double size) { return std::max(inward.Magnitude(), 0.1 * size); }
+
 // Inward along the parameters from an edge that runs `along` (the face on
 // its left), `size` mm long on the surface, square to the edge there.
 gp_Vec2d inward_of(const Patch& patch, const gp_Pnt2d& uv, const gp_Vec2d& along, double size, double left) {
@@ -690,13 +704,6 @@ std::vector<SplineBreak> joined_breaks(std::vector<SplineBreak> breaks, const st
   return breaks;
 }
 
-// A smooth floor: x where it is well above `least`, never under it.
-double at_least(double x, double least) {
-  constexpr double kSoft = 0.04;
-  const double y = (x - least) / kSoft;
-  return y > 30.0 ? x : least + kSoft * std::log1p(std::exp(y));
-}
-
 int order_of(Continuity continuity) {
   switch (continuity) {
   case Continuity::G0:
@@ -746,6 +753,7 @@ public:
     find_left();
     find_kept();
     refuse_shared_chain();
+    refuse_shared_beside();
   }
 
   TopoDS_Face face() {
@@ -753,32 +761,93 @@ public:
     // allowed; the best is taken when the time is up.
     std::optional<BorderMiss> best;
     occ::handle<Geom_BSplineSurface> surface;
-    double before = std::numeric_limits<double>::infinity();
-    for (const int fineness : {8, 16, 32, 56, 84}) {
-      throw_if_cancelled();
-      const occ::handle<Geom_BSplineSurface> made = bent(fineness);
-      if (made.IsNull()) {
-        break; // too large to be finer
+    std::optional<std::string> spoilt;
+    double rough = 0.0;
+    bool stepped = false;
+    const auto good = [&] { return best && best->share <= 0.4 && !spoilt && rough <= kRough; };
+    // Whether a surface is better than the best so far: one that is in
+    // shape, then one that meets the target, then one without bumps.
+    const auto better = [&](const BorderMiss& miss, bool bad, double bumps) {
+      if (!best || spoilt.has_value() != bad) {
+        return !best || spoilt.has_value();
       }
-      const BorderMiss miss = measured(*made);
-      if (!best || miss.share < best->share) {
-        best = miss;
-        surface = made;
+      const bool meets = miss.share <= 0.95;
+      if (meets != (best->share <= 0.95)) {
+        return meets;
       }
-      if (best->share <= 0.4 || (fineness >= 32 && miss.share > 20.0 && miss.share > 0.5 * before)) {
+      if (meets && std::max(bumps, rough) > kRough) {
+        return bumps < rough;
+      }
+      return miss.share < best->share;
+    };
+    // Where the conditions are hard to meet together, holding them harder
+    // meets them in fewer steps, at some loss of evenness; and where the way
+    // the parameters slide in the surface folds it, another way is tried.
+    // Only a part of a chain needs a guide fine enough for the way back.
+    struct Attempt {
+      double hold;
+      Guide guide;
+    };
+    const Guide even{8.0, 0.0, 0.15, 1.0e4, false};
+    const Guide square{8.0, 0.0, 0.0, 1.0e4, true};
+    const auto quick = [](double spans) { return Guide{8.0, spans, 0.0, 1.0e8, false}; };
+    const std::vector<Attempt> attempts =
+        m_rest.empty() ? std::vector<Attempt>{{1.0e4, even}, {1.0e4, square}, {1.0e6, even}}
+                       : std::vector<Attempt>{{1.0e4, quick(3.0)}, {1.0e4, quick(4.0)}, {1.0e4, quick(2.0)},
+                                              {1.0e6, quick(3.0)}};
+    for (std::size_t attempt = 0; attempt < attempts.size() && !good(); ++attempt) {
+      if (attempt > 0 && best && best->share <= 0.95 && !spoilt) {
         break;
       }
-      before = miss.share;
+      m_way = attempts[attempt].guide;
+      m_guide.reset();
+      double before = std::numeric_limits<double>::infinity();
+      int spoils = 0;
+      for (const int fineness : {8, 16, 32, 56, 84}) {
+        throw_if_cancelled();
+        occ::handle<Geom_BSplineSurface> made;
+        try {
+          made = bent(fineness, attempts[attempt].hold);
+        } catch (const std::runtime_error&) {
+          if (!best) {
+            throw;
+          }
+        }
+        if (made.IsNull()) {
+          break; // too large to be finer
+        }
+        const BorderMiss miss = measured(*made);
+        std::optional<std::string> bad = misshapen(*made);
+        if (better(miss, bad.has_value(), m_rough)) {
+          best = miss;
+          rough = m_rough;
+          stepped = m_stepped;
+          surface = made;
+          spoilt = bad;
+        }
+        spoils += bad && miss.share <= 0.4 ? 1 : 0;
+        if (good() || spoils >= 2 || (fineness >= 32 && miss.share > 20.0 && miss.share > 0.5 * before)) {
+          break;
+        }
+        before = miss.share;
+      }
     }
     if (!best) {
       throw std::invalid_argument("unsupported: match surface of a face whose surface has this many control points");
     }
+    if (spoilt) {
+      throw std::invalid_argument(*spoilt);
+    }
     if (best->share > 0.95) {
       refuse(*best);
     }
-    refuse_folds(*surface);
+    m_stepped = stepped;
     return retrimmed(m_body.face(m_f), surface, "match surface");
   }
+
+  // Whether the target's own curvature rate steps along the chain, so that
+  // the face made only comes to it beside those steps.
+  bool passes_steps() const { return m_stepped; }
 
 private:
   // A stretch of an edge that stays where it is.
@@ -788,6 +857,17 @@ private:
     double to = 1.0;
     bool shape = true;     // the surface keeps its shape along it too
     bool required = false; // the result is measured there
+  };
+
+  // How the field that shows the slide of the parameters is made.
+  struct Guide {
+    double spans = 8.0;    // over the chain, about
+    double returns = 0.0;  // over the way back beside a part that is matched
+    double smooth = 0.0;   // SplineField::solve
+    double hold = 1.0e4;
+    // None at all: the surface leaves the target square to its edges, and
+    // the field may bend where those do.
+    bool square = false;
   };
 
   // Which side of the boundary the face lies on in the parameters.
@@ -874,9 +954,11 @@ private:
     }
     // The chain's rest beyond the part matched and its way back.
     if (m_pairing.from > 0.0) {
+      m_return = std::min(m_return, std::min(m_pairing.from, kReturn) * m_source.length);
       m_rest.push_back({0.0, std::max(0.0, m_pairing.from - kReturn)});
     }
     if (m_pairing.to < 1.0) {
+      m_return = std::min(m_return, std::min(1.0 - m_pairing.to, kReturn) * m_source.length);
       m_rest.push_back({std::min(1.0, m_pairing.to + kReturn), 1.0});
     }
   }
@@ -900,13 +982,42 @@ private:
         const double off = m_patch.point(uv).Distance(m_target.point(m_target.place(m_pairing(share))));
         if (off > kBorderGap) {
           const std::string name = m_body.edge_name(m_source.pieces[k].edge);
-          char far[48];
-          std::snprintf(far, sizeof far, "%.4g mm", off);
           throw std::invalid_argument(edge_error(
               name,
               "match surface: an edge to match joins another face of the body, which would come apart; match a free "
               "edge, or unstitch the face first",
-              "match surface: edge " + name + " joins another face of the body and would move " + far));
+              "match surface: edge " + name + " joins another face of the body and would move " + short_number(off) +
+                  " mm"));
+        }
+      }
+    }
+  }
+
+  // An edge beside the chain that joins another face stays, so the chain
+  // cannot leave its end.
+  void refuse_shared_beside() {
+    if (m_source.closed) {
+      return;
+    }
+    for (const double end : {0.0, 1.0}) {
+      if (end < m_pairing.from || end > m_pairing.to) {
+        continue;
+      }
+      gp_Pnt2d uv;
+      gp_Vec2d along;
+      m_source.at(end, uv, along);
+      const gp_Pnt here = m_patch.point(uv);
+      const double off = here.Distance(m_target.point(m_target.place(m_pairing(end))));
+      for (const Kept& kept : m_kept) {
+        const bool beside = here.Distance(m_patch.point(kept.piece.uv(0.0))) < 1.0e-5 ||
+                            here.Distance(m_patch.point(kept.piece.uv(1.0))) < 1.0e-5;
+        if (off > kBorderGap && kept.required && beside) {
+          BorderMiss miss;
+          miss.at = here;
+          miss.worst = "kept";
+          m_moved = off;
+          m_moved_edge = kept.piece.edge;
+          refuse(miss);
         }
       }
     }
@@ -914,7 +1025,7 @@ private:
 
   // The smooth surface of this fineness (spans along the chain, about); null
   // when it would take too long.
-  occ::handle<Geom_BSplineSurface> bent(int fineness) {
+  occ::handle<Geom_BSplineSurface> bent(int fineness, double hold) {
     const Patch& patch = m_patch;
     const int degree = m_order == 3 ? 7 : 5;
     // Of the third derivatives at least: where edges stay, the face keeps its
@@ -940,8 +1051,57 @@ private:
     bool exact_v = false;
     const std::vector<SplineBreak> own_u = surface_breaks(patch, true, u1, u2, degree_u, exact_u);
     const std::vector<SplineBreak> own_v = surface_breaks(patch, false, v1, v2, degree_v, exact_v);
+    m_continuous = 9;
+    for (const std::vector<SplineBreak>* own : {&own_u, &own_v}) {
+      for (const SplineBreak& knot : *own) {
+        m_continuous = std::min(m_continuous, knot.continuity);
+      }
+    }
+    if (!m_guide) {
+      // Smoother than the field itself, on a few even knots.
+      constexpr int kGuideDegree = 7;
+      const double wide = m_way.returns > 0.0 ? std::min(m_feature / m_way.spans, m_return / m_way.returns)
+                                             : m_feature / m_way.spans;
+      const auto even = [&](double a, double b, double scale, double low, double high, bool around) {
+        std::vector<SplineBreak> breaks;
+        for (const double x : graded(a, b, scale, low, high, wide, around, around ? 2 * kGuideDegree + 2 : 4)) {
+          breaks.push_back({x, kGuideDegree - 1});
+        }
+        return SplineSpace(a, b, kGuideDegree, breaks, around);
+      };
+      SplineField guide(even(u1, u2, patch.scale_u, m_low_u, m_high_u, patch.around_u),
+                        even(v1, v2, patch.scale_v, m_low_v, m_high_v, patch.around_v));
+      if (!m_way.square) {
+        solve(guide, bending, wide, m_way.hold, nullptr);
+        m_guide_turns = most_turned(guide);
+      }
+      m_guide = std::move(guide);
+    }
+    std::vector<SplineBreak> target_u;
+    std::vector<SplineBreak> target_v;
+    if (m_way.square) {
+      for (const double at : m_target.knots()) {
+        double low = m_pairing.from;
+        double high = m_pairing.to;
+        const bool up = m_pairing(high) > m_pairing(low);
+        const double wanted = m_target.closed() ? at + std::ceil(std::min(m_pairing(low), m_pairing(high)) - at) : at;
+        if ((m_pairing(low) < wanted) == (m_pairing(high) < wanted)) {
+          continue;
+        }
+        for (int i = 0; i < 50; ++i) {
+          const double mid = 0.5 * (low + high);
+          ((m_pairing(mid) < wanted) == up ? low : high) = mid;
+        }
+        gp_Pnt2d uv;
+        gp_Vec2d along;
+        m_source.at(0.5 * (low + high), uv, along);
+        const double du = std::abs(along.X()) * patch.scale_u;
+        const double dv = std::abs(along.Y()) * patch.scale_v;
+        (du > dv ? target_u : target_v).push_back({du > dv ? uv.X() : uv.Y(), std::max(m_order, 2)});
+      }
+    }
     const auto space = [&](double a, double b, double scale, double low, double high, bool around,
-                           const std::vector<SplineBreak>& own) {
+                           const std::vector<SplineBreak>& own, const std::vector<SplineBreak>& target) {
       std::vector<SplineBreak> breaks;
       // The field bends as the surface does across a knot where the
       // surface is no smoother than the order asked.
@@ -950,6 +1110,15 @@ private:
           breaks.push_back(knot);
         }
       }
+      if (!target.empty()) {
+        std::vector<SplineBreak> inside;
+        for (const SplineBreak& knot : target) {
+          if (knot.at > a + 0.02 * finest / scale && knot.at < b - 0.02 * finest / scale) {
+            inside.push_back(knot);
+          }
+        }
+        add_breaks(breaks, inside, 0.02 * finest / scale);
+      }
       std::vector<SplineBreak> even;
       for (const double x : graded(a, b, scale, low, high, finest, around, around ? 2 * degree + 2 : 4)) {
         even.push_back({x, degree - 1});
@@ -957,12 +1126,13 @@ private:
       add_breaks(breaks, even, breaks.empty() ? 0.0 : 0.3 * finest / scale);
       return SplineSpace(a, b, degree, breaks, around);
     };
-    SplineField field(space(u1, u2, patch.scale_u, m_low_u, m_high_u, patch.around_u, own_u),
-                      space(v1, v2, patch.scale_v, m_low_v, m_high_v, patch.around_v, own_v));
+    SplineField field(space(u1, u2, patch.scale_u, m_low_u, m_high_u, patch.around_u, own_u, target_u),
+                      space(v1, v2, patch.scale_v, m_low_v, m_high_v, patch.around_v, own_v, target_v));
     if (field.cost() > 3.0e10) {
       return {};
     }
-    solve(field, bending, finest);
+    solve(field, bending, finest, hold, &*m_guide);
+    m_rough = most_turned(field) / std::max(m_guide_turns, 1.0e-300);
     // S + D on both's knots: S itself where it is a polynomial spline, else
     // close to it on knots fine enough.
     const auto joint = [&](const SplineSpace& moved, const std::vector<SplineBreak>& own, int top, bool exact) {
@@ -987,16 +1157,149 @@ private:
     });
   }
 
-  void solve(SplineField& field, int bending, double finest) const {
+  // The most the field's second derivatives by length are over the face.
+  double most_turned(const SplineField& field) const {
+    constexpr int kSteps = 60;
+    double most = 0.0;
+    for (int i = 0; i <= kSteps; ++i) {
+      for (int j = 0; j <= kSteps; ++j) {
+        const double u = m_patch.u1 + (m_patch.u2 - m_patch.u1) * i / kSteps;
+        const double v = m_patch.v1 + (m_patch.v2 - m_patch.v1) * j / kSteps;
+        for (const gp_Vec2d& way : {gp_Vec2d(1.0 / m_patch.scale_u, 0.0), gp_Vec2d(0.0, 1.0 / m_patch.scale_v)}) {
+          most = std::max(most, field.along(u, v, way, 2).Magnitude());
+        }
+      }
+    }
+    return most;
+  }
+
+  // Where along the chain the field's conditions are set, and their weights:
+  // evenly, and closer where the field has more freedom, at the ends and
+  // where the chain crosses a knot it may bend at.
+  std::vector<std::array<double, 2>> condition_places(double finest, const SplineField& field) const {
+    const double part = m_pairing.to - m_pairing.from;
+    const int count = std::clamp(static_cast<int>(part * m_source.length / (finest / 4.0)), 60, 1200);
+    std::vector<double> close;
+    if (!m_source.closed) {
+      close = {0.0, 1.0};
+    }
+    // Which spans of the field a place of the chain lies in.
+    const auto spans = [&](double share) {
+      gp_Pnt2d uv;
+      gp_Vec2d along;
+      m_source.at(m_pairing.from + part * share, uv, along);
+      const auto before = [](const SplineSpace& space, double x) {
+        return std::count_if(space.breaks().begin(), space.breaks().end(), [&](const SplineBreak& knot) {
+          return knot.continuity < space.degree() - 1 && knot.at < x;
+        });
+      };
+      return std::pair{before(field.u(), uv.X()), before(field.v(), uv.Y())};
+    };
+    auto here = spans(0.0);
+    for (int i = 1; i <= count; ++i) {
+      const auto next = spans(static_cast<double>(i) / count);
+      if (next != here) {
+        double a = static_cast<double>(i - 1) / count;
+        double b = static_cast<double>(i) / count;
+        for (int k = 0; k < 40; ++k) {
+          const double mid = 0.5 * (a + b);
+          (spans(mid) == here ? a : b) = mid;
+        }
+        close.push_back(0.5 * (a + b));
+      }
+      here = next;
+    }
+    std::vector<double> at;
+    for (int i = 0; i <= count - (m_source.closed ? 1 : 0); ++i) {
+      at.push_back(static_cast<double>(i) / count);
+    }
+    const double span = std::min(finest / (part * m_source.length), 0.25);
+    for (const double x : close) {
+      for (const double off : {0.0, 0.03, 0.09, 0.17, 0.27, 0.39, 0.53, 0.69, 0.87}) {
+        for (const double side : {-1.0, 1.0}) {
+          const double y = x + side * std::max(off * span, 1.0e-9);
+          if (y >= 0.0 && y <= 1.0) {
+            at.push_back(y);
+          }
+        }
+      }
+    }
+    std::sort(at.begin(), at.end());
+    std::vector<std::array<double, 2>> found;
+    for (std::size_t i = 0; i < at.size(); ++i) {
+      const double gap = (i + 1 < at.size() ? at[i + 1] : 1.0) - (i > 0 ? at[i - 1] : 0.0);
+      found.push_back({m_pairing.from + part * at[i], std::max(0.5 * gap, 0.1 / count)});
+    }
+    return found;
+  }
+
+  // Values at shares of the source chain's length evened out along it,
+  // between its corners: at each the line fitted to those near it.
+  std::vector<gp_Vec> evened_along(const std::vector<double>& at, const std::vector<gp_Vec>& values,
+                                   double reach) const {
+    std::vector<double> corners = corners_of(m_patch, m_source);
+    std::sort(corners.begin(), corners.end());
+    const auto stretch = [&](double x) {
+      return std::upper_bound(corners.begin(), corners.end(), x) - corners.begin();
+    };
+    const long pieces = static_cast<long>(corners.size());
+    std::vector<gp_Vec> found;
+    for (const double x : at) {
+      double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+      gp_Vec v0, v1;
+      for (std::size_t i = 0; i < at.size(); ++i) {
+        double off = at[i] - x;
+        if (m_source.closed && corners.empty()) {
+          off -= std::round(off);
+        }
+        const bool same = stretch(at[i]) == stretch(x) || (m_source.closed && pieces > 0 &&
+                                                           stretch(at[i]) % pieces == stretch(x) % pieces);
+        if (!same || std::abs(off) > 5.0 * reach) {
+          continue;
+        }
+        const double before = i > 0 ? at[i] - at[i - 1] : 0.0;
+        const double after = i + 1 < at.size() ? at[i + 1] - at[i] : 0.0;
+        const double w = std::exp(-0.5 * off * off / (reach * reach)) * (before + after + 1.0e-12);
+        s0 += w;
+        s1 += w * off;
+        s2 += w * off * off;
+        v0 += values[i] * w;
+        v1 += values[i] * (w * off);
+      }
+      const double det = s0 * s2 - s1 * s1;
+      found.push_back(det > 1.0e-9 * s0 * s2 ? (v0 * s2 - v1 * s1) / det : v0 / s0);
+    }
+    return found;
+  }
+
+  // Makes the field meet the conditions. What an order leaves free, how the
+  // parameters slide in the surface, is taken from `guide`; the guide
+  // itself (none given) is made order by order, each from the orders below,
+  // up to the last but one.
+  void solve(SplineField& field, int bending, double finest, double hold, const SplineField* guide) {
+    const int shape_orders = std::max(m_order + 1, 3);
     using Condition = SplineField::Condition;
     const Patch& patch = m_patch;
     const double size = m_feature;
+    // Conditions are met to these shares of what the result may be off: the
+    // field is not bent further for more, which where a face's own data
+    // jump (across a knot) would only make it swing. The shape across the
+    // edges that stay is no more than asked for.
+    constexpr std::array<double, 4> kShares{0.03, 0.03, 0.1, 0.3};
+    constexpr std::array<double, 4> kKept{0.03, 0.3, 0.5, 3.0};
+    // The guide only shows the way.
+    const double close_enough = guide == nullptr ? 100.0 : 1.0;
     std::vector<Condition> held;
     // Nothing moves along the edges that stay, and where they are far from
     // the chain the surface keeps its shape across them.
-    const auto hold = [&](const gp_Pnt2d& uv, const gp_Vec2d& inward, double weight, int orders) {
+    const auto keep = [&](const gp_Pnt2d& uv, const gp_Vec2d& inward, double weight, int orders) {
+      const double all = m_size;
+      const std::array<double, 4> enough{kKept[0] * kBorderGap, kKept[1] * kBorderAngle * size,
+                                         kKept[2] * 1.0e-4 / all * size * size,
+                                         kKept[3] * 1.0e-3 / (all * all) * size * size * size};
       for (int k = 0; k < orders; ++k) {
-        held.push_back({uv.X(), uv.Y(), inward, k, gp_Vec(), weight});
+        held.push_back({uv.X(), uv.Y(), inward, k, gp_Vec(), weight,
+                        close_enough * enough[static_cast<std::size_t>(k)]});
       }
     };
     for (const Kept& kept : m_kept) {
@@ -1013,8 +1316,8 @@ private:
         gp_Vec2d d;
         kept.piece.curve->D1(kept.piece.from + (kept.piece.to - kept.piece.from) * i / count, uv, d);
         d *= kept.piece.to - kept.piece.from;
-        hold(uv, inward_of(patch, uv, d, size, m_left), std::max(length, 0.1 * size) / size / count,
-             kept.shape ? bending : 1);
+        keep(uv, inward_of(patch, uv, d, size, m_left), std::max(length, 0.1 * size) / size / count,
+             kept.shape ? shape_orders : 1);
       }
     }
     for (const auto& [a, b] : m_rest) {
@@ -1024,16 +1327,16 @@ private:
         gp_Vec2d d;
         m_source.at(count > 0 ? a + (b - a) * i / count : a, uv, d);
         const double weight = count > 0 ? (b - a) / count : 0.01;
-        hold(uv, inward_of(patch, uv, d, size, m_left), weight, bending);
+        keep(uv, inward_of(patch, uv, d, size, m_left), weight, shape_orders);
         if (count == 0) {
-          hold(uv, d * (size / std::max(d.Magnitude(), 1.0e-300) / std::max(patch.scale_u, patch.scale_v)), weight,
-               bending);
+          keep(uv, d * (size / std::max(d.Magnitude(), 1.0e-300) / std::max(patch.scale_u, patch.scale_v)), weight,
+               shape_orders);
         }
       }
     }
     if (m_corner) {
-      hold(*m_corner, gp_Vec2d(size / patch.scale_u, 0.0), 0.05, bending);
-      hold(*m_corner, gp_Vec2d(0.0, size / patch.scale_v), 0.05, bending);
+      keep(*m_corner, gp_Vec2d(size / patch.scale_u, 0.0), 0.05, shape_orders);
+      keep(*m_corner, gp_Vec2d(0.0, size / patch.scale_v), 0.05, shape_orders);
     }
     // The chain's places and what the target says there.
     struct Asked {
@@ -1042,16 +1345,13 @@ private:
       std::array<gp_Vec, 4> surface; // S and its derivatives inward
       std::array<gp_Vec, 4> asked;   // of S + D
       ChainStation target;
+      double weight = 0.0;
     };
-    const double part = m_pairing.to - m_pairing.from;
-    const int count = std::clamp(static_cast<int>(part * m_source.length / (finest / 3.0)), 60, 900);
+    const std::vector<std::array<double, 2>> shares = condition_places(finest, field);
     std::vector<Asked> places;
-    for (int i = 0; i <= count; ++i) {
-      if (m_source.closed && i == count) {
-        break;
-      }
+    for (const auto& [share, weight] : shares) {
       Asked place;
-      const double share = m_pairing.from + part * i / count;
+      place.weight = weight;
       gp_Vec2d along;
       m_source.at(share, place.uv, along);
       place.inward = inward_of(patch, place.uv, along, size, m_left);
@@ -1063,6 +1363,21 @@ private:
       }
       place.uv = inside;
       place.surface[0] = gp_Vec(here.point().XYZ());
+      if (guide != nullptr && m_order > 0 && !m_way.square) {
+        // Across the target's chain, where the surface will lie: without
+        // the slide along the chain that the guide shows. What is asked
+        // across then does not lean on how what is missed changes along.
+        constexpr double kStep = 1.0e-5;
+        const double before = m_source.closed ? share - kStep : std::max(share - kStep, 0.0);
+        const double after = m_source.closed ? share + kStep : std::min(share + kStep, 1.0);
+        const auto met = [&](double at) { return m_target.point(m_target.place(m_pairing(at))); };
+        const gp_Vec runs = gp_Vec(met(before), met(after)) / (after - before);
+        const double speed = here.first(along).Magnitude();
+        if (runs.Magnitude() > 1.0e-9 && speed > 1.0e-9) {
+          const gp_Vec now = here.first(place.inward) + guide->along(inside.X(), inside.Y(), place.inward, 1);
+          place.inward -= along * (m_source.length / speed * now.Dot(runs) / runs.SquareMagnitude());
+        }
+      }
       place.surface[1] = here.first(place.inward);
       if (m_order >= 2) {
         place.surface[2] = here.second(place.inward);
@@ -1079,49 +1394,156 @@ private:
       place.asked[0] = gp_Vec(place.target.point.XYZ());
       places.push_back(place);
     }
-    for (int order = 0; order <= m_order; ++order) {
+    // Where a knot of the surface crosses the chain its derivatives of the
+    // orders above the knot's continuity jump, but those of the new surface
+    // cannot, as the target's do not: what is free of them follows the
+    // surface's evened out along the chain.
+    std::array<std::vector<gp_Vec>, 4> evened;
+    for (int order = 1; order <= m_order; ++order) {
+      const std::size_t k = static_cast<std::size_t>(order);
+      for (const Asked& place : places) {
+        evened[k].push_back(place.surface[k]);
+      }
+      if (order > m_continuous) {
+        std::vector<double> at;
+        for (const std::array<double, 2>& share : shares) {
+          at.push_back(share[0]);
+        }
+        evened[k] = evened_along(at, evened[k], 0.07);
+      }
+    }
+    const SplineField& slides = guide != nullptr ? *guide : field;
+    const int last = guide != nullptr || m_order == 0 ? m_order : m_order - 1;
+    for (int order = 0; order <= last; ++order) {
       throw_if_cancelled();
       if (order > 0) {
-        for (Asked& place : places) {
-          gp_Vec now = place.surface[static_cast<std::size_t>(order)] +
-                       field.along(place.uv.X(), place.uv.Y(), place.inward, order);
+        // How fast the surface leaves the target's face, as a share of how
+        // fast it came to the edge: where that is little or back over the
+        // face, all of the chain is taken towards 1 alike, which keeps it
+        // as smooth along the chain as it was.
+        double straighter = 0.0;
+        if (order == 1) {
+          constexpr double kLeast = 0.5;
+          double least = 1.0;
+          for (const Asked& place : places) {
+            const gp_Vec now = place.surface[1] + slides.along(place.uv.X(), place.uv.Y(), place.inward, 1);
+            least = std::min(least, now.Dot(place.target.out) / place.surface[1].Magnitude());
+          }
+          straighter = least < kLeast ? (kLeast - least) / (1.0 - least) : 0.0;
+        }
+        // Across a knot of the target the rate may jump, which no field
+        // that is smooth there can follow: it goes from one to the other
+        // within the stretch the result is measured over.
+        std::vector<gp_Vec> rates;
+        if (order == 3) {
+          std::vector<double> at;
+          for (std::size_t i = 0; i < places.size(); ++i) {
+            const Asked& place = places[i];
+            at.push_back(shares[i][0]);
+            rates.emplace_back(place.target.face.rate(place.asked[1]), 0.0, 0.0);
+          }
+          const std::vector<gp_Vec> even = evened_along(at, rates, 0.35 * kRateReach * (m_pairing.to - m_pairing.from));
+          bool jumps = false;
+          for (std::size_t i = 0; i < places.size() && !jumps; ++i) {
+            const double speed = place_speed(places[i].asked[1], size);
+            jumps = std::abs(even[i].X() - rates[i].X()) > 0.3 * 1.0e-3 / (m_size * m_size) * speed * speed * speed;
+          }
+          if (jumps) {
+            rates = even;
+          }
+        }
+        for (std::size_t i = 0; i < places.size(); ++i) {
+          Asked& place = places[i];
+          gp_Vec now = evened[static_cast<std::size_t>(order)][i] +
+                       slides.along(place.uv.X(), place.uv.Y(), place.inward, order);
           const SurfacePoint& on = place.target.face;
           const gp_Vec& n = on.normal();
           now -= n * now.Dot(n);
-          if (order == 1) {
-            // Away from the target's face, however steeply the face came.
+          if (order == 1 && m_way.square) {
+            now = place.target.out * place.surface[1].Magnitude();
+          } else if (order == 1) {
             const double speed = place.surface[1].Magnitude();
             const double away = now.Dot(place.target.out) / speed;
-            now += place.target.out * ((at_least(away, 0.5) - away) * speed);
+            now += place.target.out * (straighter * (1.0 - away) * speed);
           } else if (order == 2) {
             now += n * on.curvature(place.asked[1], place.asked[1]);
           } else {
             const gp_Vec& bend = place.asked[2];
             const gp_Vec slide = bend - n * bend.Dot(n);
-            now += n * (on.rate(place.asked[1]) + 3.0 * on.curvature(slide, place.asked[1]));
+            now += n * (rates[i].X() + 3.0 * on.curvature(slide, place.asked[1]));
           }
           place.asked[static_cast<std::size_t>(order)] = now;
         }
       }
+      if (order <= 1) {
+        double& most = order == 0 ? m_border_moves : m_border_turns;
+        most = 0.0;
+        for (const Asked& place : places) {
+          most = std::max(most, order == 0 ? (place.asked[0] - place.surface[0]).Magnitude()
+                                           : place.asked[1].Angle(place.surface[1]));
+        }
+      }
+      if (guide != nullptr && order < last) {
+        continue;
+      }
       std::vector<Condition> conditions = held;
       for (const Asked& place : places) {
+        const double speed = place_speed(order > 0 ? place.asked[1] : place.surface[1], size);
+        const double curvature =
+            order > 1 ? std::abs(place.target.face.curvature(place.target.out, place.target.out)) : 0.0;
+        const double rate = order > 2 ? std::abs(place.target.face.rate(place.target.out)) : 0.0;
+        const std::array<double, 4> enough{
+            std::max(kShares[0] * kBorderGap, guide == nullptr ? 1.0e-6 * size : 0.0),
+            kShares[1] * kBorderAngle * speed,
+            kShares[2] * std::max(0.01 * curvature, 1.0e-4 / m_size) * speed * speed,
+            kShares[3] * std::max(0.05 * rate, 1.0e-3 / (m_size * m_size)) * speed * speed * speed};
         for (int k = 0; k <= order; ++k) {
           const std::size_t s = static_cast<std::size_t>(k);
           conditions.push_back({place.uv.X(), place.uv.Y(), place.inward, k, place.asked[s] - place.surface[s],
-                                1.0 / static_cast<double>(places.size())});
+                                place.weight * std::pow(5.0, k), close_enough * enough[s]});
         }
       }
-      field.solve(bending, patch.scale_u / size, patch.scale_v / size, conditions);
+      const bool guides = guide == nullptr;
+      field.solve(bending, patch.scale_u / size, patch.scale_v / size, conditions, hold, guides ? m_way.smooth : 0.0,
+                  !guides);
     }
+  }
+
+  // The least and the most of the target's rate within kRateReach of a share
+  // of its chain, seen as from the station.
+  std::array<double, 2> rates_near(double share, const ChainStation& station) {
+    constexpr int kSteps = 2000;
+    if (m_rates.empty()) {
+      for (int i = 0; i <= kSteps; ++i) {
+        const ChainStation there = m_target.station(m_target.place(static_cast<double>(i) / kSteps), 3);
+        m_rates.push_back({there.face.normal(), there.face.rate(there.out)});
+      }
+    }
+    const double here = station.face.rate(station.out);
+    std::array<double, 2> found{here, here};
+    const double reach = kRateReach * std::abs(m_pairing.slope) * (m_pairing.to - m_pairing.from);
+    const int first = static_cast<int>(std::ceil((share - reach) * kSteps));
+    const int last = static_cast<int>(std::floor((share + reach) * kSteps));
+    for (int i = first; i <= last; ++i) {
+      if (!m_target.closed() && (i < 0 || i > kSteps)) {
+        continue;
+      }
+      const int round = m_target.closed() ? (i % kSteps + kSteps) % kSteps : i;
+      const auto& [normal, rate] = m_rates[static_cast<std::size_t>(round)];
+      const double seen = normal.Dot(station.face.normal()) < 0.0 ? -rate : rate;
+      found = {std::min(found[0], seen), std::max(found[1], seen)};
+    }
+    return found;
   }
 
   // The new surface against the target along the matched part, and against
   // the old one along the edges that stay.
-  BorderMiss measured(const Geom_BSplineSurface& surface) const {
+  BorderMiss measured(const Geom_BSplineSurface& surface) {
     const occ::handle<Geom_BSplineSurface> held = occ::down_cast<Geom_BSplineSurface>(surface.Copy());
     const GeomAdaptor_Surface made(held);
     BorderMiss worst;
-    const int count = std::clamp(static_cast<int>(12.0 * m_source.length / m_feature * 10.0), 200, 700) + 1;
+    m_stepped = false;
+    const int count = std::clamp(static_cast<int>(1000.0 * m_source.length / m_feature), 1000, 3000) + 1;
     for (int i = 0; i <= count; ++i) {
       const double share = m_pairing.from + (m_pairing.to - m_pairing.from) * i / count;
       gp_Pnt2d uv;
@@ -1137,10 +1559,17 @@ private:
       } else {
         station.point = m_target.point(there);
       }
-      BorderMiss miss = border_miss(here, station, m_continuity, m_size);
+      std::array<double, 2> rates{};
+      if (m_order == 3) {
+        rates = rates_near(m_pairing(share), station);
+      }
+      BorderMiss miss = border_miss(here, station, m_continuity, m_size, m_order == 3 ? &rates : nullptr);
       if (m_order > 0 && here.regular() && here.first(inward).Dot(station.out) <= 0.0) {
         miss.share = 1.0e6;
         miss.worst = "back";
+      }
+      if (m_order == 3 && miss.share <= 1.0 && border_miss(here, station, m_continuity, m_size).share > 1.0) {
+        m_stepped = true;
       }
       worst.include(miss);
     }
@@ -1173,12 +1602,10 @@ private:
     std::vector<ErrorPlace> places{face_place(name), point_place(miss.at)};
     if (miss.worst == "kept") {
       const std::string edge = m_body.edge_name(m_moved_edge);
-      char far[48];
-      std::snprintf(far, sizeof far, "%.4g mm", m_moved);
       throw std::invalid_argument(placed_error(
           "match surface: the face cannot meet the target and keep its other edges where they are; match only a part "
           "of the edges, or a lower continuity",
-          "match surface: edge " + edge + " of face " + name + " would move " + far,
+          "match surface: edge " + edge + " of face " + name + " would move " + short_number(m_moved) + " mm",
           {edge_place(edge), point_place(miss.at)}));
     }
     if (miss.worst == "back") {
@@ -1194,8 +1621,16 @@ private:
                      places));
   }
 
-  // Refuses a surface that folds over itself inside the face.
-  void refuse_folds(const Geom_BSplineSurface& surface) const {
+  // What to say of a surface that folds over itself inside the face or
+  // swings far away from where the face was; nothing for a good one.
+  std::optional<std::string> misshapen(const Geom_BSplineSurface& surface) const {
+    // What the border's own way there and its turn bring about inside, with
+    // some room; the rest is swing.
+    const double across = std::hypot((m_patch.u2 - m_patch.u1) * m_patch.scale_u,
+                                     (m_patch.v2 - m_patch.v1) * m_patch.scale_v);
+    const double most = 2.0 * m_border_moves + (0.1 + 0.5 * m_border_turns) * across;
+    double moves = 0.0;
+    gp_Pnt far;
     BRepTopAdaptor_FClass2d inside(m_patch.face, 1.0e-9);
     constexpr int kSteps = 60;
     for (int i = 0; i <= kSteps; ++i) {
@@ -1210,6 +1645,11 @@ private:
         gp_Pnt p;
         gp_Vec du, dv;
         surface.D1(uv.X(), uv.Y(), p, du, dv);
+        const double moved = p.Distance(m_patch.point(uv));
+        if (moved > moves) {
+          moves = moved;
+          far = p;
+        }
         gp_Vec n = du.Crossed(dv);
         const SurfacePoint old(m_patch.adaptor, uv.X(), uv.Y(), 1);
         const double was = old.du().Crossed(old.dv()).Magnitude();
@@ -1218,15 +1658,24 @@ private:
           n.Normalize();
         }
         if (flat || (before && before->Dot(n) < -0.2)) {
-          throw std::invalid_argument(placed_error(
+          return placed_error(
               "match surface: the face would fold over itself to meet the target; the edges lie too far apart or "
               "turn too much",
               "match surface: face " + named_face(m_body, m_f) + " folds over itself",
-              {face_place(named_face(m_body, m_f)), point_place(p)}));
+              {face_place(named_face(m_body, m_f)), point_place(p)});
         }
         before = n;
       }
     }
+    if (moves > most) {
+      return placed_error(
+          "match surface: the face would swing far away from where it is to meet the target; match a lower "
+          "continuity, or bring the edges nearer each other first",
+          "match surface: face " + named_face(m_body, m_f) + " would move " + short_number(moves) +
+              " mm inside, its border " + short_number(m_border_moves) + " mm",
+          {face_place(named_face(m_body, m_f)), point_place(far)});
+    }
+    return {};
   }
 
   const Shape& m_body;
@@ -1243,7 +1692,17 @@ private:
   double m_low_u = 0.0, m_high_u = 0.0, m_low_v = 0.0, m_high_v = 0.0;
   std::vector<Kept> m_kept;
   std::vector<std::pair<double, double>> m_rest;
+  double m_return = std::numeric_limits<double>::infinity(); // mm, the shortest way back to it
   std::optional<gp_Pnt2d> m_corner;
+  Guide m_way;
+  double m_guide_turns = 0.0; // most_turned() of the last guide that was solved
+  bool m_stepped = false;     // passes_steps() of the last surface measured
+  double m_rough = 0.0;       // and of the field, as a share of it
+  std::optional<SplineField> m_guide;
+  std::vector<std::pair<gp_Vec, double>> m_rates; // at even shares of the target's chain, with the normal there
+  int m_continuous = 0; // the least continuity of the surface's knots
+  double m_border_moves = 0.0; // mm, the farthest along the chain
+  double m_border_turns = 0.0; // radians
   mutable double m_moved = 0.0;
   mutable int m_moved_edge = -1;
 };
@@ -1251,8 +1710,57 @@ private:
 } // namespace
 
 TopoDS_Face matched_trimmed_face(const Shape& body, int f, const EdgeChain& target, Continuity continuity,
-                                 const MatchEdges& edges) {
-  return TrimmedMatch(body, f, target, continuity, edges).face();
+                                 const MatchEdges& edges, std::string& told) {
+  TrimmedMatch match(body, f, target, continuity, edges);
+  const TopoDS_Face face = match.face();
+  if (match.passes_steps()) {
+    told = "the change of the target's curvature (G3) jumps at places along its edges; the matched face passes over "
+           "each jump smoothly, within 2 % of the edges' length to either side, and is G2 there";
+  }
+  return face;
+}
+
+BorderMiss matched_side_miss(const TopoDS_Face& face, const EdgeChain& target, Continuity continuity, double size) {
+  const int order = order_of(continuity);
+  const ChainCurve chain(joined_chain(target, order > 0, "match surface"));
+  const BRepAdaptor_Surface surface(face);
+  const gp_Pnt start = surface.Value(0.0, 0.0);
+  const gp_Pnt end = surface.Value(1.0, 0.0);
+  const gp_Pnt first = chain.point(chain.place(0.0));
+  const gp_Pnt last = chain.point(chain.place(1.0));
+  const bool back = start.Distance(last) + end.Distance(first) < start.Distance(first) + end.Distance(last);
+  BorderMiss worst;
+  const auto gap = [&](const gp_Pnt& a, const gp_Pnt& b) {
+    BorderMiss miss;
+    miss.gap = a.Distance(b);
+    miss.share = miss.gap / kBorderGap;
+    miss.at = a;
+    miss.worst = "gap";
+    worst.include(miss);
+  };
+  gap(start, back ? last : first);
+  gap(end, back ? first : last);
+  constexpr int kStations = 1000;
+  for (int i = 0; i <= kStations; ++i) {
+    // Beside a corner of the target each side is compared with its own edge.
+    const double s = std::clamp((i + 0.37 * (i % 2)) / kStations, 0.0, 1.0);
+    const SurfacePoint here(surface, s, 1.0e-9, std::max(1, order));
+    const ChainPlace there = chain.nearest(here.point(), chain.place(back ? 1.0 - s : s));
+    ChainStation station;
+    if (order > 0) {
+      station = chain.station(there, std::max(2, order));
+    } else {
+      station.point = chain.point(there);
+    }
+    BorderMiss miss = border_miss(here, station, continuity, size);
+    if (order > 0 && here.regular() && here.first(gp_Vec2d(0.0, 1.0)).Dot(station.out) <= 0.0) {
+      miss.angle = kPi;
+      miss.share = kPi / kBorderAngle;
+      miss.worst = "angle";
+    }
+    worst.include(miss);
+  }
+  return worst;
 }
 
 } // namespace mitcad::geometry::detail

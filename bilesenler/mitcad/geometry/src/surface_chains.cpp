@@ -18,6 +18,7 @@
 #include <BRep_Tool.hxx>
 #include <Geom2d_Curve.hxx>
 #include <GeomAbs_Shape.hxx>
+#include <NCollection_Array1.hxx>
 #include <Precision.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopExp.hxx>
@@ -177,6 +178,25 @@ std::vector<double> ChainCurve::corners() const {
   return found;
 }
 
+std::vector<double> ChainCurve::knots() const {
+  std::vector<double> found;
+  for (const Piece& piece : m_pieces) {
+    const int n = piece.curve->NbIntervals(GeomAbs_C3);
+    NCollection_Array1<double> at(1, n + 1);
+    piece.curve->Intervals(at, GeomAbs_C3);
+    for (int k = 2; k <= n; ++k) {
+      double low = 0.0;
+      double high = piece.lengths.length();
+      for (int i = 0; i < 50; ++i) {
+        const double mid = 0.5 * (low + high);
+        ((piece.lengths.parameter(mid) < at(k)) == piece.reversed ? high : low) = mid;
+      }
+      found.push_back((piece.start + 0.5 * (low + high)) / m_length);
+    }
+  }
+  return found;
+}
+
 gp_Pnt ChainCurve::point(const ChainPlace& place) const { return m_pieces[place.piece].curve->Value(place.at); }
 
 ChainStation ChainCurve::station(const ChainPlace& place, int order) const {
@@ -269,25 +289,28 @@ void BorderMiss::include(const BorderMiss& other) {
   }
 }
 
-std::string BorderMiss::text(Continuity continuity) const {
-  char buffer[320];
-  int n = std::snprintf(buffer, sizeof buffer, "worst gap %.4g mm", gap);
-  if (continuity >= Continuity::G1) {
-    n += std::snprintf(buffer + n, sizeof buffer - static_cast<std::size_t>(n), ", angle %.4g degrees",
-                       angle * 180.0 / 3.14159265358979323846);
-  }
-  if (continuity >= Continuity::G2) {
-    n += std::snprintf(buffer + n, sizeof buffer - static_cast<std::size_t>(n), ", curvature difference %.4g 1/mm",
-                       curvature);
-  }
-  if (continuity >= Continuity::G3) {
-    std::snprintf(buffer + n, sizeof buffer - static_cast<std::size_t>(n), ", curvature rate difference %.4g 1/mm^2",
-                  rate);
-  }
-  return buffer;
+std::string short_number(double value) {
+  char text[32];
+  std::snprintf(text, sizeof text, "%.4g", value);
+  return text;
 }
 
-BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Continuity continuity, double size) {
+std::string BorderMiss::text(Continuity continuity) const {
+  std::string text = "worst gap " + short_number(gap) + " mm";
+  if (continuity >= Continuity::G1) {
+    text += ", angle " + short_number(angle * 180.0 / 3.14159265358979323846) + " degrees";
+  }
+  if (continuity >= Continuity::G2) {
+    text += ", curvature difference " + short_number(curvature) + " 1/mm";
+  }
+  if (continuity >= Continuity::G3) {
+    text += ", curvature rate difference " + short_number(rate) + " 1/mm^2";
+  }
+  return text;
+}
+
+BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Continuity continuity, double size,
+                       const std::array<double, 2>* rates) {
   BorderMiss miss;
   miss.at = border.point;
   const auto weigh = [&miss](double value, double allowed, const char* name) {
@@ -321,7 +344,10 @@ BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Con
     return miss;
   }
   const double our_rate = turn * face.rate(border.out);
-  const double their_rate = border.face.rate(border.out);
+  double their_rate = border.face.rate(border.out);
+  if (rates != nullptr) {
+    their_rate = std::clamp(our_rate, (*rates)[0], (*rates)[1]);
+  }
   miss.rate = std::abs(our_rate - their_rate);
   weigh(miss.rate, std::max(0.05 * std::max(std::abs(our_rate), std::abs(their_rate)), 1.0e-3 / (size * size)),
         "rate");

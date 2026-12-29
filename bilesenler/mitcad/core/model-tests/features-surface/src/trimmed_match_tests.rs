@@ -91,6 +91,46 @@ fn a_match_without_the_new_fields_is_kept_as_before() {
     );
 }
 
+/// A match saved before its result was measured keeps what it was built as
+/// (the kernel warns) until it is edited; a new or an edited one is refused
+/// where it misses.
+#[test]
+fn a_match_saved_before_it_was_measured_is_kept_until_it_is_edited() {
+    let (mut b, walls, face, top) = block_and_walls();
+    let value = json!({"type": "match_surface", "body": walls, "face": face, "target": b.body,
+                       "edges": [top], "continuity": "g1"});
+    let uid = add(&mut b.doc, value.clone());
+    let mut saved: Value = serde_json::from_str(&b.doc.to_json()).unwrap();
+    assert_eq!(strip_measured(&mut saved), 1, "a new match is measured");
+    let before = saved.to_string();
+    let mut old = Document::from_json(&before, MockKernel::default()).unwrap();
+    old.recompute();
+    assert_eq!(
+        matches(&old).last().unwrap(),
+        &format!("match_surface({face} kept where unmet to 1 edges, 0 openings, g1)")
+    );
+    // Saving it again does not change what it is.
+    let mut again: Value = serde_json::from_str(&old.to_json()).unwrap();
+    assert_eq!(strip_measured(&mut again), 0);
+    old.edit_feature(uid, &def(value)).unwrap();
+    assert_eq!(
+        matches(&old).last().unwrap(),
+        &format!("match_surface({face} to 1 edges, 0 openings, g1)")
+    );
+}
+
+/// Takes the `measured` flags out of a saved design; how many there were.
+fn strip_measured(value: &mut Value) -> usize {
+    match value {
+        Value::Object(fields) => {
+            let own = usize::from(fields.remove("measured").is_some());
+            own + fields.values_mut().map(strip_measured).sum::<usize>()
+        }
+        Value::Array(items) => items.iter_mut().map(strip_measured).sum(),
+        _ => 0,
+    }
+}
+
 #[test]
 fn what_no_match_or_other_surface_does_is_refused() {
     let (mut b, walls, face, top) = block_and_walls();

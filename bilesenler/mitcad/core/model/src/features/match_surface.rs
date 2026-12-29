@@ -64,6 +64,13 @@ pub struct MatchSurfaceDef<P = ParamId> {
     /// none: the same shares as `range`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_range: Option<[f64; 2]>,
+    /// A version flag: whether a face that does not meet the target as
+    /// asked, or comes apart from its neighbours, is refused. Matches saved
+    /// without it (designs made before the result was measured) keep such a
+    /// face with a warning until they are edited; adding or editing a match
+    /// sets it (`Document::resolve`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub measured: bool,
     #[serde(skip)]
     pub values: PhantomData<P>,
 }
@@ -96,6 +103,7 @@ impl<P> MatchSurfaceDef<P> {
             face_openings: clone,
             range: copy,
             target_range: copy,
+            measured: copy,
             values: phantom,
         }
     }
@@ -179,6 +187,7 @@ impl<K: Kernel> Evaluate<K> for MatchSurfaceDef {
             openings: &face_openings,
             range: self.range,
             target_range: self.target_range,
+            keep_unmet: !self.measured,
         };
         let target = sheet_edges::resolve_chain(
             ctx,
@@ -198,6 +207,7 @@ impl<K: Kernel> Evaluate<K> for MatchSurfaceDef {
             .kernel
             .match_surface(&shape, face.as_ref(), &edges, self.continuity, &part)
             .map_err(kernel_error)?;
+        ctx.warn_notes(&matched);
         Ok(FeatureOutput {
             changes: vec![BodyChange::Set(self.body, matched)],
             ..FeatureOutput::default()

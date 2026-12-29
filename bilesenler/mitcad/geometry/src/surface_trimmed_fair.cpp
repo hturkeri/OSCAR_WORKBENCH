@@ -215,6 +215,7 @@ bool fair(Geom_BSplineSurface& surface, const Net& net, const Fairing& fairing, 
     if (round % 64 == 0) {
       throw_if_cancelled();
     }
+    double farthest = 0.0;
     for (int i = 1; i < net.nu - 1; ++i) {
       for (int j = 1; j < net.nv - 1; ++j) {
         first[net.index(i, j)] = bend(poles, i, j);
@@ -231,8 +232,12 @@ bool fair(Geom_BSplineSurface& surface, const Net& net, const Fairing& fairing, 
         if (length > fairing.tolerance) {
           offset *= fairing.tolerance / length;
         }
+        farthest = std::max(farthest, (original[k] + offset - poles[k]).Modulus());
         poles[k] = original[k] + offset;
       }
+    }
+    if (farthest <= 1.0e-9 * fairing.tolerance) {
+      break;
     }
   }
   bool moved = false;

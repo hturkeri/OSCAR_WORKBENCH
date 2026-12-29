@@ -153,6 +153,7 @@ std::shared_ptr<geometry::Shape> match_surface(const geometry::Shape& body, rust
   };
   part.range = range_of(edges.range);
   part.target_range = range_of(edges.target_range);
+  part.keep_unmet = edges.keep_unmet;
   return geometry::match_surface(body, std::string(face), chain_of(target, bodies), continuity_of(continuity), part);
 }
 

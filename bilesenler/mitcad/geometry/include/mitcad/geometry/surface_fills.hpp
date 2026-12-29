@@ -123,6 +123,11 @@ struct MatchEdges {
   // along (the ends that lie nearer each other are paired); `range` when
   // empty.
   std::optional<std::array<double, 2>> target_range;
+  // Where a whole untrimmed side cannot be met as asked (or the body's
+  // faces come apart by it), false refuses in words; true, for designs that
+  // were built before it was measured, keeps what is made of it, with a note
+  // (Shape::notes) that says what is not met.
+  bool keep_unmet = false;
 
   bool whole() const { return edges.empty() && openings.empty() && !range && !target_range; }
 };
@@ -134,10 +139,11 @@ struct MatchEdges {
 //
 // A face bounded by its surface's parameter range alone whose nearest side
 // meets an open chain up to G2 is rebuilt across to the opposite side,
-// which is kept. Every other request (a trimmed face, chosen edges, a
-// closed chain, a range, G3) bends the face's surface by the smoothest
-// field that meets the target and trims it by the same curves in its
-// parameters: holes and the trims beside the chain keep their place in the
+// which is kept, where that surface measures within the limits and the body
+// stays joined. Every other request (a trimmed face, chosen edges, a
+// closed chain, a range, G3), and such a face where it does not, bends the
+// face's surface by the smoothest field that meets the target and trims it
+// by the same curves in its parameters: holes and the trims beside the chain keep their place in the
 // parameters and ride along; the edges shared with other faces and the
 // outer edges that do not touch the chain stay where they are. The result
 // is measured against the target and the edges kept before it is returned;
@@ -156,8 +162,9 @@ struct Fairing {
 
 // The body with its B-spline faces among `faces` (references; every face
 // when empty) faired: inner control points moved towards a net of less
-// bending, boundary rows kept. On a trimmed face every control point that
-// shapes the surface along an edge is held, so the face keeps its edges
+// bending, boundary rows kept, until the iterations are done or an
+// untrimmed face's surface only bends more by them. On a trimmed face
+// every control point that shapes the surface along an edge is held, so the face keeps its edges
 // and its tangents there exactly, and the net is refined where too few are
 // left to move; refused in words when none is. Faces of other surface
 // types stay as they are; the faces keep their names.

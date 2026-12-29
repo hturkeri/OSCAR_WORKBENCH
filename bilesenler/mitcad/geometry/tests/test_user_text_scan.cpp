@@ -242,6 +242,8 @@ const Allowed kAllowed[] = {
      "check_crossing(): the curvatures for the detail of its placed error"},
     {"network_borders.cpp", "std::snprintf(text, sizeof text, \"%.4g mm\", off + moved)",
      "with_borders(): a distance for the detail of its placed error"},
+    {"surface_chains.cpp", "std::snprintf(text, sizeof text, \"%.4g\", value)",
+     "short_number(): a measured value for an error's detail, placed_error()"},
 };
 
 bool allowed(const std::string& file, const std::string& text) {

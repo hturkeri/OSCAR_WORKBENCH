@@ -1478,6 +1478,26 @@ TopoDS_Face matched_face(const TopoDS_Face& face, const Chain& target, Continuit
   return result;
 }
 
+// How much the surface bends over its parameters: the squares of its second
+// derivatives summed over a grid.
+double bending_of(const Geom_BSplineSurface& surface) {
+  double u1 = 0, u2 = 0, v1 = 0, v2 = 0;
+  surface.Bounds(u1, u2, v1, v2);
+  constexpr int kSteps = 32;
+  double sum = 0.0;
+  for (int i = 0; i < kSteps; ++i) {
+    for (int j = 0; j < kSteps; ++j) {
+      gp_Pnt p;
+      gp_Vec du, dv, duu, dvv, duv;
+      surface.D2(u1 + (u2 - u1) * (i + 0.5) / kSteps, v1 + (v2 - v1) * (j + 0.5) / kSteps, p, du, dv, duu, dvv, duv);
+      const double su = (u2 - u1) * (u2 - u1);
+      const double sv = (v2 - v1) * (v2 - v1);
+      sum += duu.SquareMagnitude() * su * su + 2.0 * duv.SquareMagnitude() * su * sv + dvv.SquareMagnitude() * sv * sv;
+    }
+  }
+  return sum;
+}
+
 // The control net faired in place (see Fairing); true when it moved.
 bool fair_net(Geom_BSplineSurface& surface, const Fairing& fairing) {
   const int nu = surface.NbUPoles();
@@ -1493,10 +1513,21 @@ bool fair_net(Geom_BSplineSurface& surface, const Fairing& fairing) {
     }
   }
   const std::vector<std::vector<gp_XYZ>> original = net;
+  // The steps look at the net as if it were even; near the edges, where it
+  // is not, many of them can bend the surface again. The net of the least
+  // bending is taken, and the steps end where it only grows or nothing
+  // moves any more.
+  std::vector<std::vector<gp_XYZ>> best = net;
+  double least = bending_of(surface);
+  int grown = 0;
   const auto inner = [&](int i, int j) { return i > 0 && j > 0 && i < nu - 1 && j < nv - 1; };
   const auto movable = [&](int i, int j) { return i >= fixed && j >= fixed && i < nu - fixed && j < nv - fixed; };
   const double step = 0.25 * fairing.strength;
   for (int it = 0; it < fairing.iterations; ++it) {
+    if (it % 64 == 0) {
+      throw_if_cancelled();
+    }
+    double farthest = 0.0;
     // The net's Laplacian at inner points (0 on the boundary), then its
     // Laplacian: a step down the bending energy.
     std::vector<std::vector<gp_XYZ>> lap(static_cast<std::size_t>(nu), std::vector<gp_XYZ>(static_cast<std::size_t>(nv)));
@@ -1523,18 +1554,32 @@ bool fair_net(Geom_BSplineSurface& surface, const Fairing& fairing) {
         if (length > fairing.tolerance) {
           moved = from + offset * (fairing.tolerance / length);
         }
-        net[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = moved;
+        gp_XYZ& pole = net[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
+        farthest = std::max(farthest, (moved - pole).Modulus());
+        pole = moved;
+        surface.SetPole(i + 1, j + 1, gp_Pnt(moved));
       }
+    }
+    const double bending = bending_of(surface);
+    if (bending < least) {
+      least = bending;
+      best = net;
+      grown = 0;
+    } else if (++grown >= 20) {
+      break;
+    }
+    if (farthest <= 1.0e-9 * fairing.tolerance) {
+      break;
     }
   }
   bool changed = false;
   for (int i = 0; i < nu; ++i) {
     for (int j = 0; j < nv; ++j) {
-      const gp_XYZ& p = net[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
+      const gp_XYZ& p = best[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
       if ((p - original[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]).Modulus() > 0.0) {
         changed = true;
-        surface.SetPole(i + 1, j + 1, gp_Pnt(p));
       }
+      surface.SetPole(i + 1, j + 1, gp_Pnt(p));
     }
   }
   return changed;
@@ -1587,6 +1632,79 @@ ShapePtr replaced(const Shape& body, const std::map<int, TopoDS_Face>& faces) {
   }
   const Shape pieces(detail::compound_of(parts), named);
   return stitch({&pieces}, kSewing);
+}
+
+constexpr const char* kApart = "match surface: the body's faces would come apart beside the matched edges; unstitch "
+                               "the face first, or match only a part of its edges";
+
+// How many of the body's edges join faces.
+int joined_edges(const Shape& body) {
+  const detail::EdgeFaces faces(body);
+  int count = 0;
+  for (int e = 0; e < body.edge_count(); ++e) {
+    count += faces.at(e).size() > 1 ? 1 : 0;
+  }
+  return count;
+}
+
+// What a design built before the match was measured is told.
+std::string unmet_note(const detail::BorderMiss& miss, bool apart) {
+  if (miss.share <= 1.0 && apart) {
+    return "the matched face came apart from the faces beside it, whose edges stayed where they were; unstitch it "
+           "first, or match only a part of its edges";
+  }
+  const char* what = miss.gap > detail::kBorderGap       ? "does not touch the target all along"
+                     : miss.angle > detail::kBorderAngle ? "is not tangent (G1) to the target everywhere"
+                                                         : "does not have the target's curvature (G2) everywhere";
+  return std::string("the matched face ") + what +
+         "; it is kept as this design was built before. Match a lower continuity, only a part of its edges, or bring "
+         "the edges nearer each other" +
+         (apart ? ". It also came apart from the faces beside it" : "");
+}
+
+// A whole side of an untrimmed face up to G2: rebuilt across to the
+// opposite side where that meets the target, else by the field that trimmed
+// faces are matched with.
+ShapePtr match_whole_side(const Shape& body, int f, const EdgeChain& target, const Chain& chain,
+                          Continuity continuity, const MatchEdges& edges) {
+  Bnd_Box box;
+  BRepBndLib::Add(body.occt(), box, false);
+  BRepBndLib::Add(target.body->occt(), box, false);
+  const double size = std::max(std::sqrt(box.SquareExtent()), 1.0e-3);
+  const int joined = joined_edges(body);
+  ShapePtr across;
+  detail::BorderMiss miss;
+  bool apart = false;
+  try {
+    const TopoDS_Face face = matched_face(body.face(f), chain, continuity);
+    miss = detail::matched_side_miss(face, target, continuity, size);
+    across = replaced(body, {{f, face}});
+    apart = joined_edges(*across) < joined;
+    if (miss.share <= 1.0 && !apart) {
+      return across;
+    }
+  } catch (const std::exception&) {
+    throw_if_cancelled();
+    if (across == nullptr && edges.keep_unmet) {
+      throw;
+    }
+  }
+  try {
+    std::string told; // of G3 alone
+    ShapePtr bent = replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges, told)}});
+    if (joined_edges(*bent) >= joined) {
+      return bent;
+    }
+    throw std::invalid_argument(kApart);
+  } catch (const std::exception&) {
+    throw_if_cancelled();
+    if (!edges.keep_unmet || across == nullptr) {
+      throw;
+    }
+  }
+  const gp_Pnt& at = miss.at;
+  across->add_note(unmet_note(miss, apart), {Shape::NotePlace::at(at.X(), at.Y(), at.Z())});
+  return across;
 }
 
 void require_sheet(const Shape& body, const char* what) {
@@ -1662,9 +1780,17 @@ ShapePtr match_surface(const Shape& body, const std::string& face, const EdgeCha
     }
     const Chain chain = chain_of(target, continuity != Continuity::G0, "match surface");
     if (edges.whole() && continuity != Continuity::G3 && !closed(chain) && natural(body.face(f))) {
-      return replaced(body, {{f, matched_face(body.face(f), chain, continuity)}});
+      return match_whole_side(body, f, target, chain, continuity, edges);
     }
-    return replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges)}});
+    std::string told;
+    const ShapePtr bent = replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges, told)}});
+    if (joined_edges(*bent) < joined_edges(body)) {
+      throw std::invalid_argument(kApart);
+    }
+    if (!told.empty()) {
+      bent->add_info(told);
+    }
+    return bent;
   });
 }
 

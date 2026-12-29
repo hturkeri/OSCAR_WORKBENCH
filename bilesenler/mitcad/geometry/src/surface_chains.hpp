@@ -6,6 +6,7 @@
 // length, a face put on another surface under the same trims
 // (surface_chains.cpp).
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -81,6 +82,8 @@ public:
   // The shares where the chain turns by more than kCorner between two edges
   // (0 where a closed one does so at its start).
   std::vector<double> corners() const;
+  // The shares inside the edges where one's curve is not C3.
+  std::vector<double> knots() const;
   ChainPlace place(double share) const;
   gp_Pnt point(const ChainPlace& place) const;
   // With the face's derivatives up to `order` (1 to 3); throws where the
@@ -107,6 +110,9 @@ private:
   bool m_closed = false;
 };
 
+// A measured value for an error's detail, in four digits.
+std::string short_number(double value);
+
 // How closely two faces meet at a border, against what each continuity
 // allows: 1 is the most allowed.
 struct BorderMiss {
@@ -126,8 +132,10 @@ inline constexpr double kBorderGap = 1.0e-3;
 inline constexpr double kBorderAngle = 0.05 * 3.14159265358979323846 / 180.0;
 // Compares a face's point (derivatives as the continuity needs) with the
 // chain's station nearest it; `size` is the design's, for faces nearly
-// flat.
-BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Continuity continuity, double size);
+// flat. With `rates`, the least and the most of the border's rate close by
+// (it may jump across a knot), the rate is compared with what lies between.
+BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Continuity continuity, double size,
+                       const std::array<double, 2>* rates = nullptr);
 
 // The face on another surface, its trims the same curves in the
 // parameters: new edges and vertices on that surface, the face's own
@@ -138,7 +146,11 @@ TopoDS_Face retrimmed(const TopoDS_Face& face, const occ::handle<Geom_Surface>& 
 // chain and G3 (surface_trimmed_match.cpp): the face `f` of the body on its
 // new surface.
 TopoDS_Face matched_trimmed_face(const Shape& body, int f, const EdgeChain& target, Continuity continuity,
-                                 const MatchEdges& edges);
+                                 const MatchEdges& edges, std::string& told);
+
+// How closely a face made on parameters 0 to 1 both ways, its side v = 0 on
+// the target's open chain, meets the target there; `size` is the design's.
+BorderMiss matched_side_miss(const TopoDS_Face& face, const EdgeChain& target, Continuity continuity, double size);
 
 // Fair Surface on a trimmed B-spline face (surface_trimmed_fair.cpp).
 TopoDS_Face faired_trimmed_face(const Shape& body, int f, const Fairing& fairing);
