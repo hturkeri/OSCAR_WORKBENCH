@@ -46231,9 +46231,9 @@ the edge:
   stops short of the edge's end, where that is more; at most the edge).
   `corners: "round"` keeps them everywhere.
 
-Strips on both sides of mitred corners whose width or angle changes do not
-run into each other smoothly along the whole edge; Thicken refuses them
-together. Make each side a feature of its own (`flip`) to thicken it.
+Strips on both sides of mitred corners, off the tangent plane and with a
+width or an angle that changes, do not run into each other smoothly along
+the whole edge; Thicken refuses them together. Make each side a feature of its own (`flip`) to thicken it.
 
 One closed edge with a corner where it closes is mitred (or rounded) there
 too when a law is given, in two faces; without a law its strip stays open
