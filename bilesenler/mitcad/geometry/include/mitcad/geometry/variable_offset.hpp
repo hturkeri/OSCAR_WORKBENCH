@@ -15,7 +15,7 @@ namespace mitcad::geometry {
 
 // The distances over a face, along its normal (against it where negative),
 // at shares (0 to 1) of the range of its parameters U and V: the box round
-// its trims, its whole range where it has none.
+// its trim curves, its whole range where it has none.
 struct OffsetDistances {
   // At the four corners of the range: least u and v, greatest u and least
   // v, least u and greatest v, greatest u and v; between them in
