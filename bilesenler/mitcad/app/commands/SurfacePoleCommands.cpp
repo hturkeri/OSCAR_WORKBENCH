@@ -566,8 +566,8 @@ CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, con
   const auto lock = [hasFace](std::size_t side, const QString& label) {
     return choiceInput(kSides[side], label, kHolds, kFree)
         .withVisible(hasFace)
-        .withTooltip(QObject::tr("What this side keeps: its control points there stay, drawn as squares. A side the face "
-                                "is trimmed off has no edge to keep"));
+        .withTooltip(QObject::tr("What this side keeps: its control points stay, drawn as squares. "
+                                "A trimmed side has none"));
   };
   const auto rebuild = [](const CommandState& state) { return state.checked(kRebuild); };
   const std::array<InputDef, 4> fit = fitInputs(rebuild);
@@ -678,8 +678,7 @@ CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, con
           .withVisible([](const CommandState& state) {
             return state.checked(kTrims) || state.object(kNow).value(QStringLiteral("trimmed")).toBool();
           })
-          .withTooltip(QObject::tr("The edges cut into the face stay, with their tangents and curvature: every "
-                                   "control point that shapes them is locked")),
+          .withTooltip(QObject::tr("The edges cut into the face stay, with their tangents and curvature")),
       checkInput(kRebuild, QObject::tr("Rebuild First"), false)
           .withVisible(hasFace)
           .withTooltip(QObject::tr("Gives the face other degrees or patches before the moves, its edges kept")),

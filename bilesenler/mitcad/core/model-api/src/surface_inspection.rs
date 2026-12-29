@@ -28,8 +28,8 @@ use mitcad_model::surface_inspection_values::{
 };
 use mitcad_model::topo::FaceName;
 use mitcad_model::{
-    AnalysisDef, DEFAULT_SURFACE_TOLERANCE, Document, HighlightAnalysis,
-    SectionCurvatureAnalysis, SurfaceDeviationAnalysis, Transform,
+    AnalysisDef, DEFAULT_SURFACE_TOLERANCE, Document, HighlightAnalysis, SectionCurvatureAnalysis,
+    SurfaceDeviationAnalysis, Transform,
 };
 
 type P3 = [f64; 3];

@@ -154,7 +154,7 @@ pub(super) fn edit(edit: &spec::SurfaceEdit<'_>) -> ffi::SurfaceEditData {
 }
 
 fn points(values: &[f64]) -> Vec<[f64; 3]> {
-    values.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()
+    values.as_chunks::<3>().0.to_vec()
 }
 
 pub(super) fn poles(data: ffi::SurfacePolesData) -> spec::SurfacePoles {

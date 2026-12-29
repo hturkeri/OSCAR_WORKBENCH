@@ -329,9 +329,9 @@ fn check_range(from: Option<f64>, to: Option<f64>) -> Result<(), String> {
         return Err("a range along the axis has a start and an end".to_owned());
     }
     match (from, to) {
-        (Some(from), Some(to)) if !(from < to) => Err(format!(
-            "the range along the axis must start before its end, got {from} to {to}"
-        )),
+        (Some(from), Some(to)) if from.partial_cmp(&to) != Some(std::cmp::Ordering::Less) => Err(
+            format!("the range along the axis must start before its end, got {from} to {to}"),
+        ),
         _ => Ok(()),
     }
 }

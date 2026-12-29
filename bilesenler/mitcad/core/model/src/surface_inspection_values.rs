@@ -362,9 +362,7 @@ mod tests {
     #[test]
     fn a_wall_square_to_the_lights_is_not_lit() {
         let mut wall = square(10.0, 1);
-        for n in &mut wall.normals {
-            *n = [1.0, 0.0, 0.0];
-        }
+        wall.normals.fill([1.0, 0.0, 0.0]);
         let bands = light_bands(&wall, &row(3, 5.0), 2.0);
         assert_eq!(bands.dark_area, 0.0);
         assert!((bands.light_area - 100.0).abs() < CLOSE);
@@ -423,13 +421,22 @@ mod tests {
         assert!((bands[3].area - 1600.0).abs() < CLOSE, "{bands:?}");
         // Exactly at a threshold, above or below (rounding too): in the
         // band on the side of zero.
-        for (value, band) in [(0.3, 2), (-0.3, 2), (1.1, 3), (-1.1, 1), (-0.300_000_000_000_01, 2)] {
+        for (value, band) in [
+            (0.3, 2),
+            (-0.3, 2),
+            (1.1, 3),
+            (-1.1, 1),
+            (-0.300_000_000_000_01, 2),
+        ] {
             let at = SurfaceDeviation {
                 values: vec![Some(value); found.points.len()],
                 ..found.clone()
             };
             let bands = deviation_bands(&at, &[0.3, 1.1]);
-            assert!((bands[band].area - 1600.0).abs() < CLOSE, "{value}: {bands:?}");
+            assert!(
+                (bands[band].area - 1600.0).abs() < CLOSE,
+                "{value}: {bands:?}"
+            );
         }
         // Triangles with a corner past an open border are left out.
         let mut past = found;

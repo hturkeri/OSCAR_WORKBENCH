@@ -70,6 +70,7 @@ impl Net {
         let (iu, bu) = basis(&self.knots[0], self.counts[0], uv[0]);
         let (iv, bv) = basis(&self.knots[1], self.counts[1], uv[1]);
         let mut out = [[0.0; 3]; 3];
+        #[allow(clippy::needless_range_loop)] // the row of poles and three weights share the index
         for a in 0..4 {
             let row = &self.poles[(iu + a) * self.counts[1] + iv..][..4];
             let (mut value, mut along) = ([0.0; 3], [0.0; 3]);
@@ -233,6 +234,7 @@ pub(super) fn fit(
         products(&knots[outer], counts[outer]),
     );
     let weight = BENDING * smoothing;
+    #[allow(clippy::needless_range_loop)] // rows of the matrix, not of the products alone
     for o in 0..counts[outer] {
         for i in 0..ni {
             let k = number(o, i);
