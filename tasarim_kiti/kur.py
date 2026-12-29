@@ -239,13 +239,20 @@ def opencode_json(hedef: Path, model: str, sunucular: dict, url: str = "http://l
         # opencode'un hazır ajanları (build: kabuk + dosya yazma) kapalı: öğrenci yalnız kitin ajanlarıyla çalışır,
         # model araç yerine kendi betiğini yazamaz.
         "agent": {ad: {"disable": True} for ad in ("build", "plan", "general", "explore")},
-        "provider": saglayici_tanimi(model, url, anahtar_ortam, baglam),
         "mcp": {"timeout": {"startup": 60000, "execution": 3600000}, "servers": sunucular},
         "permissions": [{"action": a, "resource": "*", "effect": "deny"}
                         for a in ("shell", "edit", "webfetch", "websearch", "glob", "grep")]
                        + [{"action": "read", "resource": "*", "effect": "allow"}],
     }
+    if not yerlesik_saglayici(url):
+        d["provider"] = saglayici_tanimi(model, url, anahtar_ortam, baglam)
     _yaz(hedef / "opencode.json", json.dumps(d, ensure_ascii=False, indent=2))
+
+
+def yerlesik_saglayici(url: str | None) -> bool:
+    """--url yok/-: opencode'un kendi (oturum açılmış) sağlayıcısı kullanılır, ör. openai/<model>, anthropic/<model>.
+    provider bloğu yazılmaz; kimlik bilgisi opencode'dadır."""
+    return (url or "").strip().lower() in ("", "-", "yok", "none")
 
 
 def main():
@@ -253,7 +260,7 @@ def main():
     ap.add_argument("--hedef", default=str(KIT / "calisma"), help="opencode proje klasörü (oluşturulur)")
     ap.add_argument("--model", required=True,
                     help="sağlayıcı/model; sağlayıcı adı serbest, model adı sunucudaki ad. Ör. vllm/Qwen/Qwen3-32B")
-    ap.add_argument("--url", default="http://localhost:8000/v1",
+    ap.add_argument("--url", default="http://localhost:8000/v1",  # 'yok': opencode'un yerleşik sağlayıcısı
                     help="OpenAI uyumlu uç nokta (vLLM varsayılanı http://<sunucu>:8000/v1)")
     ap.add_argument("--anahtar_ortam", default=None,
                     help="API anahtarını tutan ortam değişkeninin ADI (ör. VLLM_API_KEY); anahtar dosyaya yazılmaz")

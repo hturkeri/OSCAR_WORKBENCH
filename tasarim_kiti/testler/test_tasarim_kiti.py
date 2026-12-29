@@ -83,6 +83,16 @@ class Ajanlar(unittest.TestCase):
                                                          encoding="utf-8").read().split("ARACLAR", 1)[1:]))
         self.assertIn("yanma-hesap", A["t-boyut"]["mcp"])
 
+    def test_yerlesik_saglayici_provider_yazmaz(self):
+        import json as _j
+        with tempfile.TemporaryDirectory() as t:
+            self.kur.opencode_json(Path(t), "openai/gpt-x", {}, "yok")
+            d = _j.loads((Path(t) / "opencode.json").read_text(encoding="utf-8"))
+            self.assertNotIn("provider", d)
+            self.kur.opencode_json(Path(t), "vllm/q", {}, "http://h:8000/v1", "VLLM_API_KEY")
+            d = _j.loads((Path(t) / "opencode.json").read_text(encoding="utf-8"))
+            self.assertEqual(d["provider"]["vllm"]["options"]["apiKey"], "{env:VLLM_API_KEY}")
+
     def test_ister_dosyalari_bilgi_dizinine_girer(self):
         with tempfile.TemporaryDirectory() as t:
             self.kur.bilgi_topla(Path(t), None, None)

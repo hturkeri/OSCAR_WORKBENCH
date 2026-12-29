@@ -7,6 +7,7 @@ rem  Model kurulmaz: kurumdaki vLLM (ya da baska OpenAI uyumlu) sunucusuna bagla
 rem
 rem  Kullanim:
 rem    kur.bat <saglayici/model> <url> [anahtar_ortam_degiskeni] [workbench_klasoru]
+rem    opencode'un kendi saglayicisi (openai/..., anthropic/...) icin url yerine: yok   ve anahtar yerine: ""
 rem  Ornek:
 rem    kur.bat vllm/Qwen/Qwen3-32B http://llm.kurum.local:8000/v1 VLLM_API_KEY D:\ANSYS_WORKBENCH
 rem  Model adini sunucudan ogrenmek icin:  curl http://llm.kurum.local:8000/v1/models
@@ -34,7 +35,7 @@ if exist paketler (
 
 echo [3/5] opencode ve model sunucusu denetleniyor
 where opencode >nul 2>nul || echo UYARI: opencode bulunamadi. https://opencode.ai
-.venv\Scripts\python.exe -c "import json,os,sys,urllib.request as u; r=u.Request(sys.argv[1].rstrip('/')+'/models'); k=os.environ.get(sys.argv[2]) if sys.argv[2] else None; k and r.add_header('Authorization','Bearer '+k); d=json.load(u.urlopen(r,timeout=10)); print('     sunucudaki modeller:', ', '.join(m['id'] for m in d.get('data',[])))" "%URL%" "%ANAHTAR%" || echo UYARI: %URL%/models okunamadi. Adresi ve anahtari denetleyin.
+if /i "%URL%"=="yok" (echo      yerlesik opencode saglayicisi: %MODEL% ^(opencode auth login ile oturum acik olmali^)) else .venv\Scripts\python.exe -c "import json,os,sys,urllib.request as u; r=u.Request(sys.argv[1].rstrip('/')+'/models'); k=os.environ.get(sys.argv[2]) if sys.argv[2] else None; k and r.add_header('Authorization','Bearer '+k); d=json.load(u.urlopen(r,timeout=10)); print('     sunucudaki modeller:', ', '.join(m['id'] for m in d.get('data',[])))" "%URL%" "%ANAHTAR%" || echo UYARI: %URL%/models okunamadi. Adresi ve anahtari denetleyin.
 
 echo [4/5] Kit kuruluyor (skill, ajan, hook, RAG, arac sunuculari, opencode.json)
 set EK=
