@@ -910,8 +910,8 @@ design in a project.
   (`core/model/src/document/surface_inspections.rs`,
   `surface_inspection_values.rs`, `api/surface_inspection.rs`): three more
   types of the same query. The geometry works on the exact surfaces: a
-  highlight line is marched on the function whose zero is "the normal line
-  meets the light", a section is the kernel's exact section with the plane
+  highlight line is the zero line of "the normal line meets the light",
+  found on the triangles and brought onto the surface, a section is the kernel's exact section with the plane
   curve's own curvature (Meusnier), a deviation the nearest point found by
   a tree of the faces' triangles and Newton on the surfaces, edges and
   corners, signed by the faces that meet there. Rust lays the lights and
