@@ -290,9 +290,13 @@ pub fn deviation_bands(found: &SurfaceDeviation, thresholds: &[f64]) -> Vec<Devi
         };
         let mut before = 0.0;
         for band in &mut bands {
-            let upto = band
-                .to
-                .map_or(1.0, |v| under(v + AT_THRESHOLD.copysign(v)));
+            let upto = band.to.map_or(1.0, |v| {
+                // Level at a threshold: whole on the side of zero.
+                if values.iter().all(|x| (x - v).abs() <= AT_THRESHOLD) {
+                    return if v > 0.0 { 1.0 } else { 0.0 };
+                }
+                under(v)
+            });
             band.area += area * (upto - before);
             before = upto;
         }
