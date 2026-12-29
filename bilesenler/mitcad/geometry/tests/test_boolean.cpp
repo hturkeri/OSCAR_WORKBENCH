@@ -27,6 +27,7 @@
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <GProp_GProps.hxx>
@@ -732,6 +733,22 @@ void test_cut_of_a_surface_body() {
   CHECK(two.pieces.size() == 2);
   CHECK(!cut(sheet, post(100, 5, -10)).touched[0]);
   CHECK(!cut(sheet, BRepPrimAPI_MakeBox(gp_Pnt(60, 0, -5), 10, 40, 10).Shape()).touched[0]);
+  // A hole of 0.1 mm in a sheet of 6 x 4 m, 3e-10 of its area; a tool that
+  // only touches that sheet, at a side or with its end, leaves it whole.
+  const Shape large(BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 6000, 0, 4000).Face(), {});
+  const BooleanResult pin = cut(large, post(3000, 0.05, -10));
+  CHECK(pin.touched[0] && pin.pieces.size() == 1);
+  if (pin.pieces.size() == 1) {
+    int wires = 0;
+    for (TopExp_Explorer w(pin.pieces[0].shape->occt(), TopAbs_WIRE); w.More(); w.Next()) {
+      ++wires;
+    }
+    CHECK(wires == 2);
+    CHECK_NEAR_TOL(area(*pin.pieces[0].shape), 24.0e6 - 0.0025 * kPi, 1e-5);
+  }
+  CHECK(!cut(large, BRepPrimAPI_MakeBox(gp_Pnt(6000, 0, -5), 10, 40, 10).Shape()).touched[0]);
+  CHECK(!cut(large, BRepPrimAPI_MakeBox(gp_Pnt(6000, 10, 0), 0.1, 0.1, 5).Shape()).touched[0]);
+  CHECK(!cut(large, BRepPrimAPI_MakeSphere(gp_Pnt(3000, 2000, 5), 5).Shape()).touched[0]);
   const BooleanResult gone = cut(sheet, BRepPrimAPI_MakeBox(gp_Pnt(-5, -5, -5), 80, 60, 10).Shape());
   CHECK(gone.touched[0] && gone.pieces.empty());
   // Several faces: an open box's five, a post through its floor.

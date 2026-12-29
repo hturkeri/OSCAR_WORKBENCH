@@ -17,6 +17,8 @@
 
 #include <BOPAlgo_Alerts.hxx>
 #include <BOPAlgo_GlueEnum.hxx>
+#include <BOPTools_AlgoTools3D.hxx>
+#include <IntTools_Context.hxx>
 #include <Message_Alert.hxx>
 #include <Message_Report.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -778,6 +780,24 @@ bool overlaps(const Shape& target, const Shape& tool) {
   Inside inside_tool(tool.occt());
   return common_ball(tool.occt(), inside_tool, target.occt(), target_box, inside_target, least) ||
          common_ball(target.occt(), inside_target, tool.occt(), tool_box, inside_tool, least);
+}
+
+// Whether one of the faces (what a surface body and the tool have in common)
+// runs inside the tool, not on its boundary only as where the two touch.
+bool runs_inside(const std::vector<detail::FaceNamer::Piece>& common, const Shape& tool) {
+  Inside inside_tool(tool.occt());
+  const Handle(IntTools_Context) context = new IntTools_Context();
+  for (const detail::FaceNamer::Piece& piece : common) {
+    for (TopExp_Explorer face(piece.shape->occt(), TopAbs_FACE); face.More(); face.Next()) {
+      gp_Pnt point;
+      gp_Pnt2d uv;
+      if (BOPTools_AlgoTools3D::PointInFace(TopoDS::Face(face.Current()), point, uv, context) == 0 &&
+          inside_tool(point)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // (mitcad#2979) Whether a cut that left no piece of the target may have cut
@@ -2561,7 +2581,12 @@ BooleanResult merged_boolean(BooleanOp op, const std::vector<const Shape*>& targ
         for (const detail::FaceNamer::Piece& sheet : sheets) {
           after += analysis::surface_properties(sheet.shape->occt()).Mass();
         }
-        if (std::abs(before - after) <= 1.0e-9 * std::max(1.0, before)) {
+        // The integrals' noise hides a hole of 0.1 mm in a sheet of metres:
+        // within it, what the two have in common decides.
+        if (std::abs(before - after) <= 1.0e-9 * std::max(1.0, before) &&
+            !runs_inside(run_operation(BooleanOp::Intersect, {{targets[i], static_cast<int>(i)}}, tool, tool_tag, true)
+                             .sheets(),
+                         tool)) {
           continue;
         }
         trace.note("surface body");
