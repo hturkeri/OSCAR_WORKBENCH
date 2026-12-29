@@ -37,6 +37,7 @@ pub(super) fn put_back(sheet: &Sheet, points: &mut [Point], least: f64) -> Stray
         return out;
     }
     let around = neighbours(points.len(), &sheet.triangles);
+    let mut looked: Vec<(u32, f64, f64)> = Vec::new();
     for v in 0..points.len() {
         // Cheap first: a vertex within reach of its neighbours' middle is
         // none.
@@ -97,11 +98,18 @@ pub(super) fn put_back(sheet: &Sheet, points: &mut [Point], least: f64) -> Stray
                 Some(((sum / rest.len() as f64).sqrt(), off(points[v])))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
-        let Some((varies, far)) = found else {
-            continue;
-        };
-        if far > least && far > FAR * varies {
-            out.vertices.push(v as u32);
+        if let Some((varies, far)) = found {
+            looked.push((v as u32, varies, far));
+        }
+    }
+    // Among a noisy mesh's many vertices some stand far out of the few round
+    // them by chance: also far for what the mesh varies by elsewhere.
+    let mut all: Vec<f64> = looked.iter().map(|l| l.1).collect();
+    all.sort_by(f64::total_cmp);
+    let usual = all.get(all.len() / 2).copied().unwrap_or(0.0);
+    for (v, varies, far) in looked {
+        if far > least && far > FAR * varies.max(usual) {
+            out.vertices.push(v);
             out.farthest = out.farthest.max(far);
         }
     }

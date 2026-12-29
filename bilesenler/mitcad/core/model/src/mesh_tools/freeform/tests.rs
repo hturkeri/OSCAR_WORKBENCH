@@ -935,6 +935,29 @@ fn stray_points_are_left_out_and_told() {
     );
 }
 
+/// Noise with long tails is noise: none of its points is a stray one, but a
+/// stray one among it still is.
+#[test]
+fn noise_is_not_taken_for_stray_points() {
+    for size in [0.01, 0.03, 0.2] {
+        for run in 0..5u64 {
+            let mut mesh = sampled(&sheet, even(80, 60));
+            for (v, p) in mesh.vertices.iter_mut().enumerate() {
+                let seed = 1000 + 2 * (v as u64 + 10_000 * run);
+                let far = (-2.0 * chance(seed).max(1e-12).ln()).sqrt();
+                p[2] += size * far * (TAU * chance(seed + 1)).cos();
+            }
+            for tolerance in [0.001, 0.02] {
+                let f = fit_freeform(&mesh, &automatic(tolerance)).unwrap();
+                assert_eq!(f.strays, Strays::default(), "{size}, {run}, {tolerance}");
+            }
+            mesh.vertices[2470][2] += 20.0 * size;
+            let f = fit_freeform(&mesh, &automatic(0.02)).unwrap();
+            assert_eq!(f.strays.vertices.len(), 1, "{size}, {run}");
+        }
+    }
+}
+
 /// Over a cylinder or a cone whose axis runs askew to the region the surface
 /// ends at the smallest rectangle round it, not at one along the axis.
 #[test]

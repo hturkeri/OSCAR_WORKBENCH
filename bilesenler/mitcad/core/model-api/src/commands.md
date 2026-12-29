@@ -46596,8 +46596,8 @@ says which it was: `… what is left is the mesh's own noise, about 0.029 mm
 together over many triangles (a scanner's waves) is not told from shape.
 
 Single vertices that stand out of the mesh round them by more than three
-times `tolerance` and eight times as far as those vary are left out of the
-fit and of the distances told, with a warning: `1 point of the mesh stands
+times `tolerance` and eight times as far as those, and the mesh as a rule,
+vary are left out of the fit and of the distances told, with a warning: `1 point of the mesh stands
 4.8 mm out of the mesh round it; the surface is fitted without it`. When
 they are more than one in fifty the mesh is taken as it is.
 
