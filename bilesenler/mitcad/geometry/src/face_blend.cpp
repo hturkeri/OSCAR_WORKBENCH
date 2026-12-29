@@ -70,6 +70,7 @@ constexpr double kFit = 2.0e-6;             // mm, between the sections
 constexpr double kOverhang = 3.0;           // radii between two ends
 constexpr double kWide = 2.2;               // rad, wider arcs are of degree 4
 constexpr double kFlat = 1.5e-3;            // rad, the least between the faces
+constexpr double kSmooth = 0.01;             // degrees, faces that meet as one
 constexpr double kTurn = 1.0e-3;            // the least a section goes ahead of its ball
 
 using EdgeFaceMap = NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>;
@@ -1578,9 +1579,9 @@ private:
     if (seeds.found.empty()) {
       const std::string detail = "no ball of radius " + number(radius) + " mm; the faces are about " +
                                  number(seeds.nearest) + " mm apart at their nearest";
-      if (seeds.nearest > 2.0 * radius) {
-        refuse("the ball is too small to reach from one face to the other: they are farther apart than its diameter; "
-               "enlarge the radius",
+      if (seeds.nearest > 2.0 * radius * (1.0 - 1.0e-6)) {
+        refuse("the ball is too small to reach from one face to the other: they are as far apart as its diameter or "
+               "farther; enlarge the radius",
                detail, face_places());
       }
       if (seeds.flat) {
@@ -1847,12 +1848,12 @@ private:
       if (q.p.Distance(at.p[side]) < 3.0 * at.radius) {
         const double hollow = m_sides[side].faces[static_cast<std::size_t>(q.face)].hollow(q.u, q.v);
         // (One of the same radius fills the hollow: it cannot roll in it.)
-        if (hollow * at.radius > (angle < 0.2 ? 1.0 - 1.0e-3 : 1.0 + 1.0e-6)) {
+        if (hollow * at.radius > (angle < kSmooth ? 1.0 - 1.0e-3 : 1.0 + 1.0e-6)) {
           refuse_hollow(side, hollow, at.radius, q.p);
         }
       }
     }
-    if (angle < 0.2) {
+    if (angle < kSmooth) {
       refuse(std::string("the ball cannot roll on from one face of the ") + which(static_cast<int>(side)) +
                  " side to the next, though they meet smoothly; use a slightly smaller radius",
              "the ball's radius is " + number(at.radius) + " mm", {point_place(at.p[side])});

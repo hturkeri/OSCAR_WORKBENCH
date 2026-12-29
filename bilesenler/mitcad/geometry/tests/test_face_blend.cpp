@@ -820,7 +820,7 @@ void test_refusals_in_words() {
   g::FaceBlend blend = blend_of(*floor, {"F1:a"}, *wall, {"F2:b"}, 70.0);
   says(refusal([&] { g::face_blend("F9", blend); }), "too large");
   blend.radii = {{0.0, 3.0}};
-  says(refusal([&] { g::face_blend("F9", blend); }), "farther apart than its diameter");
+  says(refusal([&] { g::face_blend("F9", blend); }), "as far apart as its diameter or farther");
   blend.radii = {{0.0, 0.0}};
   says(refusal([&] { g::face_blend("F9", blend); }), "greater than zero");
   blend.radii = {{0.5, 11.0}, {0.2, 12.0}};
