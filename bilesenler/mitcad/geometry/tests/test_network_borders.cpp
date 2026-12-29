@@ -9,6 +9,7 @@
 // curvature, faces that disagree at a corner and a continuity on an inner
 // curve are refused.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -543,7 +544,7 @@ void test_closed_borders_between_zones_of_one_surface() {
 // the limit apart at a tangent border, curved borders refused, 33 s for the
 // largest), so the surface's curvature must be right at tangent borders too.
 void test_inner_curves_both_ways_wherever_they_lie() {
-  const std::clock_t start = std::clock();
+  double longest = 0.0;
   for (const int points : {7, 9, 17}) {
     NCollection_Array2<gp_Pnt> grid(1, points, 1, points);
     for (int i = 0; i < points; ++i) {
@@ -565,12 +566,14 @@ void test_inner_curves_both_ways_wherever_they_lie() {
                                  net->Value(0.75, 0.5)};
     for (const auto& [u, v] : std::vector<std::pair<double, double>>{{0.6, 0.4}, {0.5, 0.5}, {0.525, 0.475}, {0.4, 0.6}}) {
       for (const g::Continuity continuity : {g::Continuity::G1, g::Continuity::G2}) {
+        const std::clock_t start = std::clock();
         const g::ShapePtr made = g::boundary_network(
             "F9",
             {edges(beside[0], {at[0]}, continuity), sketch("c1", v_line(net, v, 0.3, 0.75)),
              edges(beside[1], {at[1]}, continuity)},
             {edges(beside[2], {at[2]}, continuity), sketch("c2", u_line(net, u, 0.25, 0.7)),
              edges(beside[3], {at[3]}, continuity)});
+        longest = std::max(longest, static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC);
         CHECK(valid(*made));
         for (std::size_t i = 0; i < 4; ++i) {
           char what[128];
@@ -583,9 +586,8 @@ void test_inner_curves_both_ways_wherever_they_lie() {
       }
     }
   }
-  const double seconds = static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
-  std::printf("  24 networks made and measured in %.1f s\n", seconds);
-  CHECK(seconds < 60.0);
+  std::printf("  the longest of 24 networks took %.2f s\n", longest);
+  CHECK(longest < 10.0);
 }
 
 void test_sketch_curves_tangent_to_their_plane() {
