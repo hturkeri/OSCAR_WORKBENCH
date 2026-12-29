@@ -229,6 +229,84 @@ def delik_kaydir(hareketler: dict, revizyon: str, model: str = "R02"):
             "sonraki_adim": "MitCad'de aç (mitcad_ac), yeniden hesaplandığını ve kuralları denetle, kesiti çiz, sonra ağ"}
 
 
+def delik_alanlari(model: str = "R02", x_birincil_mm: float = 40.5, x_ikincil_mm: float = 52.0,
+                   d_sogutma_mm: float = 2.0, bastirilmis_dahil: bool = False, n_sektor: int = 8):
+    """Liner delik sıralarının geometrik alanı (N·π·d²/4), rol ataması ve rol payları. Dosya yazmaz."""
+    from combustor.geometry import mitcad_io as io
+    y = Path(model) if model.endswith(".mitcad") else Path(REVIZYON_KLASORU) / f"AeroJET-CC-{model.upper()}.mitcad"
+    if not y.exists():
+        y = MODELLER / y.name
+    satir, toplam, roller, notlar = [], 0.0, {"birincil": 0.0, "ikincil": 0.0, "seyreltme": 0.0, "sogutma": 0.0}, []
+    for r in io.hole_rows(io.read(y)):
+        if r["d_mm"] <= d_sogutma_mm:
+            rol = "sogutma"
+        elif r["x_mm"] <= x_birincil_mm:
+            rol = "birincil"
+        elif r["x_mm"] <= x_ikincil_mm:
+            rol = "ikincil"
+        else:
+            rol = "seyreltme"
+        alan = r["N"] * math.pi * r["d_mm"] ** 2 / 4
+        dahil = bastirilmis_dahil or not r["desen_bastirilmis"]
+        if r["desen_bastirilmis"]:
+            notlar.append(f"{r['ad']} deseni modelde bastırılmış (modelde 1 delik); "
+                          + ("toplama dahil edildi" if dahil else "toplamdan çıkarıldı"))
+        if abs(r["d_mm"] - d_sogutma_mm) < 1e-9:
+            notlar.append(f"{r['ad']} çapı soğutma eşiğinde (d = {r['d_mm']} mm, kural ≤ → soğutma)")
+        if dahil:
+            toplam += alan
+            roller[rol] += alan
+        satir.append({"ad": r["ad"], "x_mm": r["x_mm"], "d_mm": r["d_mm"], "N": r["N"], "rol": rol,
+                      "alan_mm2": round(alan, 2), "toplama_dahil": dahil})
+    return {"model": y.name, "siralar": satir, "toplam_alan_mm2": round(toplam, 2),
+            "sektor_basina_mm2": round(toplam / n_sektor, 2),
+            "rol_alanlari_mm2": {k: round(v, 2) for k, v in roller.items()},
+            "rol_paylari": {k: round(v / toplam, 4) for k, v in roller.items()} if toplam else {},
+            "kural": f"d ≤ {d_sogutma_mm} soğutma; x ≤ {x_birincil_mm} birincil; x ≤ {x_ikincil_mm} ikincil; kalan seyreltme",
+            "notlar": notlar,
+            "uyari": "Geometrik alan payıdır, hava debisi payı değildir (Cd, annulus basıncı, swirler/dome havası yok)."}
+
+
+def delik_esdeger(N_eski: int, d_eski_mm: float, N_yeni: int, R_mm: float, n_sektor: int = 8,
+                  kopru_min_bolu_d: float = 1.0, kopru_min_mm: float = 3.0):
+    """Delik sayısı değişince toplam alanı koruyan çap, çevresel adım, köprü (ligament) ve sektör periyodikliği.
+    N_yeni sektör sayısının katı değilse en yakın iki geçerli seçenek de hesaplanır. Dosya yazmaz."""
+    if min(N_eski, N_yeni) <= 0 or d_eski_mm <= 0 or R_mm <= 0 or n_sektor <= 0:
+        raise ValueError("N, d, R ve n_sektor pozitif olmalı")
+
+    def bir(N):
+        d = d_eski_mm * math.sqrt(N_eski / N)
+        adim = 2 * math.pi * R_mm / N
+        b = adim - d
+        return {"N": N, "d_mm": round(d, 4), "adim_mm": round(adim, 4), "kopru_mm": round(b, 4),
+                "kopru_bolu_d": round(b / d, 4), "kopru_kurali_saglanir": b >= kopru_min_bolu_d * d and b >= kopru_min_mm,
+                "N_bolu_sektor": round(N / n_sektor, 4), "periyodik": N % n_sektor == 0}
+
+    out = {"eski": bir(N_eski), "yeni": bir(N_yeni),
+           "kural": f"köprü ≥ {kopru_min_bolu_d}·d ve ≥ {kopru_min_mm} mm; N, {n_sektor} sektörün katı olmalı"}
+    if N_yeni % n_sektor:
+        alt = (N_yeni // n_sektor) * n_sektor
+        out["periyodik_secenekler"] = [bir(n) for n in (alt, alt + n_sektor) if n > 0]
+    out["uyari"] = "Eş alan eş debi demek değildir: Cd ve jet nüfuzu çapla değişir; analyze ile doğrula."
+    return out
+
+
+def yakit_hava_orani(m_yakit_kg_s: float, m_hava_kg_s: float, hc_orani: float = 1.92,
+                     lbo_far: float | None = None, birincil_pay: float | None = None):
+    """Anlık/genel FAR, φ ve verilirse LBO FAR'ına oran ile birincil bölge φ'si. Dosya yazmaz."""
+    if m_hava_kg_s <= 0 or m_yakit_kg_s < 0:
+        raise ValueError("hava debisi pozitif, yakıt debisi negatif olmamalı")
+    far = m_yakit_kg_s / m_hava_kg_s
+    fst = _yakit(hc_orani).far_stoich
+    out = {"FAR": _yuvarla(far), "FAR_st": _yuvarla(fst), "phi": _yuvarla(far / fst)}
+    if lbo_far:
+        out["FAR_bolu_LBO"] = _yuvarla(far / lbo_far)
+        out["LBO_altinda"] = far < lbo_far
+    if birincil_pay:
+        out["phi_pz"] = _yuvarla(far / (birincil_pay * fst))
+    return out
+
+
 TERS_AKIS_ISTER = KOK / "requirements" / "ornek_turbosaft_ters_akis.json"
 TERS_AKIS_REF_DEBI = 1.8  # örnek isterin tasarım debisi, kg/s (zarf ölçeklemesinin referansı)
 
@@ -333,6 +411,28 @@ ARACLAR = {
         "delikler eskilerin arasına). Öğrenci onayından sonra çağır; var olan dosyanın üzerine yazmaz.",
         {"hareketler": {"type": "object"}, "revizyon": {"type": "string"}, "model": {"type": "string"}},
         ["hareketler", "revizyon"])),
+    "delik_alanlari": (delik_alanlari, _f(
+        "delik_alanlari", "Liner delik sıralarının geometrik alanı (N·π·d²/4), ister rol kuralına göre rol ataması, "
+        "rol alan payları ve sektör başına alan. Bastırılmış desenleri bildirir ve varsayılan olarak toplamdan çıkarır. "
+        "Dosya yazmaz.",
+        {"model": {"type": "string", "description": "ör. 'R02' ya da .mitcad yolu"},
+         "x_birincil_mm": _n("birincil bölge sonu, varsayılan 40.5"), "x_ikincil_mm": _n("ikincil bölge sonu, varsayılan 52"),
+         "d_sogutma_mm": _n("soğutma deliği çap üst sınırı, varsayılan 2.0"),
+         "bastirilmis_dahil": {"type": "boolean", "description": "bastırılmış desenleri toplama kat (varsayılan hayır)"},
+         "n_sektor": _n("sektör sayısı, varsayılan 8")}, [])),
+    "delik_esdeger": (delik_esdeger, _f(
+        "delik_esdeger", "Delik sayısı değişince toplam alanı koruyan çap, çevresel adım, köprü (ligament) kontrolü ve "
+        "sektör periyodikliği; N sektörün katı değilse en yakın periyodik seçenekleri de hesaplar. Dosya yazmaz.",
+        {"N_eski": _n("mevcut delik sayısı (360°)"), "d_eski_mm": _n("mevcut çap, mm"), "N_yeni": _n("yeni delik sayısı"),
+         "R_mm": _n("deliklerin bulunduğu liner yarıçapı, mm"), "n_sektor": _n("varsayılan 8"),
+         "kopru_min_bolu_d": _n("köprü ≥ k·d, varsayılan 1.0"), "kopru_min_mm": _n("köprü alt sınırı, varsayılan 3 mm")},
+        ["N_eski", "d_eski_mm", "N_yeni", "R_mm"])),
+    "yakit_hava_orani": (yakit_hava_orani, _f(
+        "yakit_hava_orani", "Debilerden anlık/genel FAR ve φ; lbo_far verilirse FAR/LBO oranı, birincil_pay verilirse "
+        "birincil bölge φ'si (tam karışım kabulü). Dosya yazmaz.",
+        {"m_yakit_kg_s": _n("yakıt debisi, kg/s"), "m_hava_kg_s": _n("hava debisi, kg/s"), "hc_orani": _n("Jet-A 1.92"),
+         "lbo_far": _n("sönme FAR'ı (isteğe bağlı)"), "birincil_pay": _n("birincil bölge hava payı 0-1 (isteğe bağlı)")},
+        ["m_yakit_kg_s", "m_hava_kg_s"])),
     "stokiyometrik_far": (stokiyometrik_far, _f(
         "stokiyometrik_far", "CH_y yakıtın stokiyometrik yakıt/hava kütle oranı.",
         {"hc_orani": _n("H/C mol oranı (Jet-A 1.92)")}, [])),

@@ -108,6 +108,7 @@ class Ajanlar(unittest.TestCase):
         self.assertNotIn("listende yoksa, çalışmıyorsa ya da hata veriyorsa DUR", lider)
         self.assertIn("işi durdurma gerekçesi DEĞİLDİR", lider)
         self.assertIn("yanma-hesap_ters_akis_tasarla", uzman)
+        self.assertIn("yanma-hesap_delik_esdeger", uzman)
 
     def test_ister_dosyalari_bilgi_dizinine_girer(self):
         with tempfile.TemporaryDirectory() as t:

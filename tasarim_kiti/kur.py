@@ -59,7 +59,9 @@ ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısının sonucunda
                "çalışmadığını öğrenciye söyle ve kurulumun denetlenmesini iste (kur.bat sonundaki araç sınaması). "
                "Araç olmadan elde edilmiş bir sayıyı sonuç gibi sunma. İşe özel bir araç varsa (ör. turboşaft için "
                "yanma-hesap_ters_akis_tasarla, AeroJET için yanma-hesap_aerojet_ister_analiz) combustor CLI yerine onu "
-               "kullan; araç listeni yanma-hesap_ önekiyle tara.")
+               "kullan; araç listeni yanma-hesap_ önekiyle tara. Delik alanı/rol payı (yanma-hesap_delik_alanlari), delik "
+               "sayısı değişince eş alan çapı ve köprü (yanma-hesap_delik_esdeger) ve debilerden FAR/φ/LBO oranı "
+               "(yanma-hesap_yakit_hava_orani) dosya yazmayan araçlarla hesaplanır; bunlar için analyze koşma.")
 LIDER_ARAC_KURALI = ("\n\nHesap kuralı: sen sayı üretmez, hesap aracı çağırmazsın; araçlar alt uzmanlardadır. Senin "
                      "listende araç görünmemesi normaldir ve işi durdurma gerekçesi DEĞİLDİR: hesabı her zaman aracı olan "
                      "uzmana subagent olarak devret ve kartını bekle. Yalnız uzman 'araç çalışmadı' diye dönerse bunu "
