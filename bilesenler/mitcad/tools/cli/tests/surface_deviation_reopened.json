@@ -1,0 +1,11 @@
+[
+  {"comment": "The design of cli.surface_deviation reopened: the kept analysis with its settings and the same answer; then off = 2: measured again, from -2 to 2, mean off^2 / (3 r), RMS off / sqrt 3; edited to measure the other way round."},
+  {"expect": {"query": {"query": "analyses"}, "result": [{"name": "SurfaceDeviation1", "visible": true, "against": "F2.b0", "tolerance": 0.5, "bands": [0.75], "accuracy": 0.001}]}},
+  {"expect": {"query": {"query": "surface_analysis", "geometry": false, "analysis": {"type": "surface_deviation", "bodies": ["F1.b0"], "against": "F2.b0", "accuracy": 0.001}}, "tolerance": 1e-6,
+    "result": {"mean": 0.03333333333333333, "rms": 0.5773502691896258}}},
+  {"cmd": "set_parameter", "name": "off", "value": 2},
+  {"expect": {"query": {"query": "surface_analysis", "geometry": false, "analysis": {"type": "surface_deviation", "bodies": ["F1.b0"], "against": "F2.b0", "accuracy": 0.001}}, "tolerance": 1e-5,
+    "result": {"mean": 0.13333333333333333, "rms": 1.1547005383792515, "largest": {"value": 2}, "smallest": {"value": -2}}}},
+  {"cmd": "edit_analysis", "name": "SurfaceDeviation1", "def": {"type": "surface_deviation", "bodies": ["F2.b0"], "against": "F1.b0"}},
+  {"expect": {"query": {"query": "analyses"}, "result": [{"name": "SurfaceDeviation1", "bodies": ["F2.b0"], "against": "F1.b0", "tolerance": 0.1}]}}
+]

@@ -1,0 +1,14 @@
+[
+  {"comment": "The design of cli.surface_lines reopened: the kept analyses with their settings; then r = 8: the lit area and the section's curvature follow; the sections edited to cut along the axis."},
+  {"expect": {"query": {"query": "analyses"}, "result": [{"name": "Highlight1", "type": "highlight", "direction": "x", "count": 5, "resolved_direction": [1, 0, 0]},
+    {"name": "SectionCurvature1", "type": "section_curvature", "count": 3, "teeth": 40, "visible": true}]}},
+  {"cmd": "set_parameter", "name": "r", "value": 8},
+  {"expect": {"query": {"query": "surface_analysis", "deviation": 0.0005, "analysis": {"type": "highlight", "bodies": ["F1.b0"], "direction": "x", "angle": 90, "count": 1, "spacing": 10, "distance": 50, "width": 4}}, "tolerance": 1e-3,
+    "result": {"dark_area": 25.6068294, "curves": 2}}},
+  {"expect": {"query": {"query": "surface_analysis", "geometry": false, "analysis": {"type": "section_curvature", "bodies": ["F1.b0"], "count": 3}}, "tolerance": 1e-9,
+    "result": {"curves": 3, "largest": 0.125}}},
+  {"cmd": "edit_analysis", "name": "SectionCurvature1", "def": {"type": "section_curvature", "bodies": ["F1.b0"], "direction": "x", "count": 1}},
+  {"expect": {"query": {"query": "analyses"}, "result": [{"name": "Highlight1"}, {"name": "SectionCurvature1", "direction": "x", "count": 1}]}},
+  {"expect": {"query": {"query": "surface_analysis", "geometry": false, "analysis": {"type": "section_curvature", "bodies": ["F1.b0"], "direction": "x", "count": 1}}, "tolerance": 1e-9,
+    "result": {"curves": 1, "largest": 0, "length": 72, "bodies": [{"least_smooth": "g0"}]}}}
+]
