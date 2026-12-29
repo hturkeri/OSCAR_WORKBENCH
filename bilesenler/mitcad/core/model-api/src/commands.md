@@ -8087,6 +8087,12 @@ A `def` of `"type": "zebra"`, `"curvature"`, `"isocurve"` or
 `analyses` query a Zebra's `stripe_direction`, or `error` while a body or
 the direction is gone.
 
+A `def` of `"type": "highlight"`, `"section_curvature"` or
+`"surface_deviation"` is one of the analyses of [Highlight lines, section
+curvature and surface
+deviation](#highlight-lines-section-curvature-and-surface-deviation)
+(default names `Highlight1`, `SectionCurvature1`, `SurfaceDeviation1`).
+
 - At most one analysis is shown at a time: one section cuts the bodies.
   Showing one hides the others, also in a file read with several shown
   (the first shown stays).
@@ -46396,3 +46402,94 @@ Code: `geometry/include/mitcad/geometry/face_blend.hpp`, `deform_body.hpp`
 `geometry.face_blend`, `geometry.deform_body`,
 `core/model-tests/features-surface/src/face_blend_tests.rs`,
 `deform_body_tests.rs`, `cli.face_blend`, `cli.deform_body`.
+
+## Highlight lines, section curvature and surface deviation
+
+Three more [surface quality analyses](#surface-quality-analyses): kept with
+`add_analysis`, edited, shown and saved as those are, with their `bodies`
+and `faces`, and answered by the same `surface_analysis` query.
+
+```json
+{"cmd": "add_analysis", "def": {"type": "highlight", "bodies": ["F2.b0"], "direction": "x", "count": 16}}
+{"cmd": "add_analysis", "def": {"type": "section_curvature", "bodies": ["F2.b0"], "direction": "y", "count": 7}}
+{"cmd": "add_analysis", "def": {"type": "surface_deviation", "bodies": ["F2.b0"], "against": "F4.b0", "tolerance": 0.05, "bands": [0.1, 0.5]}}
+{"query": "surface_deviation", "bodies": ["F2.b0"], "against": "F4.b0", "tolerance": 0.05}
+```
+
+| Type | Field | |
+|---|---|---|
+| `highlight` | `direction`, `occurrence` | from the bodies to the lights, as a Zebra's |
+| | `angle` | the light lines turned about the direction, degrees (default 0: along X for lights above) |
+| | `count` | light lines, 1 to 100 (default 12) |
+| | `spacing` | between two lines, mm; left out: the bodies' extent across the lines over `count` |
+| | `distance` | from the middle of the bodies' box to the lights, mm; left out: the box's diagonal |
+| | `width` | of a light's band, mm, less than the spacing; left out: half the spacing |
+| `section_curvature` | `direction`, `occurrence` | the planes' normal, as a Zebra's direction |
+| | `count` | planes, 1 to 100 (default 5) |
+| | `spacing` | between two planes, mm; left out: the bodies' extent along the direction over `count` |
+| | `start` | the first plane's place along the direction from the design's origin, mm; left out: the planes are centred on the bodies |
+| | `teeth` | of the comb on each curve, 2 to 1000 (default 50) |
+| | `size` | the longest tooth, times a quarter of the diagonal of the bodies' box (default 1) |
+| `surface_deviation` | `against` | the body the distance is measured to, another one |
+| | `against_faces` | only to these faces of it |
+| | `tolerance` | the distance allowed either way, mm (default 0.1) |
+| | `bands` | up to 10 more distances that part the area, mm |
+| | `limit` | the colors' full strength, mm; left out: the largest found |
+| | `spacing` | the longest distance between measured points, mm; left out: a fortieth of the faces' extent |
+| | `accuracy` | how well the distance is resolved between the points, mm; left out: a twentieth of the tolerance |
+
+**Highlight lines.** A point of a face belongs to a light line when the
+line along the face's normal there, taken both ways, meets it; to its band
+when that line passes the light at most half the `width` away. Across an edge the
+lines jump, across a tangent joint they kink, across a curvature continuous
+one they run on smoothly. The query gives the lines as curves on the
+surfaces, found to 1e-9 mm of the light, with chords within `deviation`;
+a closed line smaller than the faces' triangles can be missed. The bands
+are cut out of the triangles.
+
+**Section curvature.** The curves are the exact sections of the surfaces,
+joined across faces. At each point the curvature is that of the plane
+curve itself, positive where it bulges out of the material, negative where
+it is hollow; a plane lying in a flat face gives the face's border. At a
+joint the angle, the difference of curvature and the continuity reached
+(`g0`, `g1`, `g2`, by 0.1° and 2 % of the larger curvature) are told. An
+inflection is where the bend turns from one side to the other, straight
+stretches passed over; a corner is none, nor is a ripple that stands off
+its chord by less than 0.0001 mm, which fitted surfaces have.
+
+**Surface deviation.** From points on triangles over the faces to the
+nearest point of the other body's faces, wherever that is: inside a face,
+on an edge or at a corner. Positive outside the material; at an edge or a
+corner the side is told by all the faces that meet there. The points lie
+at most `spacing` apart and are set closer until the distance half way
+between two of them is within `accuracy` of their mean; the largest and
+the smallest are refined on the exact surfaces. What is narrower than
+`spacing` can be missed. Mean and RMS are weighted by area. Where the
+nearest point is on an open border of the other body and the way to it is
+not square to its face, there is nothing to measure to: that area is told
+as `past_area` and takes no part in the numbers. After 200 000 points on a
+body the search ends with `complete` false and the difference left in
+`resolved`.
+
+| Query | Fields | Result |
+|---|---|---|
+| `surface_analysis` | as for the others | `type`, and per type: **highlight** `direction`, `along`, `across`, `center` (the row of lights), `lines`, `spacing`, `distance`, `width` (as used), `bodies`: [{`body`, `name`, `faces`, `triangles`: {`dark` (lit), `light`}, `dark_area`, `light_area` (mm²), `count`, `curves`: [{`line`, `face`, `closed`, `points`, `normals`}]}], the totals and `curves` (their count); **section_curvature** `direction`, `places` (along the direction), `origins`, `spacing`, `scale` (mm per 1/mm: a tooth is its curvature times this), `bodies`: [{`body`, `name`, `count`, `length`, `inflections`, `least_smooth`, `largest`, `largest_at`, `curves`: [{`plane`, `closed`, `length`, `largest`, `largest_at`, `smallest_radius`, `inflections` (points), `inflection_count`, `joints`: [{`at`, `angle` (degrees), `curvature_difference`, `curvature_share`, `continuity`}], and with `geometry` `points`, `normals`, `curvatures`, `teeth`}]}], and the totals; **surface_deviation** `against`, `against_name`, `tolerance`, `accuracy`, `limit`, `automatic`, `area`, `past_area`, `mean`, `mean_magnitude`, `rms`, `within` (share within the tolerance), `bands`: [{`from`, `to` (null: without end), `area`, `share`}], `largest`, `smallest`: {`value`, `at`, `nearest`, `face`, `body`}, `points`, `triangles`, `complete`, `bodies`: the same per body with `spacing`, `resolved` and `mesh`: {`positions`, `indices`, `values` (null past a border)} |
+| `surface_deviation` | the fields of the definition without `type`; `geometry` (false) | as above |
+
+Refused in words: neither a body nor a face, settings out of range, a body
+measured against itself, reference faces of another body, a mesh body's
+faces. When a design is turned (`reorient_design`) the directions turn with
+it.
+
+Code: `geometry/include/mitcad/geometry/surface_deviation.hpp`,
+`highlight_lines.hpp`, `section_curvature.hpp` (and their `.cpp`,
+`nearest_on_faces.cpp`, `meshed_faces.cpp`),
+`core/ffi/src/kernel/surface_inspection.rs`,
+`core/cpp/bridge/surface_inspection.cpp`,
+`core/model-base/src/surface_inspection.rs`,
+`core/model/src/surface_inspection_values.rs`,
+`core/model/src/document/surface_inspections.rs`,
+`core/model-api/src/surface_inspection.rs`. Tests:
+`geometry.surface_deviation`, `geometry.surface_lines`,
+`core/model-tests/analysis/src/surface_inspection_tests.rs`,
+`cli.surface_deviation`, `cli.surface_lines`.
