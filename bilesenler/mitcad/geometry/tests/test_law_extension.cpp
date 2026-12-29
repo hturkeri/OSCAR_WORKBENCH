@@ -7,13 +7,19 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomLProp_SLProps.hxx>
+#include <Geom_BezierCurve.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_Plane.hxx>
+#include <NCollection_Array1.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Circ.hxx>
 
@@ -68,21 +74,26 @@ struct Along {
 
 struct Off {
   double gap = 0.0;    // of the strip's near border from the chain
-  double width = 0.0;  // of a line's part square to the chain from the law
+  double width = 0.0;  // of the far border, measured square to the chain, from the law
   double angle = 0.0;  // degrees, from the law's angle
   double range = 0.0;  // how much the width changes over the strip
   int lines = 0;
+  int measured = 0; // of them, those with a plane square to the chain
 
   void print(const char* what) const {
-    std::printf("  %s: %d lines, near border %.2e mm, width %.2e mm, angle %.2e deg\n", what, lines, gap, width, angle);
+    std::printf("  %s: %d of %d lines, near border %.2e mm, width %.2e mm, angle %.2e deg\n", what, measured, lines, gap, width,
+                angle);
   }
 };
 
-// Every strip's straight lines: where each starts on the chain, how long
-// it is square to the chain there and its angle from the face's normal
-// (`angle`, by the share of the chain; none: not measured).
+// Every strip's straight lines: where each starts on the chain; and of its
+// far end, in the plane square to the chain through it: how far it lies
+// from the chain and at what angle from the face's normal (`angle`, by the
+// share of the chain; none: not measured). Ends past an edge's end lie in
+// no such plane and are left out, and those within `zone` mm of one.
 Off measure(const geo::Shape& strips, const char* role, const Along& chain,
-            const std::function<double(double)>& width, const std::function<double(double)>& angle = nullptr) {
+            const std::function<double(double)>& width, const std::function<double(double)>& angle = nullptr,
+            double zone = 0.0) {
   Off off;
   double least = 1e9, most = 0.0;
   for (int f = 0; f < strips.face_count(); ++f) {
@@ -95,50 +106,63 @@ Off measure(const geo::Shape& strips, const char* role, const Along& chain,
       const double u = u1 + (u2 - u1) * i / 97.0;
       const gp_Pnt near = surface.Value(u, surface.FirstVParameter());
       const gp_Pnt far = surface.Value(u, surface.LastVParameter());
-      // The place on the chain.
-      double gap = 1e9, share = 0.0;
-      gp_Vec tangent, normal;
-      double start = 0.0;
+      // The edge the line leaves.
+      double gap = 1e9, start = 0.0, before = 0.0;
+      std::size_t link = 0;
       for (std::size_t k = 0; k < chain.edges.size(); ++k) {
-        const BRepAdaptor_Curve curve(chain.edges[k]);
         double first = 0, last = 0;
         const occ::handle<Geom_Curve> line = BRep_Tool::Curve(chain.edges[k], first, last);
-        std::vector<double> places{first, last};
-        GeomAPI_ProjectPointOnCurve project(near, line, first, last);
-        if (project.NbPoints() > 0) {
-          places.push_back(project.LowerDistanceParameter());
+        const gp_Pnt middle = surface.Value(0.5 * (u1 + u2), surface.FirstVParameter());
+        double here = std::min(line->Value(first).Distance(middle), line->Value(last).Distance(middle));
+        GeomAPI_ProjectPointOnCurve project(middle, line, first, last);
+        here = project.NbPoints() > 0 ? std::min(here, project.LowerDistance()) : here;
+        if (here < gap) {
+          gap = here, link = k, start = before;
         }
-        for (const double t : places) {
-          if (line->Value(t).Distance(near) < gap - 1e-9) {
-            gap = line->Value(t).Distance(near);
-            const double from = GCPnts_AbscissaPoint::Length(curve, first, t, 1.0e-10);
-            share = (start + (chain.forward[k] ? from : chain.lengths[k] - from)) / chain.length;
-            gp_Pnt p;
-            line->D1(t, p, tangent);
-            tangent.Normalize();
-            const occ::handle<Geom_Surface> face = BRep_Tool::Surface(chain.faces[k]);
-            GeomAPI_ProjectPointOnSurf foot(p, face, 1.0e-10);
-            double a = 0, b = 0;
-            foot.LowerDistanceParameters(a, b);
-            GeomLProp_SLProps props(face, a, b, 1, 1e-9);
-            normal = gp_Vec(props.Normal());
-            if (chain.faces[k].Orientation() == TopAbs_REVERSED) {
-              normal.Reverse();
-            }
-          }
-        }
-        start += chain.lengths[k];
+        before += chain.lengths[k];
       }
-      gp_Vec line(near, far);
-      line -= tangent * line.Dot(tangent);
-      off.gap = std::max(off.gap, gap);
-      off.width = std::max(off.width, std::abs(line.Magnitude() - width(share)));
-      least = std::min(least, line.Magnitude());
-      most = std::max(most, line.Magnitude());
-      if (angle) {
-        off.angle = std::max(off.angle, std::abs(line.Angle(normal) * 180.0 / kPi - angle(share)));
-      }
+      const BRepAdaptor_Curve curve(chain.edges[link]);
+      double first = 0, last = 0;
+      const occ::handle<Geom_Curve> line = BRep_Tool::Curve(chain.edges[link], first, last);
+      gap = std::min(line->Value(first).Distance(near), line->Value(last).Distance(near));
+      GeomAPI_ProjectPointOnCurve leaves(near, line, first, last);
+      off.gap = std::max(off.gap, leaves.NbPoints() > 0 ? std::min(gap, leaves.LowerDistance()) : gap);
       ++off.lines;
+      // The plane square to it that holds the far end, nearest the line.
+      double t = 0.0, away = 1e9;
+      const GeomAPI_ProjectPointOnCurve square(far, line, first, last);
+      for (int k = 1; k <= square.NbPoints(); ++k) {
+        if (square.Point(k).Distance(near) < away) {
+          away = square.Point(k).Distance(near);
+          t = square.Parameter(k);
+        }
+      }
+      if (away > 1e8) {
+        continue;
+      }
+      const double from = GCPnts_AbscissaPoint::Length(curve, first, t, 1.0e-10);
+      if (std::min(from, chain.lengths[link] - from) < zone) {
+        continue;
+      }
+      const double share = (start + (chain.forward[link] ? from : chain.lengths[link] - from)) / chain.length;
+      const gp_Pnt p = line->Value(t);
+      const occ::handle<Geom_Surface> face = BRep_Tool::Surface(chain.faces[link]);
+      GeomAPI_ProjectPointOnSurf foot(p, face, 1.0e-10);
+      double a = 0, b = 0;
+      foot.LowerDistanceParameters(a, b);
+      GeomLProp_SLProps props(face, a, b, 1, 1e-9);
+      gp_Vec normal(props.Normal());
+      if (chain.faces[link].Orientation() == TopAbs_REVERSED) {
+        normal.Reverse();
+      }
+      const gp_Vec wide(p, far);
+      off.width = std::max(off.width, std::abs(wide.Magnitude() - width(share)));
+      least = std::min(least, wide.Magnitude());
+      most = std::max(most, wide.Magnitude());
+      if (angle) {
+        off.angle = std::max(off.angle, std::abs(wide.Angle(normal) * 180.0 / kPi - angle(share)));
+      }
+      ++off.measured;
     }
   }
   off.range = most - least;
@@ -269,11 +293,14 @@ void test_a_freeform_chain_on_both_sides() {
   chain.add(*wave, s->Value(3, 0), s->Value(3, 2));
   const auto width = [](double x) { return x < 0.3 ? 4 + 5 * x / 0.3 : 9 - 3 * (x - 0.3) / 0.7; };
   const auto angle = [](double x) { return (0.2 + 0.7 * smoothed(x)) * 180.0 / kPi; };
-  const Off one = measure(*strips, "ruled", chain, width, angle);
+  // At the corner the borders of the side it closes pass each other in
+  // space: there the strips leave the laws within twice their width.
+  const double at_corner = 2.05 * width(chain.lengths[0] / chain.length);
+  const Off one = measure(*strips, "ruled", chain, width, angle, at_corner);
   one.print("freeform, one side");
-  const Off other = measure(*strips, "opposite", chain, width);
+  const Off other = measure(*strips, "opposite", chain, width, nullptr, at_corner);
   other.print("freeform, the other");
-  CHECK(one.lines == 3 * 98 && other.lines == 3 * 98);
+  CHECK(one.lines == 3 * 98 && other.lines == 3 * 98 && one.measured > 100 && other.measured > 100);
   CHECK(one.angle < 1e-2);
   CHECK(one.gap < 1e-4 && one.width < 1e-4 && other.gap < 1e-4 && other.width < 1e-4);
   // One edge alone.
@@ -315,6 +342,119 @@ void test_an_edge_between_two_faces() {
   check_usable(strip, "a strip off a solid's edge");
   CHECK_NEAR(area(strip->occt()), 40 * 7.5);
   CHECK(strip->face_names(0).front() == "F5:ruled(" + edge + ")");
+}
+
+// Lines on the plane z = 0 that leave an edge square to it, of those that
+// start more than `zone` mm from its ends: the most any leans.
+double leaning(const geo::Shape& strips, double length, double zone) {
+  double worst = 0.0;
+  for (int f = 0; f < strips.face_count(); ++f) {
+    const BRepAdaptor_Surface surface(strips.face(f));
+    const double u1 = surface.FirstUParameter(), u2 = surface.LastUParameter();
+    for (int i = 0; i <= 200; ++i) {
+      const double u = u1 + (u2 - u1) * i / 200.0; // mm along the edge
+      if (std::min(u, length - u) < zone) {
+        continue;
+      }
+      gp_Pnt p;
+      gp_Vec along, out;
+      surface.D1(u, surface.FirstVParameter(), p, along, out);
+      worst = std::max(worst, std::abs(along.Normalized().Dot(out.Normalized())));
+    }
+  }
+  return worst;
+}
+
+void test_the_width_square_to_the_edge_holds_up_to_a_corner() {
+  // A steep law round one corner of a square plate, outwards; the strip on
+  // the other side is cut off by its neighbour.
+  const geo::ShapePtr flat = sheet(new Geom_Plane(gp_Ax3()), 0.0, 100.0, 0.0, 100.0);
+  geo::RuledSpec spec = spec_at({gp_Pnt(50, 0, 0), gp_Pnt(100, 50, 0)}, RuledMode::Tangent);
+  spec.distance_law = Law{{{0.0, 5.0}, {1.0, 40.0}}, false};
+  spec.both_sides = true;
+  Along chain;
+  chain.add(*flat, gp_Pnt(0, 0, 0), gp_Pnt(100, 0, 0));
+  chain.add(*flat, gp_Pnt(100, 0, 0), gp_Pnt(100, 100, 0));
+  const geo::ShapePtr strips = geo::ruled_surface(*flat, spec);
+  check_usable(strips, "steep mitred strips", 0.0);
+  const auto law = [](double s) { return 5 + 35 * s; };
+  for (const char* role : {"ruled", "opposite"}) {
+    const Off off = measure(*strips, role, chain, law, [](double) { return 90.0; });
+    off.print(role);
+    CHECK(off.measured > 150 && off.width < 1e-5 && off.angle < 1e-4);
+  }
+  // Inside, the borders cross where one is as wide as the other is short:
+  // p = 22.5 + 0.175 q and q = 22.5 - 0.175 p before and after the corner.
+  const double p = 22.5 * 1.175 / (1 + 0.175 * 0.175);
+  const double lean = leaning(*strips, 100.0, 2.0 * p + 1e-3);
+  std::printf("  lean outside the corner's zone %.1e\n", lean);
+  CHECK(lean < 1e-9);
+}
+
+// A closed curve with a corner at the origin, about 90 degrees, on z = 0.
+geo::ShapePtr drop() {
+  NCollection_Array1<gp_Pnt> poles(1, 4);
+  poles(1) = gp_Pnt(0, 0, 0), poles(2) = gp_Pnt(80, -80, 0), poles(3) = gp_Pnt(80, 80, 0), poles(4) = gp_Pnt(0, 0, 0);
+  const TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(poles)).Edge();
+  return sheet({BRepBuilderAPI_MakeFace(gp_Pln(), BRepBuilderAPI_MakeWire(edge).Wire()).Face()});
+}
+
+void test_one_closed_edge_with_a_corner() {
+  const geo::ShapePtr leaf = drop();
+  geo::RuledSpec spec = spec_at({}, RuledMode::Tangent);
+  spec.openings.front().at.clear();
+  spec.distance_law = Law{{{0.0, 5.0}, {0.5, 8.0}, {1.0, 5.0}}, true};
+  const geo::ShapePtr ring = geo::ruled_surface(*leaf, spec);
+  check_usable(ring, "a mitred ring round a drop");
+  std::printf("  drop: %d faces, %d free edges\n", ring->face_count(), free_edges(*ring));
+  CHECK(geo::open_boundary_edges(*ring).size() == 2);
+  spec.corners = geo::RuledCorners::Round;
+  const geo::ShapePtr round = geo::ruled_surface(*leaf, spec);
+  check_usable(round, "a round-cornered ring round a drop");
+  CHECK(geo::open_boundary_edges(*round).size() == 2);
+  // Without a law, as before laws.
+  spec.distance_law.reset();
+  spec.distance = 5.0;
+  CHECK(geo::open_boundary_edges(*geo::ruled_surface(*leaf, spec)).size() == 1);
+}
+
+void test_a_closed_chain_reversed_starts_where_it_did() {
+  // The peak of the law, at a tenth of the way round from the start.
+  const geo::ShapePtr flat = sheet(new Geom_Plane(gp_Ax3()), 0.0, 60.0, 0.0, 30.0);
+  geo::RuledSpec spec = spec_at({}, RuledMode::Normal);
+  spec.openings.front().at.clear();
+  spec.distance_law = Law{{{0.0, 3.0}, {0.1, 12.0}, {0.2, 3.0}, {1.0, 3.0}}, false};
+  const auto peak = [&] {
+    gp_Pnt top(0, 0, 0);
+    const geo::ShapePtr strip = geo::ruled_surface(*flat, spec);
+    for (TopExp_Explorer v(strip->occt(), TopAbs_VERTEX); v.More(); v.Next()) {
+      const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
+      top = std::abs(p.Z()) > std::abs(top.Z()) ? p : top;
+    }
+    // Round the plate from its corner at the origin.
+    return top.Y() < 1e-6 ? top.X() : top.X() > 60 - 1e-6 ? 60 + top.Y() : top.Y() > 30 - 1e-6 ? 150 - top.X() : 180 - top.Y();
+  };
+  const double one = peak();
+  spec.reverse_laws = true;
+  const double other = peak();
+  const double start = std::fmod(one - 18.0 + 180.0, 180.0);
+  std::printf("  peak at %.4f, reversed %.4f, start %.4f\n", one, other, start);
+  CHECK_NEAR(std::fmod(other + 18.0 - start + 180.0, 180.0), 0.0);
+}
+
+void test_directions_that_change_sides_are_told() {
+  // The edge along an arc; the direction lies in the face's plane there.
+  const geo::ShapePtr part = sheet(new Geom_CylindricalSurface(gp_Ax3(), 20.0), 0.0, 2.4, 0.0, 30.0);
+  geo::RuledSpec spec = spec_at({gp_Pnt(20 * std::cos(1.2), 20 * std::sin(1.2), 0)}, RuledMode::Angle);
+  spec.distance_law = Law{{{0.0, 5.0}, {1.0, 6.0}}, false};
+  spec.angle = 0.3;
+  spec.direction = gp_Dir(0, 0, 1);
+  CHECK(refused([&] { geo::ruled_surface(*part, spec); }, "lies in the face's own plane"));
+  spec.direction = gp_Dir(-std::sin(1.234), std::cos(1.234), 0.0);
+  CHECK(refused([&] { geo::ruled_surface(*part, spec); }, "runs along an edge"));
+  spec.mode = RuledMode::Direction;
+  spec.angle = 0.0;
+  CHECK(refused([&] { geo::ruled_surface(*part, spec); }, "runs along an edge"));
 }
 
 void test_laws_are_refused_in_words() {
@@ -362,6 +502,10 @@ MITCAD_BUNDLED_TEST(law_extension) {
   RUN(test_the_law_runs_on_over_the_joints_of_a_chain);
   RUN(test_a_freeform_chain_on_both_sides);
   RUN(test_an_edge_between_two_faces);
+  RUN(test_the_width_square_to_the_edge_holds_up_to_a_corner);
+  RUN(test_one_closed_edge_with_a_corner);
+  RUN(test_a_closed_chain_reversed_starts_where_it_did);
+  RUN(test_directions_that_change_sides_are_told);
   RUN(test_laws_are_refused_in_words);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {

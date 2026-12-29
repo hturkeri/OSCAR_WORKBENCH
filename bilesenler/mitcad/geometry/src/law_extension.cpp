@@ -3,6 +3,7 @@
 // of its chain (surface_offsets.hpp).
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <memory>
@@ -132,21 +133,27 @@ private:
   detail::ArcLength m_lengths;
 };
 
-// How a strip's lines lean at an end of an edge to meet the neighbour's,
-// as shares of the width: along the edge, which changes neither their
-// length square to the edge nor their angle and fades to the edge's other
-// end; and, where the faces beside the two edges differ at the corner, by
-// a rest that fades within twice the width.
-struct Lean {
-  double along = 0.0;
+// How a strip meets its neighbour at an end of an edge. Its far border
+// keeps the laws measured square to the edge as far as the edge goes; the
+// strip's lines run square to the edge except in a zone at the corner,
+// where they lean so that the last one ends in the neighbour's first.
+struct Meeting {
+  // How far past the edge's end (mm along the edge) the last line ends;
+  // negative at an inside corner, where the neighbour cuts the strip off
+  // before the end.
+  double shift = 0.0;
+  double reach = 0.0; // mm: the zone; 0 is none
+  gp_Pnt target;      // where the last line ends
+  gp_Vec slope;       // past the end: the far border's direction there, per mm outwards
+  // Where the two borders pass each other in space, what is left to the
+  // place between them; fades within the zone.
   gp_Vec rest;
-  double reach = 0.0; // mm
-
-  double fading(double from_end) const {
-    const double x = std::clamp(1.0 - from_end / reach, 0.0, 1.0);
-    return x * x * (3.0 - 2.0 * x);
-  }
 };
+
+double fading(double from_end, double reach) {
+  const double x = std::clamp(1.0 - from_end / reach, 0.0, 1.0);
+  return x * x * (3.0 - 2.0 * x);
+}
 
 // An edge of a chain, its rail and where it starts along the chain.
 struct Link {
@@ -154,8 +161,9 @@ struct Link {
   int face = -1;
   std::unique_ptr<Rail> rail;
   double start = 0.0;
-  Lean first;
-  Lean last;
+  std::array<Meeting, 2> first; // of the strip and of the opposite one
+  std::array<Meeting, 2> last;
+  bool halved = false; // one closed edge with a corner where it closes
   TopoDS_Vertex end; // where the chain leaves it
 };
 
@@ -164,6 +172,8 @@ struct RailChain {
   double length = 0.0;
   bool closed = false;
 };
+
+std::size_t of_side(double side) { return side > 0.0 ? 0 : 1; }
 
 double law_at(const std::optional<Law>& law, double constant, double share) {
   return law ? law->value(share) : constant;
@@ -252,16 +262,18 @@ RailChain rail_chain(const Shape& body, std::vector<std::pair<int, TopoDS_Vertex
     left += face_on_left(body, e, face_beside(body, edge_faces, e, beside)) == as_curve ? length : -length;
   }
   const bool lone_loop = order.size() == 1 && chain.closed;
-  const bool back = (left < 0.0) != spec.reverse_laws;
-  if (back && !lone_loop) {
+  const auto turn_round = [&] {
     std::vector<std::pair<int, TopoDS_Vertex>> other;
     for (std::size_t i = order.size(); i-- > 0;) {
       other.emplace_back(order[i].first, start_of(order[i]));
     }
     order = std::move(other);
+  };
+  if (left < 0.0 && !lone_loop) {
+    turn_round();
   }
   if (chain.closed) {
-    // From the first edge given.
+    // From the start of the first edge given.
     for (const int e : picked) {
       const auto found = std::find_if(order.begin(), order.end(), [&](const auto& link) { return link.first == e; });
       if (found != order.end()) {
@@ -270,6 +282,11 @@ RailChain rail_chain(const Shape& body, std::vector<std::pair<int, TopoDS_Vertex
       }
     }
   }
+  // Read from the other end: a closed chain still starts where it did.
+  if (spec.reverse_laws && !lone_loop) {
+    turn_round();
+  }
+  const bool back = (left < 0.0) != spec.reverse_laws;
   for (const auto& [e, end] : order) {
     Link link;
     link.edge = e;
@@ -293,11 +310,104 @@ void check_closed(const std::optional<Law>& law, const char* what) {
   }
 }
 
-// Leans the last line of the strip off one edge and the first line of the
-// next edge's until they are one: along their edges where that is enough
-// (both edges on one smooth face).
-void mitre(Link& before, const gp_Vec& t1, const gp_Vec& d1, Link& after, const gp_Vec& t2, const gp_Vec& d2,
-           double width) {
+// The strip's far border by the laws, `s` mm along the edge.
+gp_Pnt lawful(const RuledSpec& spec, const RailChain& chain, const Link& link, double s, double side) {
+  const Rail::Place place = link.rail->at(s);
+  const double share = std::min(1.0, (link.start + s) / chain.length);
+  return place.point.Translated(direction(spec, place, share) *
+                                (side * law_at(spec.distance_law, spec.distance, share)));
+}
+
+// Refuses, with the reason, directions that change sides along an edge.
+void check_direction(const RuledSpec& spec, const Link& link) {
+  const double length = link.rail->length();
+  constexpr int kLooks = 256;
+  const auto refuse = [&](const std::string& why, double s) {
+    const std::string text = "ruled surface: " + why;
+    throw std::invalid_argument(placed_error(text, text + "; at " + std::to_string(s) + " mm along its edge",
+                                             {point_place(link.rail->at(s).point)}));
+  };
+  const char* const along = "the direction runs along an edge, so the strip has no width there; choose a direction "
+                            "that leaves the edge everywhere";
+  // An angle is turned from its direction towards the outside of the face.
+  const auto opening = [&](double s) {
+    const Rail::Place place = link.rail->at(s);
+    return place.tangent.Crossed(gp_Vec(*spec.direction)).Dot(place.out);
+  };
+  const auto across = [&](double s) {
+    const Rail::Place place = link.rail->at(s);
+    return place.tangent.Crossed(gp_Vec(*spec.direction));
+  };
+  if (!spec.direction || (spec.mode != RuledMode::Direction && spec.mode != RuledMode::Angle)) {
+    return;
+  }
+  gp_Vec before;
+  double opened = 0.0;
+  for (int i = 0; i <= kLooks; ++i) {
+    const double s = length * i / kLooks;
+    const gp_Vec now = across(s);
+    if (now.Magnitude() < 1.0e-6 || (i > 0 && now.Dot(before) < 0.0)) {
+      refuse(along, s);
+    }
+    before = now;
+    if (spec.mode == RuledMode::Angle) {
+      const double open = opening(s);
+      if (std::abs(open) < 1.0e-6 || open * opened < 0.0) {
+        refuse("the direction the angle is measured from lies in the face's own plane at an edge, so the strip would "
+               "change from one side of it to the other; choose a direction that stays on one side of the face",
+               s);
+      }
+      opened = open;
+    }
+  }
+}
+
+// Where the two far borders come nearest each other before the edges'
+// ends: how far before each. False where they do not.
+bool crossing(const RuledSpec& spec, const RailChain& chain, const Link& before, const Link& after, double side,
+              double& p, double& q) {
+  const double most_p = before.rail->length();
+  const double most_q = after.rail->length();
+  const double from = std::max(p, q);
+  const auto one = [&](double x) { return lawful(spec, chain, before, most_p - x, side); };
+  const auto two = [&](double x) { return lawful(spec, chain, after, x, side); };
+  const auto slope = [](const auto& border, double x, double most) {
+    const double h = 1.0e-6 * most;
+    const double low = std::max(0.0, x - h);
+    const double high = std::min(most, x + h);
+    return gp_Vec(border(low), border(high)) / (high - low);
+  };
+  for (int i = 0; i < 60; ++i) {
+    const gp_Vec apart(two(q), one(p));
+    const gp_Vec a = slope(one, p, most_p);
+    const gp_Vec b = slope(two, q, most_q);
+    const double aa = a.SquareMagnitude();
+    const double bb = b.SquareMagnitude();
+    const double ab = a.Dot(b);
+    const double det = aa * bb - ab * ab;
+    if (!(det > 1.0e-8 * aa * bb)) {
+      return false;
+    }
+    const double dp = (-apart.Dot(a) * bb + apart.Dot(b) * ab) / det;
+    const double dq = (apart.Dot(b) * aa - apart.Dot(a) * ab) / det;
+    p += dp;
+    q += dq;
+    if (!(p > 0.0 && q > 0.0 && p < most_p && q < most_q) || std::max(p, q) > 4.0 * from) {
+      return false;
+    }
+    if (std::max(std::abs(dp), std::abs(dq)) < 1.0e-9 * from) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Makes the last line of the strip off one edge and the first line of the
+// next edge's one.
+void mitre(const RuledSpec& spec, const RailChain& chain, Link& before, const Rail::Place& end, const gp_Vec& d1,
+           Link& after, const Rail::Place& begin, const gp_Vec& d2, double width, double side) {
+  const gp_Vec& t1 = end.tangent;
+  const gp_Vec& t2 = begin.tangent;
   const double c = t1.Dot(t2);
   gp_Vec common = (d1 + d2) / (1.0 + d1.Dot(d2));
   double a = 0.0;
@@ -312,67 +422,181 @@ void mitre(Link& before, const gp_Vec& t1, const gp_Vec& d1, Link& after, const 
   if (std::max(std::abs(a), std::abs(b)) > 100.0) {
     throw std::invalid_argument("ruled surface: the strips turn back on each other at a corner");
   }
-  before.last.along = a;
-  before.last.rest = common - d1 - t1 * a;
-  after.first.along = b;
-  after.first.rest = common - d2 - t2 * b;
-  if (std::max(before.last.rest.Magnitude(), after.first.rest.Magnitude()) > 1.0e-9) {
-    before.last.reach = std::min(2.0 * width, before.rail->length());
-    after.first.reach = std::min(2.0 * width, after.rail->length());
+  const double least = 1.0e-4 * width;
+  double past1 = a * width;
+  double past2 = -b * width;
+  gp_Pnt target = end.point.Translated(common * width);
+  if (past1 < -least && past2 < -least) {
+    double p = -past1;
+    double q = -past2;
+    if (crossing(spec, chain, before, after, side, p, q)) {
+      past1 = -p;
+      past2 = -q;
+      const gp_Pnt one = lawful(spec, chain, before, before.rail->length() - p, side);
+      target = one.Translated(gp_Vec(one, lawful(spec, chain, after, q, side)) * 0.5);
+    }
   }
+  const auto meet = [&](Link& link, Meeting& meeting, double past, bool at_end) {
+    const double length = link.rail->length();
+    const auto border = [&](double out) { return lawful(spec, chain, link, at_end ? length + out : -out, side); };
+    const gp_Pnt last = border(0.0);
+    meeting.target = target;
+    if (past > least && past >= 0.5 * last.Distance(target)) {
+      meeting.shift = past;
+      const double h = 1.0e-5 * length;
+      meeting.slope = (gp_Vec(border(-h), last) * 4.0 - gp_Vec(border(-2.0 * h), last)) / (2.0 * h);
+    } else {
+      meeting.shift = past < -least ? std::max(past, -length) : 0.0;
+      meeting.rest = gp_Vec(border(meeting.shift), target);
+    }
+    if (meeting.shift != 0.0 || meeting.rest.Magnitude() > 1.0e-9) {
+      meeting.reach = 2.0 * std::max(width, std::abs(meeting.shift));
+    }
+  };
+  meet(before, before.last[of_side(side)], past1, true);
+  meet(after, after.first[of_side(side)], past2, false);
 }
 
+// The far ends of a strip's lines by where they leave the edge.
+class FarBorder {
+public:
+  FarBorder(const RuledSpec& spec, const RailChain& chain, const Link& link, double side)
+      : m_spec(spec), m_chain(chain), m_link(link), m_side(side), m_length(link.rail->length()),
+        m_first(link.first[of_side(side)]), m_last(link.last[of_side(side)]),
+        // Without room for both zones the lean runs evenly over the edge.
+        m_even((m_first.shift != 0.0 || m_last.shift != 0.0) && m_first.reach + m_last.reach > m_length) {
+    for (const Meeting* meeting : {&m_first, &m_last}) {
+      if (meeting->shift > 0.0) {
+        const gp_Pnt end = lawful(spec, chain, link, meeting == &m_first ? 0.0 : m_length, side);
+        m_ends[meeting == &m_first ? 0 : 1] = end;
+      }
+    }
+  }
+
+  // How far along the edge a line from `s` ends.
+  double station(double s) const {
+    if (m_even) {
+      const double x = s / m_length;
+      return s - m_first.shift * (1.0 - x) + m_last.shift * x;
+    }
+    double at = s;
+    if (m_first.shift != 0.0) {
+      at -= m_first.shift * fading(s, m_first.reach);
+    }
+    if (m_last.shift != 0.0) {
+      at += m_last.shift * fading(m_length - s, m_last.reach);
+    }
+    return at;
+  }
+
+  // Where the line leaves that ends at a station; outside the edge where
+  // none does.
+  double foot(double station) const {
+    if (station <= this->station(0.0)) {
+      return -1.0;
+    }
+    if (station >= this->station(m_length)) {
+      return 2.0 * m_length;
+    }
+    double low = 0.0;
+    double high = m_length;
+    for (int i = 0; i < 100 && high - low > 1.0e-15 * m_length; ++i) {
+      const double middle = 0.5 * (low + high);
+      (this->station(middle) < station ? low : high) = middle;
+    }
+    return 0.5 * (low + high);
+  }
+
+  // Where the border is once differentiable only.
+  std::vector<double> joints() const {
+    std::vector<double> at;
+    if (m_first.shift > 0.0) {
+      at.push_back(foot(0.0));
+    }
+    if (m_last.shift > 0.0) {
+      at.push_back(foot(m_length));
+    }
+    if (m_first.reach > 0.0) {
+      at.push_back(m_first.reach);
+    }
+    if (m_last.reach > 0.0) {
+      at.push_back(m_length - m_last.reach);
+    }
+    return at;
+  }
+
+  gp_Pnt at(double s) const {
+    const double there = station(s);
+    gp_Pnt point;
+    if (there < 0.0 && m_first.shift > 0.0) {
+      point = past(m_first, m_ends[0], -there);
+    } else if (there > m_length && m_last.shift > 0.0) {
+      point = past(m_last, m_ends[1], there - m_length);
+    } else {
+      point = lawful(m_spec, m_chain, m_link, std::clamp(there, 0.0, m_length), m_side);
+    }
+    if (m_first.reach > 0.0) {
+      point.Translate(m_first.rest * fading(s, m_first.reach));
+    }
+    if (m_last.reach > 0.0) {
+      point.Translate(m_last.rest * fading(m_length - s, m_last.reach));
+    }
+    return point;
+  }
+
+private:
+  // Past the edge's end: on as the border ran, bent to the corner's point.
+  static gp_Pnt past(const Meeting& meeting, const gp_Pnt& end, double by) {
+    const double x = by / meeting.shift;
+    const gp_Vec straight = meeting.slope * meeting.shift;
+    return end.Translated(straight * x + (gp_Vec(end, meeting.target) - straight) * (x * x));
+  }
+
+  const RuledSpec& m_spec;
+  const RailChain& m_chain;
+  const Link& m_link;
+  double m_side;
+  double m_length;
+  const Meeting& m_first;
+  const Meeting& m_last;
+  bool m_even;
+  std::array<gp_Pnt, 2> m_ends;
+};
+
 // A strip off an edge between two lengths along it, `side` 1 or -1.
-occ::handle<Geom_BSplineSurface> strip(const RuledSpec& spec, const RailChain& chain, const Link& link, double from,
-                                       double to, double side) {
+occ::handle<Geom_BSplineSurface> strip(const RuledSpec& spec, const RailChain& chain, const Link& link,
+                                       const FarBorder& border, double from, double to) {
   const double length = link.rail->length();
-  const auto width = [&](double s) {
-    return law_at(spec.distance_law, spec.distance, std::min(1.0, (link.start + s) / chain.length));
-  };
   detail::FitSpec fit;
   fit.u1 = from;
   fit.u2 = to;
   fit.v_degree = 1;
   // Smooth laws are level where their pieces meet: once differentiable.
-  const auto add_breaks = [&](const std::optional<Law>& law) {
-    if (!law) {
-      return;
+  const auto add_break = [&](double s) {
+    if (s > from + 1.0e-7 * length && s < to - 1.0e-7 * length &&
+        std::none_of(fit.u_breaks.begin(), fit.u_breaks.end(),
+                     [&](const detail::SplineBreak& knot) { return std::abs(knot.at - s) < 1.0e-7 * length; })) {
+      fit.u_breaks.push_back({s, 1});
     }
-    for (const LawPoint& point : law->points) {
-      const double s = point.at * chain.length - link.start;
-      if (s > from + 1.0e-7 * length && s < to - 1.0e-7 * length &&
-          std::none_of(fit.u_breaks.begin(), fit.u_breaks.end(),
-                       [&](const detail::SplineBreak& knot) { return std::abs(knot.at - s) < 1.0e-7 * length; })) {
-        fit.u_breaks.push_back({s, 1});
+  };
+  for (const std::optional<Law>* law : {&spec.distance_law, &spec.angle_law}) {
+    if (*law) {
+      for (const LawPoint& point : (*law)->points) {
+        add_break(border.foot(point.at * chain.length - link.start));
       }
     }
-    std::sort(fit.u_breaks.begin(), fit.u_breaks.end(),
-              [](const detail::SplineBreak& a, const detail::SplineBreak& b) { return a.at < b.at; });
-  };
-  add_breaks(spec.distance_law);
-  add_breaks(spec.angle_law);
-  const auto leaning = [&](const Rail::Place& place, double s) {
-    const double x = s / length;
-    gp_Vec lean = place.tangent * (link.first.along * (1.0 - x) + link.last.along * x);
-    if (link.first.reach > 0.0) {
-      lean += link.first.rest * link.first.fading(s);
-    }
-    if (link.last.reach > 0.0) {
-      lean += link.last.rest * link.last.fading(length - s);
-    }
-    return lean;
-  };
+  }
+  for (const double s : border.joints()) {
+    add_break(s);
+  }
+  std::sort(fit.u_breaks.begin(), fit.u_breaks.end(),
+            [](const detail::SplineBreak& a, const detail::SplineBreak& b) { return a.at < b.at; });
   const occ::handle<Geom_BSplineSurface> made =
       detail::fitted_surface(
           fit,
           [&](double s, double w) {
-            const Rail::Place place = link.rail->at(s);
-            if (w == 0.0) {
-              return place.point;
-            }
-            const gp_Vec d =
-                direction(spec, place, std::min(1.0, (link.start + s) / chain.length)) + leaning(place, s);
-            return place.point.Translated(d * (side * width(s) * w));
+            const gp_Pnt point = link.rail->at(s).point;
+            return w == 0.0 ? point : point.Translated(gp_Vec(point, border.at(s)) * w);
           },
           "ruled surface")
           .surface;
@@ -403,7 +627,7 @@ occ::handle<Geom_BSplineSurface> strip(const RuledSpec& spec, const RailChain& c
 }
 
 // Where along an edge a law in proportion bends.
-std::vector<double> bends(const RuledSpec& spec, const RailChain& chain, const Link& link) {
+std::vector<double> bends(const RuledSpec& spec, const RailChain& chain, const Link& link, const FarBorder& border) {
   const double length = link.rail->length();
   std::vector<double> at{0.0};
   for (const std::optional<Law>* law : {&spec.distance_law, &spec.angle_law}) {
@@ -411,13 +635,17 @@ std::vector<double> bends(const RuledSpec& spec, const RailChain& chain, const L
       continue;
     }
     for (const LawPoint& point : (*law)->points) {
-      const double s = point.at * chain.length - link.start;
+      const double s = border.foot(point.at * chain.length - link.start);
       const double turn = std::abs((*law)->slope_after(point.at) - (*law)->slope_before(point.at)) / chain.length;
       if (s > 1.0e-5 * length && s < (1.0 - 1.0e-5) * length && turn > 1.0e-7 &&
           std::none_of(at.begin(), at.end(), [&](double t) { return std::abs(t - s) < 1.0e-5 * length; })) {
         at.push_back(s);
       }
     }
+  }
+  // A strip round to its own start is two faces, which can meet there.
+  if (link.halved && at.size() == 1) {
+    at.push_back(0.5 * length);
   }
   at.push_back(length);
   std::sort(at.begin(), at.end());
@@ -457,8 +685,19 @@ ShapePtr detail::law_extension(const Shape& body, const RuledSpec& spec) {
         check_closed(spec.distance_law, "the width");
         check_closed(spec.angle_law, "the angle");
       }
+      for (const Link& link : chain.links) {
+        check_direction(spec, link);
+      }
       const std::size_t count = chain.links.size();
-      for (std::size_t i = 0; count > 1 && i + (chain.closed ? 0 : 1) < count; ++i) {
+      if (count == 1 && chain.closed && (spec.distance_law || spec.angle_law)) {
+        // One closed edge: a corner where it closes, or none.
+        const Rail& rail = *chain.links.front().rail;
+        const Rail::Place end = rail.at(rail.length());
+        const Rail::Place begin = rail.at(0.0);
+        chain.links.front().halved =
+            std::min(end.tangent.Dot(begin.tangent), end.normal.Dot(begin.normal)) < 1.0 - kSameWay;
+      }
+      for (std::size_t i = 0; (count > 1 || chain.links.front().halved) && i + (chain.closed ? 0 : 1) < count; ++i) {
         Link& before = chain.links[i];
         Link& after = chain.links[(i + 1) % count];
         const double share = i + 1 < count ? after.start / chain.length : 1.0;
@@ -472,7 +711,10 @@ ShapePtr detail::law_extension(const Shape& body, const RuledSpec& spec) {
         }
         if (cosine > 1.0 - kSameWay || spec.corners == RuledCorners::Mitre) {
           const double width = law_at(spec.distance_law, spec.distance, share);
-          mitre(before, end.tangent, d1, after, begin.tangent, d2, width);
+          mitre(spec, chain, before, end, d1, after, begin, d2, width, 1.0);
+          if (spec.both_sides) {
+            mitre(spec, chain, before, end, d1.Reversed(), after, begin, d2.Reversed(), width, -1.0);
+          }
           continue;
         }
         // A sector turned about the corner from one strip's end to the
@@ -500,13 +742,15 @@ ShapePtr detail::law_extension(const Shape& body, const RuledSpec& spec) {
         // A free edge has no name: the strip is named after its face.
         const std::string& edge = copy->edge_name(link.edge);
         const std::string& source = edge.empty() ? detail::primary_name(*copy, link.face) : edge;
-        const std::vector<double> at = bends(spec, chain, link);
-        for (std::size_t k = 0; k + 1 < at.size(); ++k) {
-          faces.emplace_back(detail::whole_face(strip(spec, chain, link, at[k], at[k + 1], 1.0), "ruled surface"),
-                             face_name(spec.feature, "ruled", source));
-          if (spec.both_sides) {
-            faces.emplace_back(detail::whole_face(strip(spec, chain, link, at[k], at[k + 1], -1.0), "ruled surface"),
-                               face_name(spec.feature, "opposite", source));
+        for (const double side : {1.0, -1.0}) {
+          if (side < 0.0 && !spec.both_sides) {
+            continue;
+          }
+          const FarBorder border(spec, chain, link, side);
+          const std::vector<double> at = bends(spec, chain, link, border);
+          for (std::size_t k = 0; k + 1 < at.size(); ++k) {
+            faces.emplace_back(detail::whole_face(strip(spec, chain, link, border, at[k], at[k + 1]), "ruled surface"),
+                               face_name(spec.feature, side > 0.0 ? "ruled" : "opposite", source));
           }
         }
       }

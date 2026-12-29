@@ -62,12 +62,17 @@ struct RuledSpec {
   // width (in place of `distance`) and, in the angle mode, the angle (in
   // place of `angle`). A chain runs with the face beside it on its left,
   // seen against the face's normal, a closed one from the start of its
-  // first edge given; the other way round with `reverse_laws`.
+  // first edge given; the other way round, from the same start, with
+  // `reverse_laws`. The width and the angle are those of the far border in
+  // the plane square to the edge. Within twice the width of a mitred corner
+  // the strip's lines lean to meet the neighbour's; the border keeps the laws
+  // there too, except where the two borders pass each other in space. One
+  // closed edge with a corner is mitred there where a law is given.
   std::optional<Law> distance_law;
   std::optional<Law> angle_law;
   bool reverse_laws = false;
   // A second strip on the other side of the chain, each of its lines
-  // opposite the first's and as long.
+  // opposite the first's and as long, except near mitred corners.
   bool both_sides = false;
 
   bool plain() const { return !distance_law && !angle_law && !both_sides; }
