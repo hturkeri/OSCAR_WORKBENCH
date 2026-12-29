@@ -1067,12 +1067,27 @@ std::vector<Field> with_corners(const std::vector<Curve>& curves, const std::vec
 // The second derivatives of a Smooth end: along each edge the normal
 // component the neighbouring face's curvature asks for, the rest blended
 // between the vertices, where both faces' conditions hold.
+// An open section has no corner at its ends (as with_corners). `beside`
+// gives the face next to edge j at a point of it.
+using FaceBeside = std::function<Neighbour::Local(std::size_t, const gp_Pnt&)>;
+
 std::vector<Field> curvature_fields(const std::vector<Curve>& curves, const std::vector<Field>& first,
-                                    const std::vector<Neighbour>& neighbours) {
+                                    const FaceBeside& beside, bool open = false) {
   const std::size_t count = curves.size();
-  const auto local = [&](std::size_t j, double u) { return neighbours[j].at(curves[j]->Value(u)); };
-  std::vector<gp_Vec> corners(count);
+  const auto local = [&](std::size_t j, double u) { return beside(j, curves[j]->Value(u)); };
+  std::vector<gp_Vec> corners(count + 1);
+  if (open) {
+    const double u = curves[count - 1]->LastParameter();
+    const Neighbour::Local l = local(count - 1, u);
+    corners[count] = l.normal * Neighbour::second(l, first[count - 1](u));
+  }
   for (std::size_t a = 0; a < count; ++a) {
+    if (open && a == 0) {
+      const double u = curves[a]->FirstParameter();
+      const Neighbour::Local l = local(a, u);
+      corners[a] = l.normal * Neighbour::second(l, first[a](u));
+      continue;
+    }
     const std::size_t prev = (a + count - 1) % count;
     const double ue = curves[prev]->LastParameter();
     const double us = curves[a]->FirstParameter();
@@ -1096,16 +1111,15 @@ std::vector<Field> curvature_fields(const std::vector<Curve>& curves, const std:
   for (std::size_t j = 0; j < count; ++j) {
     const Curve curve = curves[j];
     const Field f = first[j];
-    const Neighbour& neighbour = neighbours[j];
     const double u0 = curve->FirstParameter();
     const double u1 = curve->LastParameter();
     const gp_Vec ca = corners[j];
-    const gp_Vec cb = corners[(j + 1) % count];
-    const Neighbour::Local l0 = neighbour.at(curve->Value(u0));
-    const Neighbour::Local l1 = neighbour.at(curve->Value(u1));
+    const gp_Vec cb = open && j + 1 == count ? corners[count] : corners[(j + 1) % count];
+    const Neighbour::Local l0 = local(j, u0);
+    const Neighbour::Local l1 = local(j, u1);
     const gp_Vec ra = ca - l0.normal * ca.Dot(l0.normal);
     const gp_Vec rb = cb - l1.normal * cb.Dot(l1.normal);
-    fields.push_back([=, &neighbour](double u) {
+    fields.push_back([=](double u) {
       if (u <= u0) {
         return ca;
       }
@@ -1113,7 +1127,7 @@ std::vector<Field> curvature_fields(const std::vector<Curve>& curves, const std:
         return cb;
       }
       const double s = (u - u0) / (u1 - u0);
-      const Neighbour::Local l = neighbour.at(curve->Value(u));
+      const Neighbour::Local l = beside(j, curve->Value(u));
       const gp_Vec rest = ra * (1 - s) + rb * s;
       return l.normal * Neighbour::second(l, f(u)) + (rest - l.normal * rest.Dot(l.normal));
     });
@@ -1343,6 +1357,13 @@ struct EndRows {
   // quarters (mitcad#2794) and the far end of one: the first derivatives
   // the rows are fitted to, per face, which skin_surfaces holds them to.
   std::vector<Field> wanted;
+  // An end at a chain of edges that continues the faces beside them: per
+  // face, the first and (Smooth) second derivatives the rows are fitted to
+  // and the faces' normals, which skin_surfaces holds them to
+  // (chain_misfits).
+  std::vector<Field> chain_first;
+  std::vector<Field> chain_second;
+  std::vector<Field> chain_normal;
   // (mitcad#2794) A Direction end by quarters at a whole circle: the
   // takeoffs themselves (per face, the derivative by the loft's parameter,
   // without the sign into the loft), the circle's angles, and whether the
@@ -1475,6 +1496,7 @@ EndRows end_rows(const LoftEnd& condition, const SkinSection& section, const std
   }
   std::vector<Field> takeoff;
   std::vector<Neighbour> neighbours;
+  FaceBeside beside = [&neighbours](std::size_t j, const gp_Pnt& p) { return neighbours[j].at(p); };
   gp_Vec axis;
   // Perpendicular (mitcad#2345) to a face: the picked one, else the face
   // section's own; without either, to the section's plane as Direction at
@@ -1561,10 +1583,42 @@ EndRows end_rows(const LoftEnd& condition, const SkinSection& section, const std
         return (n * c + outward * s) * reach(u);
       });
     }
+  } else if (section.side) {
+    // A chain of a body's edges: the face beside each of them continued.
+    auto sides = std::make_shared<std::vector<EdgeSide>>();
+    for (const Curve& curve : curves) {
+      sides->push_back(section.side->beside(curve));
+    }
+    beside = [sides](std::size_t j, const gp_Pnt& p) {
+      const EdgeSide::Local l = (*sides)[j].at(p);
+      if (!l.has_out) {
+        throw std::runtime_error("the face next to a section has no direction across its edge");
+      }
+      Neighbour::Local local;
+      local.normal = l.normal;
+      local.across = l.out;
+      local.su = l.su;
+      local.sv = l.sv;
+      local.suu = l.suu;
+      local.suv = l.suv;
+      local.svv = l.svv;
+      return local;
+    };
+    axis = gp_Vec(here.centre, next.centre);
+    if (axis.Magnitude() > 0.0) {
+      axis.Normalize();
+    }
+    // As long as a face section's tangent takeoff.
+    weight *= vertex_reach(strips, index, adjacent) / length;
+    for (std::size_t j = 0; j < curves.size(); ++j) {
+      const Curve curve = curves[j];
+      takeoff.push_back([=](double u) { return beside(j, curve->Value(u)).across * weight; });
+    }
   } else {
     if (section.face.IsNull() || !section.body) {
       throw std::invalid_argument(std::string("the ") + which +
-                                  " tangent and smooth conditions need a face of a body as the section");
+                                  " tangent and smooth conditions need a face of a body or a chain of a body's edges "
+                                  "as the section");
     }
     const Shape& body = *section.body;
     const int self = body.face_index(section.face);
@@ -1624,7 +1678,7 @@ EndRows end_rows(const LoftEnd& condition, const SkinSection& section, const std
   }
   std::vector<Field> second;
   if (condition.kind == LoftEnd::Kind::Smooth) {
-    second = curvature_fields(curves, first, neighbours);
+    second = curvature_fields(curves, first, beside, here.open);
   }
   rows.order = second.empty() ? 1 : 2;
   for (std::size_t j = 0; j < curves.size(); ++j) {
@@ -1640,6 +1694,14 @@ EndRows end_rows(const LoftEnd& condition, const SkinSection& section, const std
   // A face's normals are no image of the section's curve, nor are fields by
   // quarters: skin_surfaces holds the fitted rows to them (mitcad#2345,
   // mitcad#2794).
+  if (section.side && (condition.kind == LoftEnd::Kind::Tangent || condition.kind == LoftEnd::Kind::Smooth)) {
+    for (std::size_t j = 0; j < curves.size(); ++j) {
+      const Curve curve = curves[j];
+      rows.chain_first.push_back([field = first[j], into](double u) { return field(u) * into; });
+      rows.chain_normal.push_back([=](double u) { return beside(j, curve->Value(u)).normal; });
+    }
+    rows.chain_second = second;
+  }
   if ((condition.kind == LoftEnd::Kind::Perpendicular && !reference.IsNull()) || rows.circle) {
     for (const Field& field : first) {
       rows.wanted.push_back([field, into](double u) { return field(u) * into; });
@@ -1680,6 +1742,48 @@ double fit_error(const EndRows& rows, const std::vector<Strip>& strips, std::siz
   return worst;
 }
 
+// The middles of the knot spans of face `j` in which the rows of an end at a
+// chain of edges are not yet the derivatives they are fitted to: the first
+// within 2e-5 of its length (0.001 degree), the second's part along the
+// face's normal within a tenth of what a curvature may miss (1 %, or
+// 1e-4 / `size` where flat).
+std::vector<double> chain_misfits(const EndRows& rows, const Strip& strip, std::size_t j, std::size_t index,
+                                  double size) {
+  std::vector<double> middles;
+  if (j >= rows.chain_first.size()) {
+    return middles;
+  }
+  const auto fitted = [&](const std::vector<gp_Vec>& row) {
+    NCollection_Array1<gp_Pnt> poles(1, strip.pole_count());
+    for (int k = 1; k <= strip.pole_count(); ++k) {
+      poles(k) = gp_Pnt(row[static_cast<std::size_t>(k) - 1].XYZ());
+    }
+    return Curve(new Geom_BSplineCurve(poles, strip.weights[index], strip.knots, strip.mults, strip.degree));
+  };
+  const Curve first = fitted(rows.first[j]);
+  const Curve second = rows.chain_second.empty() ? Curve() : fitted(rows.second[j]);
+  for (int s = strip.knots.Lower(); s < strip.knots.Upper(); ++s) {
+    const double a = strip.knots(s);
+    const double b = strip.knots(s + 1);
+    for (int k = 1; k <= 4; ++k) {
+      const double u = a + (b - a) * (k - 0.5) / 4.0;
+      const gp_Vec want = rows.chain_first[j](u);
+      bool off = (gp_Vec(first->Value(u).XYZ()) - want).Magnitude() > 2.0e-5 * want.Magnitude();
+      if (!off && !second.IsNull()) {
+        const gp_Vec normal = rows.chain_normal[j](u);
+        const double bend = rows.chain_second[j](u).Dot(normal);
+        const double allowed = std::max(1.0e-3 * std::abs(bend), 1.0e-5 / size * want.SquareMagnitude());
+        off = std::abs(gp_Vec(second->Value(u).XYZ()).Dot(normal) - bend) > allowed;
+      }
+      if (off) {
+        middles.push_back((a + b) / 2.0);
+        break;
+      }
+    }
+  }
+  return middles;
+}
+
 // `from` copied into `to`, whatever its length was.
 template <typename T>
 void copy_into(NCollection_Array1<T>& to, const NCollection_Array1<T>& from) {
@@ -1691,8 +1795,9 @@ void copy_into(NCollection_Array1<T>& to, const NCollection_Array1<T>& from) {
 
 // Knots inserted into the strip's curves at `at` (the curves themselves
 // unchanged, still compatible), a point section's row grown to match:
-// `multiplicity` more each with `add`, else raised to it where lower.
-void insert_knots(Strip& strip, const std::vector<double>& at, int multiplicity, bool add) {
+// `multiplicity` more each with `add`, else raised to it where lower; the
+// curves first raised to `degree` where theirs is lower.
+void insert_knots(Strip& strip, const std::vector<double>& at, int multiplicity, bool add, int degree = 0) {
   std::size_t reference = strip.curves.size();
   for (std::size_t i = 0; i < strip.curves.size(); ++i) {
     if (strip.curves[i].IsNull()) {
@@ -1700,6 +1805,9 @@ void insert_knots(Strip& strip, const std::vector<double>& at, int multiplicity,
     }
     const Curve curve = Handle(Geom_BSplineCurve)::DownCast(strip.curves[i]->Copy());
     const double tolerance = 1.0e-12 * std::max(1.0, curve->LastParameter() - curve->FirstParameter());
+    if (curve->Degree() < degree) {
+      curve->IncreaseDegree(degree);
+    }
     for (const double u : at) {
       curve->InsertKnot(u, multiplicity, add ? 0.0 : tolerance, add);
     }
@@ -2777,6 +2885,52 @@ std::vector<Surface> skin_surfaces(const std::vector<Matched>& matched, const st
     }
   };
   rows_of_ends();
+  // Ends at chains of edges: the faces beside them are no image of the
+  // section's curves either; the spans that miss them halved.
+  if (!starts.chain_first.empty() || !ends.chain_first.empty()) {
+    constexpr int kMostPoles = 500;
+    Bnd_Box box;
+    for (const Strip& strip : strips) {
+      for (const NCollection_Array1<gp_Pnt>& poles : strip.poles) {
+        for (const gp_Pnt& p : poles) {
+          box.Add(p);
+        }
+      }
+    }
+    const double size = std::max(1.0e-3, std::sqrt(box.SquareExtent()));
+    for (;;) {
+      bool finer = false;
+      for (std::size_t j = 0; j < strips.size(); ++j) {
+        std::vector<double> at = chain_misfits(starts, strips[j], j, 0, size);
+        for (const double u : chain_misfits(ends, strips[j], j, count - 1, size)) {
+          if (std::find(at.begin(), at.end(), u) == at.end()) {
+            at.push_back(u);
+          }
+        }
+        if (at.empty()) {
+          continue;
+        }
+        if (strips[j].pole_count() + static_cast<int>(at.size()) > kMostPoles) {
+          throw std::invalid_argument(placed_error(
+              "the faces beside a section's edges do not run on smoothly along them (a corner between two faces "
+              "there), so no smooth loft can continue them",
+              "the takeoffs along edge " + std::to_string(j + 1) + " of the section could not be held",
+              {point_place(strips[j].curves[starts.chain_first.empty() ? count - 1 : 0]->Value(at.front()))}));
+        }
+        // Cubic at least, so that the surface stays smooth at the new knots
+        // (a straight edge's rows of poles are its two ends).
+        if (strips[j].degree < 3) {
+          at.clear();
+        }
+        insert_knots(strips[j], at, 1, true, 3);
+        finer = true;
+      }
+      if (!finer) {
+        break;
+      }
+      rows_of_ends();
+    }
+  }
   // A Perpendicular end on a face (mitcad#2345): the rows hold the face's
   // normals, which are no image of the section's curves, only at their
   // fitting points; the curves' knot spans halved until they hold them

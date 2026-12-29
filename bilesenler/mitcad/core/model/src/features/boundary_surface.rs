@@ -11,7 +11,11 @@
 //! may be a point) and `v` crossing them (none, or two or more: a Coons
 //! patch of two each way, a Gordon surface through more). Each curve is a
 //! chain of sketch curves, a chain of a body's edges (named, or free edges
-//! of openings) or a point. The bodies are not changed.
+//! of openings) or a point. The bodies are not changed. The first and the
+//! last curve of `u` and of `v` (with both) may have a `continuity` too:
+//! the network then meets the face beside those edges (tangent only: the
+//! plane of a sketch) as a loop does, and still runs through every curve,
+//! so the crossing curves must leave such a border along that face.
 //!
 //! A loop of sketch curves only may use portions of its curves
 //! (mitcad#3212, `curve_loop.rs`): where an end of a curve lies on another
@@ -35,8 +39,8 @@ use super::mapping::map_params;
 use super::path::{self, SketchCurves};
 use super::sheet_edges::{self, OpeningEdgesRef, ResolvedChain};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::ids::{BodyUid, EntityUid, FeatureUid};
 use crate::kernel::Kernel;
@@ -104,8 +108,9 @@ pub struct BoundaryCurveRef {
     /// A side collapsed to a point (mm, the component's coordinates).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<[f64; 3]>,
-    /// How a boundary loop meets the face beside the edges (or the
-    /// sketch's plane along sketch curves).
+    /// How the surface meets the face beside the edges (or the sketch's
+    /// plane along sketch curves): at a boundary of a loop, or at the first
+    /// or the last curve of either way of a network with crossing curves.
     #[serde(default, skip_serializing_if = "PatchContinuity::is_g0")]
     pub continuity: PatchContinuity,
 }
@@ -133,6 +138,59 @@ impl<P> BoundarySurfaceDef<P> {
     }
 }
 
+impl BoundarySurfaceDef {
+    /// Where a network's curves may have a continuity: the first and the
+    /// last of either way of a network with crossing curves, to the faces
+    /// beside a body's edges or, tangent only, to a planar sketch.
+    fn check_network_continuity(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+        for way in [&self.u, &self.v] {
+            for (i, curve) in way.iter().enumerate() {
+                if curve.continuity.is_g0() {
+                    continue;
+                }
+                if self.v.is_empty() {
+                    return Err(
+                        "curves one way continue the faces beside them only with crossing curves; \
+                         a surface loft between chains of edges takes tangent and smooth ends \
+                         without them"
+                            .to_owned(),
+                    );
+                }
+                if i != 0 && i + 1 != way.len() {
+                    return Err(
+                        "only the first and the last curve of each way of a network can have a \
+                         continuity: the surface runs through the curves between them"
+                            .to_owned(),
+                    );
+                }
+                let Some(sketch) = curve.sketch else {
+                    continue;
+                };
+                if curve.continuity == PatchContinuity::G2 {
+                    return Err(
+                        "a network continues a curvature only beside a body's edges; along sketch \
+                         curves it can be tangent to the sketch's plane"
+                            .to_owned(),
+                    );
+                }
+                let in_plane = match ctx.feature(sketch).map(|entry| &entry.def) {
+                    Ok(FeatureDef::SpatialSketch(_)) => false,
+                    Ok(FeatureDef::Sketch(def)) => !def.plane.is_developed(),
+                    _ => true,
+                };
+                if !in_plane {
+                    return Err(
+                        "a network can be tangent along the curves of a planar sketch only: these \
+                         lie in no plane"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl BoundaryCurveRef {
     fn sketch_curves(&self) -> Option<SketchCurves> {
         self.sketch.map(|sketch| SketchCurves {
@@ -143,7 +201,8 @@ impl BoundaryCurveRef {
         })
     }
 
-    fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+    pub(super) fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+        self.continuity.up_to_g2("a boundary surface")?;
         let kinds = usize::from(self.sketch.is_some())
             + usize::from(self.body.is_some())
             + usize::from(self.point.is_some());
@@ -256,12 +315,7 @@ impl FeatureInfo for BoundarySurfaceDef {
             if self.v.len() == 1 {
                 return Err("the crossing curves must be two or more".to_owned());
             }
-            if self.all().any(|c| !c.continuity.is_g0()) {
-                return Err(
-                    "continuity is for the curves of a boundary loop; a network runs through its curves"
-                        .to_owned(),
-                );
-            }
+            self.check_network_continuity(ctx)?;
             if self.all().any(|c| !c.portions.is_empty()) {
                 return Err(
                     "portions to keep are for the curves of a boundary loop; a network runs through \
@@ -294,7 +348,7 @@ impl FeatureInfo for BoundarySurfaceDef {
 }
 
 /// A boundary curve with its inputs read.
-enum Read<S> {
+pub(super) enum Read<S> {
     Curves {
         chain: Vec<PathCurve>,
         origin: [f64; 3],
@@ -305,7 +359,7 @@ enum Read<S> {
     Point([f64; 3]),
 }
 
-fn read<K: Kernel>(
+pub(super) fn read<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     curve: &BoundaryCurveRef,
 ) -> Result<Read<K::Shape>, String> {
@@ -610,7 +664,7 @@ fn loop_order<S>(read: Vec<Read<S>>, sketches: &[String]) -> Result<Vec<Read<S>>
 }
 
 /// The openings of each read curve, as the kernel takes them.
-fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
+pub(super) fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
     read.iter()
         .map(|r| match r {
             Read::Edges(chain, _) => chain.opening_edges(),
@@ -619,7 +673,7 @@ fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
         .collect()
 }
 
-fn curves_of<'a, S>(
+pub(super) fn curves_of<'a, S>(
     read: &'a [Read<S>],
     openings: &'a [Vec<OpeningEdges<'a>>],
 ) -> Vec<BoundaryCurve<'a, S>> {

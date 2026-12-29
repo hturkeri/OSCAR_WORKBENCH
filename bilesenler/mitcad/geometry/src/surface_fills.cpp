@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -52,6 +53,7 @@
 #include <NCollection_HArray1.hxx>
 #include <NCollection_List.hxx>
 #include <Precision.hxx>
+#include <ShapeAnalysis_Surface.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -65,11 +67,15 @@
 #include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
 
+#include "edge_side.hpp"
+#include "even_network.hpp"
 #include "face_select.hpp"
 #include "history.hpp"
 #include "mitcad/geometry/naming.hpp"
+#include "network_borders.hpp"
 #include "sheet_edges.hpp"
 #include "spine.hpp"
+#include "surface_chains.hpp"
 #include "util.hpp"
 
 namespace mitcad::geometry {
@@ -146,36 +152,7 @@ Chain chain_of(const EdgeChain& input, bool faces_needed, const char* what) {
   const Shape& body = *chain.body;
   const std::vector<int> edges = detail::sheet_edges(body, input.edges, input.openings);
   chain.wire = wire_of(body, edges);
-  int face = -1;
-  if (!input.face.empty()) {
-    const std::vector<int> found = detail::resolve_faces(body, {input.face}, "face");
-    if (found.size() != 1) {
-      throw std::invalid_argument(face_error(input.face, std::string(what) + ": the face is not one face",
-                                             std::string(what) + ": face " + input.face + " is not one face"));
-    }
-    face = found.front();
-  }
-  const detail::EdgeFaces edge_faces(body);
-  for (const int e : edges) {
-    const std::vector<int> beside = edge_faces.at(e);
-    int f = -1;
-    if (face >= 0) {
-      if (std::find(beside.begin(), beside.end(), face) == beside.end()) {
-        throw std::invalid_argument(
-            placed_error(std::string(what) + ": the face is not beside an edge of the chain",
-                         std::string(what) + ": face " + input.face + " is not beside edge " + body.edge_name(e),
-                         {face_place(input.face), edge_place(body.edge_name(e))}));
-      }
-      f = face;
-    } else if (beside.size() == 1) {
-      f = beside.front();
-    } else if (faces_needed) {
-      const std::string why = " lies between two faces; name the face beside the chain";
-      throw std::invalid_argument(edge_error(body.edge_name(e), std::string(what) + ": an edge" + why,
-                                             std::string(what) + ": edge " + body.edge_name(e) + why));
-    }
-    chain.face_of[e] = f;
-  }
+  chain.face_of = detail::faces_beside(body, edges, input.face, faces_needed, what);
   const BRepAdaptor_CompCurve curve(chain.wire);
   chain.length = GCPnts_AbscissaPoint::Length(curve);
   if (!(chain.length > 0.0)) {
@@ -428,12 +405,18 @@ TopoDS_Face plane_face(const gp_Pln& plane, const TopoDS_Shape& around) {
   return BRepBuilderAPI_MakeFace(plane, -size, size, -size, size).Face();
 }
 
+constexpr const char* kNoG3 =
+    "boundary surface: a border meets the face beside it up to G2 (the same curvature); G3 is for Match Surface and "
+    "Blend Surface";
+
 GeomAbs_Shape order_of(Continuity continuity) {
   switch (continuity) {
   case Continuity::G1:
     return GeomAbs_G1;
   case Continuity::G2:
     return GeomAbs_G2;
+  case Continuity::G3:
+    throw std::invalid_argument(kNoG3);
   case Continuity::G0:
     break;
   }
@@ -711,7 +694,7 @@ TopoDS_Wire boundary_wire(const BoundaryCurve& curve, std::vector<Chain>& keep) 
   if (curve.kind == BoundaryCurve::Kind::Curves) {
     return detail::path_wire(curve.curves);
   }
-  keep.push_back(chain_of(curve.edges, false, "boundary surface"));
+  keep.push_back(chain_of(curve.edges, curve.continuity != Continuity::G0, "boundary surface"));
   return keep.back().wire;
 }
 
@@ -945,20 +928,131 @@ const char* gordon_stage(GeomFill_Gordon::BuildStage stage) {
   return i < sizeof names / sizeof names[0] ? names[i] : "unknown";
 }
 
+// The curves of a network that run against the first of their way are
+// reversed: GeomFill_Gordon orders the curves of the other way by where they
+// cross these on average, which says nothing when they run opposite ways (a
+// body's edges on two sides of an opening do). `at[i]`: the parameters at
+// which curve i meets the other way's curves, in their order. Whether any
+// was reversed.
+bool run_alike(NCollection_Array1<occ::handle<Geom_Curve>>& curves, std::vector<std::vector<double>>& at) {
+  const auto step = [&](std::size_t i, std::size_t j) {
+    const occ::handle<Geom_Curve>& curve = curves(static_cast<int>(i) + 1);
+    double d = at[i][j + 1] - at[i][j];
+    if (curve->IsClosed()) {
+      // The shorter way round.
+      const double period = curve->LastParameter() - curve->FirstParameter();
+      d -= period * std::round(d / period);
+    }
+    return d;
+  };
+  bool turned = false;
+  for (std::size_t i = 1; i < at.size(); ++i) {
+    int alike = 0;
+    for (std::size_t j = 0; j + 1 < at[i].size(); ++j) {
+      const double product = step(0, j) * step(i, j);
+      alike += product > 0.0 ? 1 : product < 0.0 ? -1 : 0;
+    }
+    if (alike < 0) {
+      occ::handle<Geom_Curve>& curve = curves(static_cast<int>(i) + 1);
+      curve = curve->Reversed();
+      for (double& t : at[i]) {
+        t = curve->FirstParameter() + curve->LastParameter() - t;
+      }
+      turned = true;
+    }
+  }
+  return turned;
+}
+
+// Closed curves of a network, all of one way, begin where they meet the
+// first curve of the other way. That curve meets them at their first and at
+// their last parameter alike, and GeomFill_Gordon takes the nearer one, by
+// rounding errors: the end is drawn back by 1e-7 mm, so that it is the
+// first for all of them (the surface is made periodic, its end the
+// beginning). Whether the curves are closed.
+bool begin_alike(NCollection_Array1<occ::handle<Geom_Curve>>& curves, const std::vector<std::vector<double>>& at) {
+  for (const occ::handle<Geom_Curve>& curve : curves) {
+    if (!curve->IsClosed()) {
+      return false;
+    }
+  }
+  for (std::size_t i = 0; i < at.size(); ++i) {
+    const occ::handle<Geom_BSplineCurve> curve =
+        occ::down_cast<Geom_BSplineCurve>(curves(static_cast<int>(i) + 1)->Copy());
+    const double first = curve->FirstParameter();
+    const double last = curve->LastParameter();
+    const double begin = at[i].front();
+    const double near = 1.0e-9 * (last - first);
+    if (begin > first + near && begin < last - near) {
+      curve->SetPeriodic();
+      curve->SetOrigin(begin, near);
+    }
+    if (curve->IsPeriodic()) {
+      curve->SetNotPeriodic();
+      curve->Segment(curve->FirstParameter(), curve->LastParameter());
+    }
+    const int n = curve->NbPoles();
+    const gp_Vec back(curve->Pole(n), curve->Pole(n - 1));
+    if (back.Magnitude() > 1.0e-6) {
+      curve->SetPole(n, curve->Pole(n).Translated(back.Normalized() * 1.0e-7));
+    }
+    curves(static_cast<int>(i) + 1) = curve;
+  }
+  return true;
+}
+
+// Whether some closed curve of a way begins between the curves crossing it.
+bool begins_between(const NCollection_Array1<occ::handle<Geom_Curve>>& curves,
+                    const std::vector<std::vector<double>>& at) {
+  for (std::size_t i = 0; i < at.size(); ++i) {
+    const occ::handle<Geom_Curve>& curve = curves(static_cast<int>(i) + 1);
+    const double first = curve->FirstParameter();
+    const double last = curve->LastParameter();
+    const double near = 1.0e-6 * (last - first);
+    if (curve->IsClosed() &&
+        std::none_of(at[i].begin(), at[i].end(), [&](double t) { return t <= first + near || t >= last - near; })) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether the normals of two surfaces through the curve are opposite there.
+bool turned_over(const occ::handle<Geom_BSplineSurface>& a, const occ::handle<Geom_BSplineSurface>& b,
+                 const occ::handle<Geom_Curve>& curve) {
+  const gp_Pnt p = curve->Value(0.45 * curve->FirstParameter() + 0.55 * curve->LastParameter());
+  const auto normal = [&p](const occ::handle<Geom_BSplineSurface>& surface) {
+    const occ::handle<ShapeAnalysis_Surface> analysis = new ShapeAnalysis_Surface(surface);
+    const gp_Pnt2d uv = analysis->ValueOfUV(p, 1.0e-7);
+    gp_Pnt on;
+    gp_Vec du;
+    gp_Vec dv;
+    surface->D1(uv.X(), uv.Y(), on, du, dv);
+    return du.Crossed(dv);
+  };
+  return normal(a).Dot(normal(b)) < 0.0;
+}
+
 // The surface through the curves one way and the crossing curves (each a
 // B-spline, `u` and `v` the boundaries they are of, for the messages):
 // each curve cut back to its first and last crossing, then
 // GeomFill_Gordon. Refused in words: a curve one way that does not meet a
 // crossing curve (the pairs, their gaps and nearest points in the detail,
 // both curves painted), or curves that cross but no surface runs through
-// (Gordon's report in the detail, the crossings painted).
+// (Gordon's report in the detail, the crossings painted). `u_sides` and
+// `v_sides`: what the curves with a continuity continue (with_borders).
 occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve>& u,
                                                  const std::vector<BoundaryCurve>& v,
                                                  const std::vector<occ::handle<Geom_BSplineCurve>>& ways,
-                                                 const std::vector<occ::handle<Geom_BSplineCurve>>& across) {
+                                                 const std::vector<occ::handle<Geom_BSplineCurve>>& across,
+                                                 const std::vector<std::optional<detail::EdgeSide>>& u_sides,
+                                                 const std::vector<std::optional<detail::EdgeSide>>& v_sides) {
   const char* const every = " (every curve one way must cross every curve the other way)";
   std::vector<std::vector<double>> at_way(ways.size());
   std::vector<std::vector<double>> at_across(across.size());
+  // Each pair's first crossing, for run_alike.
+  std::vector<std::vector<double>> way_steps(ways.size(), std::vector<double>(across.size(), 0.0));
+  std::vector<std::vector<double>> across_steps(across.size(), std::vector<double>(ways.size(), 0.0));
   std::vector<std::string> misses;
   std::vector<std::string> repeats;
   std::vector<ErrorPlace> missed;
@@ -990,6 +1084,8 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
       if (meeting.crossings.size() > 1) {
         repeats.push_back(pair + " cross " + std::to_string(meeting.crossings.size()) + " times");
       }
+      way_steps[i][j] = meeting.crossings.front().a;
+      across_steps[j][i] = meeting.crossings.front().b;
       for (const Contact& crossing : meeting.crossings) {
         at_way[i].push_back(crossing.a);
         at_across[j].push_back(crossing.b);
@@ -1026,9 +1122,91 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
     }
     guides(static_cast<int>(j) + 1) = part;
   }
+  const auto continuous = [](const BoundaryCurve& curve) { return curve.continuity != Continuity::G0; };
+  const bool continues = std::any_of(u.begin(), u.end(), continuous) || std::any_of(v.begin(), v.end(), continuous);
+  NCollection_Array1<occ::handle<Geom_Curve>> way_parts = profiles;
+  NCollection_Array1<occ::handle<Geom_Curve>> across_parts = guides;
+  std::vector<std::vector<double>> way_places = way_steps;
+  std::vector<std::vector<double>> across_places = across_steps;
   GeomFill_Gordon gordon;
-  gordon.Init(profiles, guides, kNetwork);
-  gordon.Perform();
+  if (continues) {
+    // Closed curves that are to continue a face begin at a crossing curve:
+    // the seam's own course is then given.
+    NCollection_Array1<occ::handle<Geom_Curve>> begun_ways = profiles;
+    NCollection_Array1<occ::handle<Geom_Curve>> begun_across = guides;
+    std::vector<std::vector<double>> way_at = way_steps;
+    std::vector<std::vector<double>> across_at = across_steps;
+    run_alike(begun_ways, way_at);
+    run_alike(begun_across, across_at);
+    const bool ways_moved = begins_between(begun_ways, way_at) && begin_alike(begun_ways, way_at);
+    const bool across_moved = begins_between(begun_across, across_at) && begin_alike(begun_across, across_at);
+    if (ways_moved || across_moved) {
+      gordon.Init(begun_ways, begun_across, kNetwork);
+      gordon.Perform();
+      if (gordon.IsDone()) {
+        profiles = begun_ways;
+        guides = begun_across;
+      }
+    }
+  }
+  if (!gordon.IsDone()) {
+    gordon.Init(profiles, guides, kNetwork);
+    gordon.Perform();
+  }
+  const GeomFill_Gordon::ResultStatus first_try = gordon.Report().Status;
+  if (first_try == GeomFill_Gordon::ResultStatus::OrderingFailed ||
+      first_try == GeomFill_Gordon::ResultStatus::PeriodicityFailed) {
+    const std::array<bool, 4> changed{run_alike(profiles, way_steps), run_alike(guides, across_steps),
+                                      begin_alike(profiles, way_steps), begin_alike(guides, across_steps)};
+    if (std::find(changed.begin(), changed.end(), true) != changed.end()) {
+      gordon.Init(profiles, guides, kNetwork);
+      gordon.Perform();
+    }
+  }
+  // The network's curves for with_borders, `parts` what they were cut to.
+  const auto curves_of = [&](bool one_way, const NCollection_Array1<occ::handle<Geom_Curve>>& parts) {
+    const std::vector<BoundaryCurve>& given = one_way ? u : v;
+    std::vector<detail::NetworkCurve> curves;
+    for (std::size_t i = 0; i < given.size(); ++i) {
+      detail::NetworkCurve curve;
+      curve.curve = occ::down_cast<Geom_BSplineCurve>(parts(static_cast<int>(i) + 1));
+      curve.label = network_label(one_way, i, given[i]);
+      curve.continuity = given[i].continuity;
+      curve.side = (one_way ? u_sides : v_sides)[i];
+      curves.push_back(std::move(curve));
+    }
+    return curves;
+  };
+  // Borders are met on a surface that something smooth can be added to: one
+  // from evened curves where Gordon's is not.
+  if (continues && repeats.empty() && !(gordon.IsDone() && detail::is_even(*gordon.Surface()))) {
+    run_alike(way_parts, way_places);
+    run_alike(across_parts, across_places);
+    const auto splines = [](const NCollection_Array1<occ::handle<Geom_Curve>>& parts) {
+      std::vector<occ::handle<Geom_BSplineCurve>> list;
+      for (const occ::handle<Geom_Curve>& one : parts) {
+        list.push_back(occ::down_cast<Geom_BSplineCurve>(one));
+      }
+      return list;
+    };
+    const auto exact = [&](const std::vector<BoundaryCurve>& curves) {
+      std::vector<bool> list;
+      for (const BoundaryCurve& curve : curves) {
+        list.push_back(continuous(curve));
+      }
+      return list;
+    };
+    const std::optional<detail::EvenNetwork> even =
+        detail::even_network(splines(way_parts), splines(across_parts), way_places, across_places, exact(u),
+                             exact(v));
+    if (even && even->off <= kNetwork) {
+      if (gordon.IsDone() && turned_over(even->surface, gordon.Surface(), way_parts.First())) {
+        even->surface->UReverse(); // the face's side stays Gordon's
+      }
+      return detail::with_borders(even->surface, curves_of(true, way_parts), curves_of(false, across_parts),
+                                  even->off);
+    }
+  }
   if (!gordon.IsDone()) {
     const GeomFill_Gordon::BuildReport& report = gordon.Report();
     throw cannot(std::string("the surface fit stopped (") + gordon_status(report.Status) + " at " +
@@ -1041,7 +1219,32 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
   if (report.IsApproximate || off > kNetwork) {
     throw cannot("the surface fit leaves the curves by up to " + mm_text(off));
   }
-  return gordon.Surface();
+  // Borders that continue the faces beside them.
+  if (!continues) {
+    return gordon.Surface();
+  }
+  return detail::with_borders(gordon.Surface(), curves_of(true, profiles), curves_of(false, guides), off);
+}
+
+// What a network's curve with a continuity continues: the faces beside its
+// edges (its chain the last of `keep`) or its sketch's plane; none without.
+std::optional<detail::EdgeSide> side_of(const BoundaryCurve& curve, const std::vector<Chain>& keep) {
+  if (curve.continuity == Continuity::G0) {
+    return std::nullopt;
+  }
+  if (curve.kind == BoundaryCurve::Kind::Curves) {
+    if (curve.continuity == Continuity::G2) {
+      throw std::invalid_argument("boundary surface: a network continues a face's curvature only beside a body's "
+                                  "edges; along sketch curves it can be tangent to the sketch's plane");
+    }
+    return detail::EdgeSide::of_plane(curve.plane);
+  }
+  detail::EdgeSide side;
+  const Chain& chain = keep.back();
+  for (const auto& [edge, face] : chain.face_of) {
+    side.add(chain.body->edge(edge), chain.body->face(face));
+  }
+  return side;
 }
 
 ShapePtr network(const std::string& feature, const std::vector<BoundaryCurve>& u,
@@ -1051,6 +1254,21 @@ ShapePtr network(const std::string& feature, const std::vector<BoundaryCurve>& u
   }
   if (v.size() == 1) {
     throw std::invalid_argument("boundary surface: the crossing curves must be two or more");
+  }
+  for (const std::vector<BoundaryCurve>* way : {&u, &v}) {
+    for (std::size_t i = 0; i < way->size(); ++i) {
+      if ((*way)[i].continuity == Continuity::G0) {
+        continue;
+      }
+      if (v.empty()) {
+        throw std::invalid_argument("boundary surface: curves one way continue the faces beside them only with crossing "
+                                    "curves");
+      }
+      if (i != 0 && i + 1 != way->size()) {
+        throw std::invalid_argument("boundary surface: only the first and the last curve of each way of a network can "
+                                    "have a continuity");
+      }
+    }
   }
   std::vector<Chain> keep;
   if (v.empty()) {
@@ -1085,19 +1303,23 @@ ShapePtr network(const std::string& feature, const std::vector<BoundaryCurve>& u
   }
   std::vector<occ::handle<Geom_BSplineCurve>> ways;
   std::vector<occ::handle<Geom_BSplineCurve>> across;
+  std::vector<std::optional<detail::EdgeSide>> u_sides;
+  std::vector<std::optional<detail::EdgeSide>> v_sides;
   for (const BoundaryCurve& curve : u) {
     if (curve.kind == BoundaryCurve::Kind::Point) {
       throw std::invalid_argument("boundary surface: a network with crossing curves has no points");
     }
     ways.push_back(curve_of(boundary_wire(curve, keep)));
+    u_sides.push_back(side_of(curve, keep));
   }
   for (const BoundaryCurve& curve : v) {
     if (curve.kind == BoundaryCurve::Kind::Point) {
       throw std::invalid_argument("boundary surface: a network with crossing curves has no points");
     }
     across.push_back(curve_of(boundary_wire(curve, keep)));
+    v_sides.push_back(side_of(curve, keep));
   }
-  return one_face(feature, "boundary", face_of(network_surface(u, v, ways, across)));
+  return one_face(feature, "boundary", face_of(network_surface(u, v, ways, across, u_sides, v_sides)));
 }
 
 // --- Match Surface and Fair Surface
@@ -1223,9 +1445,6 @@ TopoDS_Face matched_face(const TopoDS_Face& face, const Chain& target, Continuit
   const std::vector<Station> ends = stations(target, 1, false);
   const bool reverse = start.Distance(ends[1].point) + end.Distance(ends[0].point) <
                        start.Distance(ends[0].point) + end.Distance(ends[1].point);
-  if (closed(target)) {
-    throw std::invalid_argument("unsupported: match surface to a closed chain of edges");
-  }
   const std::vector<Station> seam = stations(target, n, with_face, reverse ? 1.0 : 0.0, reverse);
   std::vector<double> s_params;
   std::vector<double> t_params;
@@ -1311,6 +1530,26 @@ TopoDS_Face matched_face(const TopoDS_Face& face, const Chain& target, Continuit
   return result;
 }
 
+// How much the surface bends over its parameters: the squares of its second
+// derivatives summed over a grid.
+double bending_of(const Geom_BSplineSurface& surface) {
+  double u1 = 0, u2 = 0, v1 = 0, v2 = 0;
+  surface.Bounds(u1, u2, v1, v2);
+  constexpr int kSteps = 32;
+  double sum = 0.0;
+  for (int i = 0; i < kSteps; ++i) {
+    for (int j = 0; j < kSteps; ++j) {
+      gp_Pnt p;
+      gp_Vec du, dv, duu, dvv, duv;
+      surface.D2(u1 + (u2 - u1) * (i + 0.5) / kSteps, v1 + (v2 - v1) * (j + 0.5) / kSteps, p, du, dv, duu, dvv, duv);
+      const double su = (u2 - u1) * (u2 - u1);
+      const double sv = (v2 - v1) * (v2 - v1);
+      sum += duu.SquareMagnitude() * su * su + 2.0 * duv.SquareMagnitude() * su * sv + dvv.SquareMagnitude() * sv * sv;
+    }
+  }
+  return sum;
+}
+
 // The control net faired in place (see Fairing); true when it moved.
 bool fair_net(Geom_BSplineSurface& surface, const Fairing& fairing) {
   const int nu = surface.NbUPoles();
@@ -1326,10 +1565,21 @@ bool fair_net(Geom_BSplineSurface& surface, const Fairing& fairing) {
     }
   }
   const std::vector<std::vector<gp_XYZ>> original = net;
+  // The steps look at the net as if it were even; near the edges, where it
+  // is not, many of them can bend the surface again. The net of the least
+  // bending is taken, and the steps end where it only grows or nothing
+  // moves any more.
+  std::vector<std::vector<gp_XYZ>> best = net;
+  double least = bending_of(surface);
+  int grown = 0;
   const auto inner = [&](int i, int j) { return i > 0 && j > 0 && i < nu - 1 && j < nv - 1; };
   const auto movable = [&](int i, int j) { return i >= fixed && j >= fixed && i < nu - fixed && j < nv - fixed; };
   const double step = 0.25 * fairing.strength;
   for (int it = 0; it < fairing.iterations; ++it) {
+    if (it % 64 == 0) {
+      throw_if_cancelled();
+    }
+    double farthest = 0.0;
     // The net's Laplacian at inner points (0 on the boundary), then its
     // Laplacian: a step down the bending energy.
     std::vector<std::vector<gp_XYZ>> lap(static_cast<std::size_t>(nu), std::vector<gp_XYZ>(static_cast<std::size_t>(nv)));
@@ -1356,18 +1606,32 @@ bool fair_net(Geom_BSplineSurface& surface, const Fairing& fairing) {
         if (length > fairing.tolerance) {
           moved = from + offset * (fairing.tolerance / length);
         }
-        net[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] = moved;
+        gp_XYZ& pole = net[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
+        farthest = std::max(farthest, (moved - pole).Modulus());
+        pole = moved;
+        surface.SetPole(i + 1, j + 1, gp_Pnt(moved));
       }
+    }
+    const double bending = bending_of(surface);
+    if (bending < least) {
+      least = bending;
+      best = net;
+      grown = 0;
+    } else if (++grown >= 20) {
+      break;
+    }
+    if (farthest <= 1.0e-9 * fairing.tolerance) {
+      break;
     }
   }
   bool changed = false;
   for (int i = 0; i < nu; ++i) {
     for (int j = 0; j < nv; ++j) {
-      const gp_XYZ& p = net[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
+      const gp_XYZ& p = best[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)];
       if ((p - original[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]).Modulus() > 0.0) {
         changed = true;
-        surface.SetPole(i + 1, j + 1, gp_Pnt(p));
       }
+      surface.SetPole(i + 1, j + 1, gp_Pnt(p));
     }
   }
   return changed;
@@ -1382,9 +1646,7 @@ TopoDS_Face faired_face(const Shape& body, int f, const Fairing& fairing) {
     return TopoDS_Face();
   }
   if (!natural(face)) {
-    const std::string why = ", which is not bounded by its surface's parameter range alone";
-    throw std::invalid_argument(face_error(detail::primary_name(body, f), "unsupported: fair surface of a face" + why,
-                                           "unsupported: fair surface of face " + detail::primary_name(body, f) + why));
+    return detail::faired_trimmed_face(body, f, fairing);
   }
   TopLoc_Location location;
   const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(face, location);
@@ -1424,6 +1686,79 @@ ShapePtr replaced(const Shape& body, const std::map<int, TopoDS_Face>& faces) {
   return stitch({&pieces}, kSewing);
 }
 
+constexpr const char* kApart = "match surface: the body's faces would come apart beside the matched edges; unstitch "
+                               "the face first, or match only a part of its edges";
+
+// How many of the body's edges join faces.
+int joined_edges(const Shape& body) {
+  const detail::EdgeFaces faces(body);
+  int count = 0;
+  for (int e = 0; e < body.edge_count(); ++e) {
+    count += faces.at(e).size() > 1 ? 1 : 0;
+  }
+  return count;
+}
+
+// What a design built before the match was measured is told.
+std::string unmet_note(const detail::BorderMiss& miss, bool apart) {
+  if (miss.share <= 1.0 && apart) {
+    return "the matched face came apart from the faces beside it, whose edges stayed where they were; unstitch it "
+           "first, or match only a part of its edges";
+  }
+  const char* what = miss.gap > detail::kBorderGap       ? "does not touch the target all along"
+                     : miss.angle > detail::kBorderAngle ? "is not tangent (G1) to the target everywhere"
+                                                         : "does not have the target's curvature (G2) everywhere";
+  return std::string("the matched face ") + what +
+         "; it is kept as this design was built before. Match a lower continuity, only a part of its edges, or bring "
+         "the edges nearer each other" +
+         (apart ? ". It also came apart from the faces beside it" : "");
+}
+
+// A whole side of an untrimmed face up to G2: rebuilt across to the
+// opposite side where that meets the target, else by the field that trimmed
+// faces are matched with.
+ShapePtr match_whole_side(const Shape& body, int f, const EdgeChain& target, const Chain& chain,
+                          Continuity continuity, const MatchEdges& edges) {
+  Bnd_Box box;
+  BRepBndLib::Add(body.occt(), box, false);
+  BRepBndLib::Add(target.body->occt(), box, false);
+  const double size = std::max(std::sqrt(box.SquareExtent()), 1.0e-3);
+  const int joined = joined_edges(body);
+  ShapePtr across;
+  detail::BorderMiss miss;
+  bool apart = false;
+  try {
+    const TopoDS_Face face = matched_face(body.face(f), chain, continuity);
+    miss = detail::matched_side_miss(face, target, continuity, size);
+    across = replaced(body, {{f, face}});
+    apart = joined_edges(*across) < joined;
+    if (miss.share <= 1.0 && !apart) {
+      return across;
+    }
+  } catch (const std::exception&) {
+    throw_if_cancelled();
+    if (across == nullptr && edges.keep_unmet) {
+      throw;
+    }
+  }
+  try {
+    std::string told; // of G3 alone
+    ShapePtr bent = replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges, told)}});
+    if (joined_edges(*bent) >= joined) {
+      return bent;
+    }
+    throw std::invalid_argument(kApart);
+  } catch (const std::exception&) {
+    throw_if_cancelled();
+    if (!edges.keep_unmet || across == nullptr) {
+      throw;
+    }
+  }
+  const gp_Pnt& at = miss.at;
+  across->add_note(unmet_note(miss, apart), {Shape::NotePlace::at(at.X(), at.Y(), at.Z())});
+  return across;
+}
+
 void require_sheet(const Shape& body, const char* what) {
   detail::require_surfaces(body.occt(), what);
   if (TopExp_Explorer(body.occt(), TopAbs_SOLID).More()) {
@@ -1443,7 +1778,12 @@ ShapePtr blend_surface(const std::string& feature, const BlendEnd& from, const B
       throw std::invalid_argument("blend surface: a bulge must be more than -1");
     }
   }
-  return detail::run("blend surface", [&] { return blend(feature, from, to, reverse_pairing); });
+  return detail::run("blend surface", [&] {
+    if (from.continuity == Continuity::G3 || to.continuity == Continuity::G3) {
+      return one_face(feature, "blend", detail::blended_g3_face(from, to, reverse_pairing));
+    }
+    return blend(feature, from, to, reverse_pairing);
+  });
 }
 
 ShapePtr boundary_fill(const std::string& feature, const std::vector<BoundaryCurve>& loop,
@@ -1461,11 +1801,18 @@ ShapePtr boundary_fill(const std::string& feature, const std::vector<BoundaryCur
 
 ShapePtr boundary_network(const std::string& feature, const std::vector<BoundaryCurve>& u,
                           const std::vector<BoundaryCurve>& v) {
+  for (const std::vector<BoundaryCurve>* curves : {&u, &v}) {
+    for (const BoundaryCurve& curve : *curves) {
+      if (curve.continuity == Continuity::G3) {
+        throw std::invalid_argument(kNoG3);
+      }
+    }
+  }
   return detail::run("boundary surface", [&] { return network(feature, u, v); });
 }
 
 ShapePtr match_surface(const Shape& body, const std::string& face, const EdgeChain& target,
-                       Continuity continuity) {
+                       Continuity continuity, const MatchEdges& edges) {
   require_sheet(body, "match surface");
   return detail::run("match surface", [&] {
     int f = 0;
@@ -1483,14 +1830,19 @@ ShapePtr match_surface(const Shape& body, const std::string& face, const EdgeCha
       }
       f = found.front();
     }
-    if (!natural(body.face(f))) {
-      const std::string why = ", which is not bounded by its surface's parameter range alone";
-      const std::string name = detail::primary_name(body, f);
-      throw std::invalid_argument(face_error(name, "unsupported: match surface of a face" + why,
-                                             "unsupported: match surface of face " + name + why));
-    }
     const Chain chain = chain_of(target, continuity != Continuity::G0, "match surface");
-    return replaced(body, {{f, matched_face(body.face(f), chain, continuity)}});
+    if (edges.whole() && continuity != Continuity::G3 && !closed(chain) && natural(body.face(f))) {
+      return match_whole_side(body, f, target, chain, continuity, edges);
+    }
+    std::string told;
+    const ShapePtr bent = replaced(body, {{f, detail::matched_trimmed_face(body, f, target, continuity, edges, told)}});
+    if (joined_edges(*bent) < joined_edges(body)) {
+      throw std::invalid_argument(kApart);
+    }
+    if (!told.empty()) {
+      bent->add_info(told);
+    }
+    return bent;
   });
 }
 
@@ -1524,6 +1876,13 @@ ShapePtr fair_surface(const Shape& body, const std::vector<std::string>& faces, 
     }
     return replaced(body, faired);
   });
+}
+
+// What the sources beside this one share of it (surface_chains.hpp).
+
+detail::JoinedChain detail::joined_chain(const EdgeChain& input, bool faces_needed, const char* what) {
+  const Chain chain = chain_of(input, faces_needed, what);
+  return {chain.body, chain.wire, chain.face_of};
 }
 
 } // namespace mitcad::geometry

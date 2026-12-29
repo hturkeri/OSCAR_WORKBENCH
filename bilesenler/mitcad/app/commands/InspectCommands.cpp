@@ -100,6 +100,7 @@
 #include "PrintAnalysis.hpp"
 #include "PropertiesReport.hpp"
 #include "SurfaceAnalysis.hpp"
+#include "SurfaceInspections.hpp"
 #include "SymmetryCheck.hpp"
 #include "ThicknessAnalysis.hpp"
 #include "../view/MeasurementWire.hpp"
@@ -3600,10 +3601,11 @@ CommandDef continuityAnalysisCommand(const CommandContext& model) {
   def.id = QStringLiteral("inspect.continuity_analysis");
   def.name = QObject::tr("Continuity Analysis");
   def.icon = QStringLiteral("continuity-analysis");
-  def.tooltip = QObject::tr("How smoothly faces meet across edges: G0, G1 or G2, colored by class");
+  def.tooltip = QObject::tr("How smoothly faces meet across edges: G0 to G3, colored by class");
   def.keywords = {QStringLiteral("continuity"), QStringLiteral("curvature"), QStringLiteral("tangency"),
                   QStringLiteral("tangent"),    QStringLiteral("smoothness"), QStringLiteral("G0"),
-                  QStringLiteral("G1"),         QStringLiteral("G2"),         QStringLiteral("edge check")};
+                  QStringLiteral("G1"),         QStringLiteral("G2"),         QStringLiteral("G3"),
+                  QStringLiteral("edge check")};
   def.changesNoDesign = true; // mitcad#2281
   def.inputs = {
       selectionInput(QStringLiteral("items"), QObject::tr("Edges"), SelectKind::Edge | SelectKind::Face | SelectKind::Body,
@@ -3615,6 +3617,11 @@ CommandDef continuityAnalysisCommand(const CommandContext& model) {
           .withTooltip(QObject::tr("Faces whose normals are at most this far apart are tangent: G1")),
       valueInput(QStringLiteral("curvature"), QObject::tr("Curvature (%)"), ValueKind::Unitless, QStringLiteral("2"))
           .withTooltip(QObject::tr("Tangent faces whose curvatures across the edge differ at most this much are G2")),
+      checkInput(QStringLiteral("check_g3"), QObject::tr("Check G3"), false)
+          .withTooltip(QObject::tr("Also compares how fast the curvature changes across the edge")),
+      valueInput(QStringLiteral("rate"), QObject::tr("Change of Curvature (%)"), ValueKind::Unitless, QStringLiteral("5"))
+          .withTooltip(QObject::tr("G2 edges whose curvatures change at rates that differ at most this much are G3"))
+          .withVisible([](const CommandState& state) { return state.checked(QStringLiteral("check_g3")); }),
       valueInput(QStringLiteral("samples"), QObject::tr("Samples"), ValueKind::Unitless, QStringLiteral("16"))
           .withTooltip(QObject::tr("How many times each edge is measured along its length, besides its start")),
   };
@@ -3651,13 +3658,19 @@ CommandDef continuityAnalysisCommand(const CommandContext& model) {
       result.error = QObject::tr("Curvature: 0 % or more.");
       return result;
     }
+    const bool checkG3 = state.checked(QStringLiteral("check_g3"));
+    const double rate = checkG3 ? state.value(QStringLiteral("rate")) : -1.0;
+    if (checkG3 && !(rate >= 0.0)) {
+      result.error = QObject::tr("Change of Curvature: 0 % or more.");
+      return result;
+    }
     const double samples = state.value(QStringLiteral("samples"));
     if (!(samples >= 1.0 && samples <= 1000.0)) {
       result.error = QObject::tr("Samples: from 1 to 1000.");
       return result;
     }
     const QJsonObject answer = context.queryObject(
-        continuityQuery(bodies, static_cast<int>(std::lround(samples)), gap, angle, curvature));
+        continuityQuery(bodies, static_cast<int>(std::lround(samples)), gap, angle, curvature, rate));
     const QJsonValue error = answer.value(QStringLiteral("error"));
     if (error.isString()) {
       result.error = userText(error.toString()); // in plain words (mitcad#1612)
@@ -3665,8 +3678,9 @@ CommandDef continuityAnalysisCommand(const CommandContext& model) {
     }
     // The legend's swatches in the panel's colors; the view draws the
     // edges in the view's (OcctViewer::setPreviewEdges).
-    const std::array<QColor, 4> colors = {themeColor(ColorRole::ContinuityG2), themeColor(ColorRole::ContinuityG1),
-                                          themeColor(ColorRole::ContinuityG0), themeColor(ColorRole::ContinuityNone)};
+    const std::array<QColor, 5> colors = {themeColor(ColorRole::ContinuityG3), themeColor(ColorRole::ContinuityG2),
+                                          themeColor(ColorRole::ContinuityG1), themeColor(ColorRole::ContinuityG0),
+                                          themeColor(ColorRole::ContinuityNone)};
     result.text = continuityText(answer, colors, context.lengthUnit()); // mitcad#3449
     result.log = continuityLog(answer);
     result.coloredEdges = continuityEdges(answer);
@@ -3985,6 +3999,301 @@ CommandDef environmentMapCommand(const CommandContext& model) {
   def.load = [](const QJsonObject& analysis, CommandState& state, const CommandContext& context) {
     loadSurfaceTargets(analysis, state, context);
     state.setText(QStringLiteral("image"), analysis.value(QStringLiteral("image")).toString());
+  };
+  return def;
+}
+
+// Highlight Lines, Section Curvature and Surface Deviation
+// (SurfaceInspections.hpp), kept and refreshed as the others.
+
+// A length that is automatic at 0: none, or the length in mm; false for a
+// negative one.
+bool automaticLength(const CommandState& state, const char* id, std::optional<double>& length) {
+  const double value = state.value(QLatin1String(id));
+  if (!(value >= 0.0) || !std::isfinite(value)) {
+    return false;
+  }
+  length = value > 0.0 ? std::optional<double>(value) : std::nullopt;
+  return true;
+}
+
+InputDef automaticInput(const char* id, const QString& label, const QString& tooltip) {
+  return valueInput(QLatin1String(id), label, ValueKind::Length, QStringLiteral("0 mm")).withTooltip(tooltip);
+}
+
+QString lengthOf(const QJsonObject& analysis, const char* key) {
+  return n(analysis.value(QLatin1String(key)).toDouble(0.0), 9) + QStringLiteral(" mm");
+}
+
+InputDef surfaceDirectionInput(const QString& tooltip) {
+  return selectionInput(QStringLiteral("direction"), QObject::tr("Direction"), kPlaneKinds | kAxisKinds, 0, 1)
+      .withAccepts(givesPull)
+      .withTooltip(tooltip);
+}
+
+void loadSurfaceDirection(const QJsonObject& analysis, CommandState& state, const CommandContext& context) {
+  SelectionItem direction = itemOf(analysis.value(QStringLiteral("direction")), context);
+  if (direction.isValid()) {
+    direction.occurrence = analysis.value(QStringLiteral("occurrence")).toString();
+    state.items(QStringLiteral("direction")) = {direction};
+  }
+}
+
+Built highlightDefinition(const CommandState& state) {
+  QJsonArray bodies;
+  QJsonArray faces;
+  const QString missing = surfaceTargets(state, bodies, faces);
+  if (!missing.isEmpty()) {
+    return Built::failure(missing, QStringLiteral("bodies"));
+  }
+  HighlightSettings settings;
+  const double count = state.value(QStringLiteral("count"));
+  if (!(count >= 1.0 && count <= 100.0)) {
+    return Built::failure(QObject::tr("Light Lines: from 1 to 100."), QStringLiteral("count"));
+  }
+  settings.count = static_cast<int>(std::lround(count));
+  settings.angle = std::round(qRadiansToDegrees(state.value(QStringLiteral("angle"))) * 1e9) / 1e9;
+  if (!automaticLength(state, "spacing", settings.spacing)) {
+    return Built::failure(QObject::tr("Spacing: 0 or more."), QStringLiteral("spacing"));
+  }
+  if (!automaticLength(state, "distance", settings.distance)) {
+    return Built::failure(QObject::tr("Distance: 0 or more."), QStringLiteral("distance"));
+  }
+  if (!automaticLength(state, "width", settings.width)) {
+    return Built::failure(QObject::tr("Band Width: 0 or more."), QStringLiteral("width"));
+  }
+  if (settings.spacing && settings.width && *settings.width >= *settings.spacing) {
+    return Built::failure(QObject::tr("Band Width: less than the spacing."), QStringLiteral("width"));
+  }
+  const Selection& direction = state.items(QStringLiteral("direction"));
+  if (!direction.isEmpty()) {
+    settings.direction = refsOf(direction).first();
+    settings.occurrence = direction.first().occurrence;
+  }
+  return Built::of(highlightAnalysisDef(bodies, faces, settings));
+}
+
+CommandDef highlightLinesCommand(const CommandContext& model) {
+  CommandDef def = surfaceCommand(
+      QStringLiteral("highlight"), QObject::tr("The reflection of a row of light lines, to judge how faces flow"),
+      {QStringLiteral("highlight"), QStringLiteral("highlight lines"), QStringLiteral("light lines"),
+       QStringLiteral("reflection lines"), QStringLiteral("continuity"), QStringLiteral("class A"),
+       QStringLiteral("surface quality")});
+  def.inputs = surfaceTargetInputs(model);
+  def.inputs.push_back(
+      surfaceDirectionInput(QObject::tr("From the bodies to the lights: a plane's normal or a line's direction; none: +Z")));
+  def.inputs.push_back(valueInput(QStringLiteral("angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
+                           .withTooltip(QObject::tr("The light lines turned about the direction")));
+  def.inputs.push_back(valueInput(QStringLiteral("count"), QObject::tr("Light Lines"), ValueKind::Unitless,
+                                  QString::number(kDefaultLights))
+                           .withTooltip(QObject::tr("How many parallel light lines the row has")));
+  def.inputs.push_back(automaticInput("spacing", QObject::tr("Spacing"),
+                                      QObject::tr("Between two light lines; 0: they cover the bodies")));
+  def.inputs.push_back(automaticInput("distance", QObject::tr("Distance"),
+                                      QObject::tr("The lights' distance from the bodies' middle; 0: their size")));
+  def.inputs.push_back(automaticInput("width", QObject::tr("Band Width"),
+                                      QObject::tr("How wide each light's band is; 0: half the spacing")));
+  def.inspect = [](const CommandState& state, const CommandContext& context) {
+    return inspectSurface(highlightDefinition(state), context, QObject::tr("Highlight Lines"));
+  };
+  def.build = [](const CommandState& state, const CommandContext&) { return highlightDefinition(state); };
+  def.load = [](const QJsonObject& analysis, CommandState& state, const CommandContext& context) {
+    loadSurfaceTargets(analysis, state, context);
+    loadSurfaceDirection(analysis, state, context);
+    state.setText(QStringLiteral("angle"),
+                  n(analysis.value(QStringLiteral("angle")).toDouble(0.0), 9) + QStringLiteral(" deg"));
+    state.setText(QStringLiteral("count"),
+                  QString::number(analysis.value(QStringLiteral("count")).toInt(kDefaultLights)));
+    for (const char* key : {"spacing", "distance", "width"}) {
+      state.setText(QLatin1String(key), lengthOf(analysis, key));
+    }
+  };
+  return def;
+}
+
+Built sectionCurvatureDefinition(const CommandState& state) {
+  QJsonArray bodies;
+  QJsonArray faces;
+  const QString missing = surfaceTargets(state, bodies, faces);
+  if (!missing.isEmpty()) {
+    return Built::failure(missing, QStringLiteral("bodies"));
+  }
+  SectionCurvatureSettings settings;
+  const double count = state.value(QStringLiteral("count"));
+  if (!(count >= 1.0 && count <= 100.0)) {
+    return Built::failure(QObject::tr("Sections: from 1 to 100."), QStringLiteral("count"));
+  }
+  settings.count = static_cast<int>(std::lround(count));
+  if (!automaticLength(state, "spacing", settings.spacing)) {
+    return Built::failure(QObject::tr("Spacing: 0 or more."), QStringLiteral("spacing"));
+  }
+  if (!state.checked(QStringLiteral("centered"))) {
+    settings.start = state.value(QStringLiteral("start"));
+  }
+  const double teeth = state.value(QStringLiteral("teeth"));
+  if (!(teeth >= 2.0 && teeth <= 1000.0)) {
+    return Built::failure(QObject::tr("Comb Density: from 2 to 1000."), QStringLiteral("teeth"));
+  }
+  settings.teeth = static_cast<int>(std::lround(teeth));
+  settings.size = state.value(QStringLiteral("size"));
+  if (!(settings.size > 0.0) || !std::isfinite(settings.size)) {
+    return Built::failure(QObject::tr("Comb Scale: more than 0."), QStringLiteral("size"));
+  }
+  const Selection& direction = state.items(QStringLiteral("direction"));
+  if (!direction.isEmpty()) {
+    settings.direction = refsOf(direction).first();
+    settings.occurrence = direction.first().occurrence;
+  }
+  return Built::of(sectionCurvatureDef(bodies, faces, settings));
+}
+
+CommandDef sectionCurvatureCommand(const CommandContext& model) {
+  CommandDef def = surfaceCommand(
+      QStringLiteral("section_curvature"),
+      QObject::tr("Parallel sections with curvature combs, largest bends and inflections"),
+      {QStringLiteral("section curvature"), QStringLiteral("cross section"), QStringLiteral("curvature comb"),
+       QStringLiteral("porcupine"), QStringLiteral("inflection"), QStringLiteral("contour"),
+       QStringLiteral("surface quality")});
+  def.inputs = surfaceTargetInputs(model);
+  def.inputs.push_back(surfaceDirectionInput(
+      QObject::tr("The sections are square to it: a plane's normal or a line's direction; none: +Z")));
+  def.inputs.push_back(valueInput(QStringLiteral("count"), QObject::tr("Sections"), ValueKind::Unitless,
+                                  QString::number(kDefaultCurvatureSections))
+                           .withTooltip(QObject::tr("How many parallel planes cut the faces")));
+  def.inputs.push_back(automaticInput("spacing", QObject::tr("Spacing"),
+                                      QObject::tr("Between two sections; 0: evenly over the bodies")));
+  def.inputs.push_back(checkInput(QStringLiteral("centered"), QObject::tr("Centered"), true)
+                           .withTooltip(QObject::tr("The sections lie evenly about the bodies' middle")));
+  def.inputs.push_back(
+      valueInput(QStringLiteral("start"), QObject::tr("Start"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withVisible([](const CommandState& state) { return !state.checked(QStringLiteral("centered")); })
+          .withTooltip(QObject::tr("The first section's distance from the design's origin along the direction")));
+  def.inputs.push_back(valueInput(QStringLiteral("teeth"), QObject::tr("Comb Density"), ValueKind::Unitless,
+                                  QString::number(kDefaultSectionTeeth))
+                           .withTooltip(QObject::tr("The comb's teeth on each curve")));
+  def.inputs.push_back(
+      valueInput(QStringLiteral("size"), QObject::tr("Comb Scale"), ValueKind::Unitless, QStringLiteral("1"))
+          .withTooltip(QObject::tr("The longest tooth; 1: a quarter of the bodies' size")));
+  def.inspect = [](const CommandState& state, const CommandContext& context) {
+    return inspectSurface(sectionCurvatureDefinition(state), context, QObject::tr("Section Curvature"));
+  };
+  def.build = [](const CommandState& state, const CommandContext&) { return sectionCurvatureDefinition(state); };
+  def.load = [](const QJsonObject& analysis, CommandState& state, const CommandContext& context) {
+    loadSurfaceTargets(analysis, state, context);
+    loadSurfaceDirection(analysis, state, context);
+    state.setText(QStringLiteral("count"),
+                  QString::number(analysis.value(QStringLiteral("count")).toInt(kDefaultCurvatureSections)));
+    state.setText(QStringLiteral("spacing"), lengthOf(analysis, "spacing"));
+    state.setChecked(QStringLiteral("centered"), !analysis.value(QStringLiteral("start")).isDouble());
+    state.setText(QStringLiteral("start"), lengthOf(analysis, "start"));
+    state.setText(QStringLiteral("teeth"),
+                  QString::number(analysis.value(QStringLiteral("teeth")).toInt(kDefaultSectionTeeth)));
+    state.setText(QStringLiteral("size"), n(analysis.value(QStringLiteral("size")).toDouble(1.0), 9));
+  };
+  return def;
+}
+
+Built surfaceDeviationDefinition(const CommandState& state) {
+  QJsonArray bodies;
+  QJsonArray faces;
+  const QString missing = surfaceTargets(state, bodies, faces);
+  if (!missing.isEmpty()) {
+    return Built::failure(missing, QStringLiteral("bodies"));
+  }
+  SurfaceDeviationSettings settings;
+  const Selection& against = state.items(QStringLiteral("against"));
+  if (against.isEmpty()) {
+    return Built::failure(QObject::tr("Select the body to measure to."), QStringLiteral("against"));
+  }
+  settings.against = against.first().owner;
+  const auto measured = [&settings](const QJsonValue& face) {
+    return face.toObject().value(QStringLiteral("body")).toString() == settings.against;
+  };
+  if (bodies.contains(settings.against) || std::any_of(faces.cbegin(), faces.cend(), measured)) {
+    return Built::failure(QObject::tr("A body cannot be measured against itself."), QStringLiteral("against"));
+  }
+  for (const SelectionItem& item : state.items(QStringLiteral("against_faces"))) {
+    if (item.owner != settings.against) {
+      return Built::failure(QObject::tr("Reference Faces: faces of the reference body only."),
+                            QStringLiteral("against_faces"));
+    }
+    const QJsonValue face = item.reference();
+    if (!settings.againstFaces.contains(face)) {
+      settings.againstFaces.append(face);
+    }
+  }
+  settings.tolerance = state.value(QStringLiteral("tolerance"));
+  if (!(settings.tolerance > 0.0) || !std::isfinite(settings.tolerance)) {
+    return Built::failure(QObject::tr("Tolerance: more than 0."), QStringLiteral("tolerance"));
+  }
+  const std::optional<QVector<double>> bands = deviationBands(state.text(QStringLiteral("bands")));
+  if (!bands || bands->size() > 10) {
+    return Built::failure(QObject::tr("Further Bands: up to 10 distances in mm, as 0.2; 0.5."),
+                          QStringLiteral("bands"));
+  }
+  settings.bands = *bands;
+  if (!automaticLength(state, "limit", settings.limit)) {
+    return Built::failure(QObject::tr("Color Limit: 0 or more."), QStringLiteral("limit"));
+  }
+  if (!automaticLength(state, "spacing", settings.spacing)) {
+    return Built::failure(QObject::tr("Point Spacing: 0 or more."), QStringLiteral("spacing"));
+  }
+  return Built::of(surfaceDeviationDef(bodies, faces, settings));
+}
+
+CommandDef surfaceDeviationCommand(const CommandContext& model) {
+  CommandDef def = surfaceCommand(
+      QStringLiteral("surface_deviation"),
+      QObject::tr("Faces colored by their distance from another body's faces"),
+      {QStringLiteral("deviation"), QStringLiteral("distance"), QStringLiteral("compare"),
+       QStringLiteral("tolerance"), QStringLiteral("difference"), QStringLiteral("color map"),
+       QStringLiteral("surface quality")});
+  // One body stays free to be measured to: only what is selected, never
+  // every shown body.
+  def.preselect = [](const Selection& before, CommandState& state, const CommandContext& context) {
+    if (!before.isEmpty()) {
+      preselectSurfaceTargets(before, state, context);
+    }
+  };
+  def.inputs = surfaceTargetInputs(model);
+  def.inputs.push_back(
+      selectionInput(QStringLiteral("against"), QObject::tr("Reference Body"), SelectKind::Body, 1, 1)
+          .withAccepts([&model](const SelectionItem& item) { return model.bodyShape(item.owner) != nullptr; })
+          .withTooltip(QObject::tr("The body whose faces the distance is measured to")));
+  def.inputs.push_back(
+      selectionInput(QStringLiteral("against_faces"), QObject::tr("Reference Faces"), SelectKind::Face, 0, 0)
+          .withTooltip(QObject::tr("Measure to these faces of it only; none: to all")));
+  def.inputs.push_back(
+      valueInput(QStringLiteral("tolerance"), QObject::tr("Tolerance"), ValueKind::Length, QStringLiteral("0.1 mm"))
+          .withTooltip(QObject::tr("The distance allowed either way")));
+  def.inputs.push_back(textInput(QStringLiteral("bands"), QObject::tr("Further Bands"))
+                           .withTooltip(QObject::tr("More distances in mm that part the area, as 0.2; 0.5")));
+  def.inputs.push_back(automaticInput("limit", QObject::tr("Color Limit"),
+                                      QObject::tr("The colors' full strength at this distance; 0: the largest found")));
+  def.inputs.push_back(automaticInput(
+      "spacing", QObject::tr("Point Spacing"),
+      QObject::tr("The longest distance between measured points; 0: a fortieth of the size")));
+  def.inspect = [](const CommandState& state, const CommandContext& context) {
+    return inspectSurface(surfaceDeviationDefinition(state), context, QObject::tr("Surface Deviation"));
+  };
+  def.build = [](const CommandState& state, const CommandContext&) { return surfaceDeviationDefinition(state); };
+  def.load = [](const QJsonObject& analysis, CommandState& state, const CommandContext& context) {
+    loadSurfaceTargets(analysis, state, context);
+    state.setItems(QStringLiteral("against"), bodiesOf(QJsonArray{analysis.value(QStringLiteral("against"))}));
+    Selection faces;
+    for (const QJsonValue& face : analysis.value(QStringLiteral("against_faces")).toArray()) {
+      const SelectionItem item = itemOf(face, context);
+      if (item.isValid()) {
+        faces.append(item);
+      }
+    }
+    state.setItems(QStringLiteral("against_faces"), faces);
+    state.setText(QStringLiteral("tolerance"),
+                  n(analysis.value(QStringLiteral("tolerance")).toDouble(kDefaultSurfaceTolerance), 9) +
+                      QStringLiteral(" mm"));
+    state.setText(QStringLiteral("bands"), deviationBandsText(analysis.value(QStringLiteral("bands")).toArray()));
+    state.setText(QStringLiteral("limit"), lengthOf(analysis, "limit"));
+    state.setText(QStringLiteral("spacing"), lengthOf(analysis, "spacing"));
   };
   return def;
 }
@@ -5114,6 +5423,9 @@ void registerInspectCommands(CommandRegistry& registry, const CommandContext& co
   registry.add(curvatureMapCommand(context));
   registry.add(isocurveAnalysisCommand(context));
   registry.add(environmentMapCommand(context));
+  registry.add(highlightLinesCommand(context));
+  registry.add(sectionCurvatureCommand(context));
+  registry.add(surfaceDeviationCommand(context));
   registry.add(curvatureCombCommand());       // mitcad#2520
   registry.add(accessibilityAnalysisCommand(context)); // mitcad#2638
   registry.add(thicknessAnalysisCommand(context)); // mitcad#2639

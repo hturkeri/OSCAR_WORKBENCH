@@ -856,6 +856,13 @@ impl DocState {
         if let FeatureDef::SheetRules(rules) = &mut resolved {
             rules.flange_corner_relief.get_or_insert(true);
         }
+        // A match added or edited is refused where it does not meet its
+        // target; one saved before that was measured keeps its face, with a
+        // warning, until it is edited (mitcad#455). So does one added with an
+        // explicit `false`: the exported script of such a design.
+        if let FeatureDef::MatchSurface(matched) = &mut resolved {
+            matched.measured = Some(old.is_some() || matched.measured != Some(false));
+        }
         // A bend table's CSV text or shipped table becomes its rows, and a
         // table or an unfold equation is checked as it is entered
         // (mitcad#3122): the rules' and a fold's own.
@@ -7132,3 +7139,11 @@ pub use body_clone::{BodyTimeline, ClonedBody};
 // Flexible placements between it and the active component (mitcad#4005).
 mod joint_holder_reach;
 pub use joint_holder_reach::{FlexRoute, HolderReach, linked_owner};
+// Highlight Lines, Section Curvature and Surface Deviation kept in the
+// document.
+mod surface_inspections;
+pub use surface_inspections::{
+    DEFAULT_CURVATURE_SECTIONS, DEFAULT_LIGHTS, DEFAULT_SURFACE_TOLERANCE, HighlightAnalysis,
+    MAX_CURVATURE_SECTIONS, MAX_DEVIATION_BANDS, MAX_LIGHTS, SectionCurvatureAnalysis,
+    SurfaceDeviationAnalysis,
+};

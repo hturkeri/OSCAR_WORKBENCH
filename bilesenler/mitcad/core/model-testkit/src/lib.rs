@@ -3921,9 +3921,19 @@ impl Kernel for MockKernel {
             let rails: Vec<String> = spec.rails.iter().map(|r| names(r)).collect();
             text += &format!(" rails {}", rails.join("; "));
         }
-        for (which, end, face) in [
-            ("start", spec.start, spec.start_face.as_ref()),
-            ("end", spec.end, spec.end_face.as_ref()),
+        for (which, end, face, edges) in [
+            (
+                "start",
+                spec.start,
+                spec.start_face.as_ref(),
+                spec.start_edges.as_ref(),
+            ),
+            (
+                "end",
+                spec.end,
+                spec.end_face.as_ref(),
+                spec.end_edges.as_ref(),
+            ),
         ] {
             if !matches!(end.kind, LoftEndKind::Free | LoftEndKind::PointSharp) {
                 text += &format!(
@@ -3938,6 +3948,13 @@ impl Kernel for MockKernel {
             // A Perpendicular end's face (mitcad#2345).
             if let Some(face) = face {
                 text += &format!(" face {}", face.face);
+            }
+            // The chain whose faces a Tangent or Smooth end continues.
+            if let Some(edges) = edges {
+                text += &format!(" beside {}", describe_body_edges(edges)?);
+                if let Some(face) = edges.face {
+                    text += &format!(" of {face}");
+                }
             }
         }
         // A frame along the centre line (mitcad#543).
@@ -6442,7 +6459,7 @@ impl Kernel for MockKernel {
             }
         }
         self.specs.borrow_mut().push(format!(
-            "ruled_surface({}: {} edges, {} openings, {}, {:?} angle {} direction {:?} flip {} {:?})",
+            "ruled_surface({}: {} edges, {} openings, {}, {:?} angle {} direction {:?} flip {} {:?}{})",
             spec.feature,
             spec.edges.len(),
             spec.openings.len(),
@@ -6451,7 +6468,8 @@ impl Kernel for MockKernel {
             number(spec.angle),
             spec.direction,
             spec.flip,
-            spec.corners
+            spec.corners,
+            mock_ruled_laws(spec)
         ));
         Ok(MockShape {
             history: format!("ruled_surface({},sheet)", spec.feature),
@@ -6749,6 +6767,7 @@ impl Kernel for MockKernel {
         face: Option<&FaceName>,
         target: &mitcad_model_base::surface_modelling::BodyEdges<'_, MockShape>,
         continuity: mitcad_model_base::surfaces::PatchContinuity,
+        edges: &mitcad_model_base::surface_modelling::MatchEdges<'_>,
     ) -> Result<MockShape, KernelError> {
         self.call("match_surface")?;
         match face {
@@ -6763,8 +6782,28 @@ impl Kernel for MockKernel {
             }
             _ => {}
         }
+        // What is asked of the face's own edges, where anything is.
+        let mut part = String::new();
+        if !edges.edges.is_empty() || !edges.openings.is_empty() {
+            let own = describe_body_edges(&mitcad_model_base::surface_modelling::BodyEdges {
+                body,
+                edges: edges.edges,
+                openings: edges.openings,
+                face: None,
+            })?;
+            part.push_str(&format!(" by {own}"));
+        }
+        if let Some([from, to]) = edges.range {
+            part.push_str(&format!(" from {} to {}", number(from), number(to)));
+        }
+        if let Some([from, to]) = edges.target_range {
+            part.push_str(&format!(" on {} to {}", number(from), number(to)));
+        }
+        if edges.keep_unmet {
+            part.push_str(" kept where unmet");
+        }
         self.specs.borrow_mut().push(format!(
-            "match_surface({} to {}, {})",
+            "match_surface({}{part} to {}, {})",
             face.map_or_else(|| "its face".to_owned(), ToString::to_string),
             describe_body_edges(target)?,
             continuity.as_str()
@@ -9791,6 +9830,475 @@ impl Kernel for MockKernel {
         let edges = set_edges(body, sets.iter().map(|s| (s.edges, s.faces)));
         Ok(mock_corners(body, &edges, 2.0 * largest))
     }
+
+    // Edit Surface and Rebuild Surface: a mock face has a flat net of 4 by
+    // 4 control points 10 mm apart, whatever it is.
+
+    fn surface_poles(
+        &self,
+        body: &MockShape,
+        face: Option<&FaceName>,
+        edit: &mitcad_model_base::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<mitcad_model_base::surface_poles::SurfacePoles, KernelError> {
+        self.call("surface_poles")?;
+        mock_net_face(body, face)?;
+        let mut net = mock_net(edit)?;
+        for item in edit.moves {
+            for u in 0..net.u_count {
+                for v in 0..net.v_count {
+                    if item.u.is_none_or(|i| i == u) && item.v.is_none_or(|i| i == v) {
+                        let point = &mut net.moved[(u * net.v_count + v) as usize];
+                        *point = std::array::from_fn(|k| point[k] + item.offset[k]);
+                    }
+                }
+            }
+        }
+        Ok(net)
+    }
+
+    /// The body with its history marked edited.
+    fn edit_surface(
+        &self,
+        body: &MockShape,
+        face: Option<&FaceName>,
+        edit: &mitcad_model_base::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<MockShape, KernelError> {
+        self.call("edit_surface")?;
+        mock_net_face(body, face)?;
+        mock_net(edit)?;
+        let moves: Vec<String> = edit
+            .moves
+            .iter()
+            .map(|m| {
+                let index = |i: Option<u32>| i.map_or_else(|| "*".to_owned(), |i| i.to_string());
+                format!(
+                    "{},{} by {},{},{} within {} {:?}",
+                    index(m.u),
+                    index(m.v),
+                    number(m.offset[0]),
+                    number(m.offset[1]),
+                    number(m.offset[2]),
+                    number(m.radius),
+                    m.falloff
+                )
+            })
+            .collect();
+        self.specs.borrow_mut().push(format!(
+            "edit_surface({}, {}, locks {}{})",
+            face.map_or_else(|| "its face".to_owned(), ToString::to_string),
+            moves.join("; "),
+            edit.locks.sides().map(|hold| hold.as_str()).join(" "),
+            if edit.locks.trims { " trims" } else { "" }
+        ));
+        let mut edited = body.clone();
+        edited.history = format!("edited({})", body.history);
+        Ok(edited)
+    }
+
+    /// The body with its history marked rebuilt; 0.5 mm off unless nothing
+    /// is asked for.
+    fn rebuild_surface(
+        &self,
+        body: &MockShape,
+        face: Option<&FaceName>,
+        fit: mitcad_model_base::surface_poles::NetFit,
+        borders: mitcad_model_base::surface_poles::BorderHold,
+        tolerance: Option<f64>,
+    ) -> Result<mitcad_model_base::surface_poles::RebuiltSurface<MockShape>, KernelError> {
+        self.call("rebuild_surface")?;
+        mock_net_face(body, face)?;
+        let exact = fit.is_none();
+        let deviation = if exact { 0.0 } else { 0.5 };
+        if tolerance.is_some_and(|most| deviation > most) {
+            return Err(KernelError::failed(format!(
+                "the rebuilt face lies {deviation} mm from the face"
+            )));
+        }
+        let number_of = |n: Option<u32>| n.map_or_else(|| "own".to_owned(), |n| n.to_string());
+        self.specs.borrow_mut().push(format!(
+            "rebuild_surface({}, degrees {} {}, patches {} {}, borders {}, {})",
+            face.map_or_else(|| "its face".to_owned(), ToString::to_string),
+            number_of(fit.u_degree),
+            number_of(fit.v_degree),
+            number_of(fit.u_patches),
+            number_of(fit.v_patches),
+            borders.as_str(),
+            tolerance.map_or_else(|| "any distance".to_owned(), number)
+        ));
+        let mut rebuilt = body.clone();
+        rebuilt.history = format!("rebuilt({})", body.history);
+        let count =
+            |degree: Option<u32>, patches: Option<u32>| degree.unwrap_or(3) + patches.unwrap_or(1);
+        Ok(mitcad_model_base::surface_poles::RebuiltSurface {
+            shape: rebuilt,
+            deviation,
+            exact,
+            net: [
+                count(fit.u_degree, fit.u_patches),
+                count(fit.v_degree, fit.v_patches),
+            ],
+        })
+    }
+
+    // Variable Offset and Section Surface.
+
+    /// A sheet of `<feature>:offset(<face>)`.
+    fn variable_offset(
+        &self,
+        spec: &mitcad_model_base::surface_laws::VariableOffsetSpec<'_, MockShape>,
+    ) -> Result<MockShape, KernelError> {
+        use mitcad_model_base::surface_laws::OffsetDistances;
+        self.call("variable_offset")?;
+        mock_net_face(spec.body, spec.face)?;
+        let face = spec.face.or(spec.body.faces.first());
+        let distances = match spec.distances {
+            OffsetDistances::Corners { distances, between } => format!(
+                "corners {} {}",
+                distances.map(number).join(" "),
+                between.as_str()
+            ),
+            OffsetDistances::Along { law, v } => {
+                format!("along {} {}", if v { "v" } else { "u" }, mock_law(law))
+            }
+        };
+        self.specs.borrow_mut().push(format!(
+            "variable_offset({}: {}, {distances})",
+            spec.feature,
+            spec.face
+                .map_or_else(|| "its face".to_owned(), ToString::to_string),
+        ));
+        let mut sheet = one_face_sheet(spec.feature, "offset");
+        sheet.faces = vec![FaceName::new(
+            spec.feature,
+            "offset",
+            face.map(|f| RoleKey::Face(Box::new(f.clone()))),
+        )];
+        sheet.bounds = spec.body.bounds;
+        Ok(sheet)
+    }
+
+    /// A sheet of `<feature>:section`.
+    fn section_surface(
+        &self,
+        spec: &mitcad_model_base::surface_laws::SectionSpec<'_, MockShape>,
+    ) -> Result<MockShape, KernelError> {
+        use mitcad_model_base::surface_modelling::BoundaryCurve;
+        self.call("section_surface")?;
+        let mut text = format!("section_surface({}: {}", spec.feature, spec.shape.as_str());
+        for (what, curve) in [
+            ("spine", Some(spec.spine)),
+            ("start", Some(spec.start)),
+            ("end", Some(spec.end)),
+            ("middle", spec.middle),
+            ("apex", spec.apex),
+            ("shoulder", spec.shoulder),
+        ] {
+            let Some(curve) = curve else { continue };
+            let curve = match curve {
+                BoundaryCurve::Curves { chain, .. } => {
+                    describe_chains(std::slice::from_ref(&chain.to_vec()))
+                }
+                BoundaryCurve::Edges { edges, .. } => describe_body_edges(edges)?,
+                BoundaryCurve::Point(_) => "a point".to_owned(),
+            };
+            text.push_str(&format!(", {what} {curve}"));
+        }
+        if let Some(radius) = spec.radius {
+            text.push_str(&format!(", radius {} flip {}", number(radius), spec.flip));
+        }
+        if let Some(rho) = spec.rho {
+            text.push_str(&format!(", rho {}", number(rho)));
+        }
+        self.specs.borrow_mut().push(format!("{text})"));
+        Ok(one_face_sheet(spec.feature, "section"))
+    }
+
+    // Face Blend and Deform Body: what is asked for in words; bodies keep
+    // their faces, a blend is a sheet of one face.
+
+    fn face_blend(
+        &self,
+        spec: &mitcad_model_base::face_blend::FaceBlendSpec<'_, MockShape>,
+    ) -> Result<mitcad_model_base::face_blend::FaceBlendShapes<MockShape>, KernelError> {
+        self.call("face_blend")?;
+        let mut sides = Vec::new();
+        for side in [&spec.first, &spec.second] {
+            if let Some(face) = side.faces.iter().find(|f| !side.body.has_face(f)) {
+                return Err(KernelError::failed(format!("the body has no face {face}")));
+            }
+            let faces: Vec<String> = side.faces.iter().map(ToString::to_string).collect();
+            sides.push(format!("{} {}", faces.join("+"), side.side.as_str()));
+        }
+        let radii: Vec<String> = spec
+            .radii
+            .iter()
+            .map(|(at, radius)| format!("{} at {}", number(*radius), number(*at)))
+            .collect();
+        self.specs.borrow_mut().push(format!(
+            "face_blend({}, radius {}{}{}{}{}{}{})",
+            sides.join(", "),
+            radii.join(" "),
+            if spec.smooth { " smooth" } else { "" },
+            if spec.reverse { " reverse" } else { "" },
+            spec.rho
+                .map(|rho| format!(" rho {}", number(rho)))
+                .unwrap_or_default(),
+            if spec.one_body { " one body" } else { "" },
+            if spec.trim { " trim" } else { "" },
+            if spec.stitch { " stitch" } else { "" },
+        ));
+        let blend = one_face_sheet(spec.feature, "blend");
+        let cut = |body: &MockShape| {
+            let mut cut = body.clone();
+            cut.history = format!("trimmed({})", body.history);
+            cut
+        };
+        if spec.stitch {
+            let mut all = cut(spec.first.body);
+            if !spec.one_body {
+                all.faces.extend(spec.second.body.faces.iter().cloned());
+                all.edges.extend(spec.second.body.edges.iter().cloned());
+            }
+            all.faces.extend(blend.faces);
+            all.history = format!("blended({})", all.history);
+            return Ok(mitcad_model_base::face_blend::FaceBlendShapes {
+                blend: None,
+                first: Some(all),
+                second: None,
+            });
+        }
+        Ok(mitcad_model_base::face_blend::FaceBlendShapes {
+            blend: Some(blend),
+            first: spec.trim.then(|| cut(spec.first.body)),
+            second: (spec.trim && !spec.one_body).then(|| cut(spec.second.body)),
+        })
+    }
+
+    /// The body with its history marked deformed.
+    fn deform_body(
+        &self,
+        body: &MockShape,
+        spec: &mitcad_model_base::deform_body::DeformSpec,
+    ) -> Result<MockShape, KernelError> {
+        use mitcad_model_base::deform_body::{DeformKind, DeformRange};
+        self.call("deform_body")?;
+        let vector = |v: &[f64; 3]| v.map(number).join(",");
+        let along = |along: &DeformRange| {
+            format!(
+                "along {} from {}{}{}",
+                vector(&along.direction),
+                vector(&along.origin),
+                along
+                    .range
+                    .map(|[a, b]| format!(" over {} to {}", number(a), number(b)))
+                    .unwrap_or_default(),
+                if along.smooth { " smooth" } else { "" }
+            )
+        };
+        let mut text = match &spec.kind {
+            DeformKind::Pull(points) => {
+                let points: Vec<String> = points
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} by {} within {} {}",
+                            vector(&p.point),
+                            vector(&p.offset),
+                            number(p.radius),
+                            p.falloff.as_str()
+                        )
+                    })
+                    .collect();
+                format!("pull {}", points.join("; "))
+            }
+            DeformKind::Bend {
+                along: range,
+                toward,
+                angle,
+            } => format!(
+                "bend {} toward {} {}",
+                number(*angle),
+                vector(toward),
+                along(range)
+            ),
+            DeformKind::Twist {
+                along: range,
+                angle,
+            } => format!("twist {} {}", number(*angle), along(range)),
+            DeformKind::Taper {
+                along: range,
+                scale,
+            } => format!("taper {} {}", number(*scale), along(range)),
+            DeformKind::Stretch {
+                along: range,
+                scale,
+            } => format!("stretch {} {}", number(*scale), along(range)),
+        };
+        for kept in &spec.kept {
+            text += &format!(
+                ", keep {} to {} within {}",
+                vector(&kept.low),
+                vector(&kept.high),
+                number(kept.transition)
+            );
+        }
+        self.specs.borrow_mut().push(format!("deform_body({text})"));
+        let mut deformed = body.clone();
+        deformed.history = format!("deformed({})", body.history);
+        Ok(deformed)
+    }
+
+    // Highlight lines, section curvature and surface deviation.
+
+    /// On each flat side the straight piece of each light's highlight.
+    fn highlight_lines(
+        &self,
+        shape: &MockShape,
+        faces: &[FaceName],
+        row: &mitcad_model_base::surface_inspection::LightRow,
+        deviation: f64,
+    ) -> Result<mitcad_model_base::surface_inspection::HighlightLines, KernelError> {
+        self.call("highlight_lines")?;
+        let tolerance = mitcad_model_base::exchange::MeshTolerance {
+            deviation,
+            ..mitcad_model_base::exchange::Refinement::default().tolerance()
+        };
+        let mut out = mitcad_model_base::surface_inspection::HighlightLines {
+            samples: self.surface_samples(shape, faces, &tolerance)?,
+            ..Default::default()
+        };
+        for (face, (quad, normal)) in mock_face_sides(shape, faces)?.into_iter().enumerate() {
+            let m = mitcad_vec3::cross(row.along, normal);
+            if mitcad_vec3::norm(m) < 1e-9 {
+                continue;
+            }
+            for line in 0..row.count {
+                let offset = (f64::from(line) - 0.5 * f64::from(row.count - 1)) * row.spacing;
+                let light = mitcad_vec3::add_scaled(row.center, row.across, offset);
+                if let Some(points) = mock_side_cut(&quad, light, m) {
+                    out.curves
+                        .push(mitcad_model_base::surface_inspection::HighlightCurve {
+                            line,
+                            face: face as u32,
+                            closed: false,
+                            points: points.to_vec(),
+                            normals: vec![normal; 2],
+                        });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The straight piece each plane cuts out of each flat side, on its
+    /// own.
+    fn section_curvature(
+        &self,
+        shape: &MockShape,
+        faces: &[FaceName],
+        planes: &[(mitcad_vec3::Vec3, mitcad_vec3::Vec3)],
+        _deviation: f64,
+    ) -> Result<Vec<mitcad_model_base::surface_inspection::CutCurve>, KernelError> {
+        self.call("section_curvature")?;
+        let sides = mock_face_sides(shape, faces)?;
+        let mut out = Vec::new();
+        for (plane, (origin, normal)) in planes.iter().enumerate() {
+            for (quad, side) in &sides {
+                if let Some(points) = mock_side_cut(quad, *origin, *normal) {
+                    out.push(mitcad_model_base::surface_inspection::CutCurve {
+                        plane: plane as u32,
+                        points: points.to_vec(),
+                        normals: vec![*side; 2],
+                        curvatures: vec![0.0; 2],
+                        length: mitcad_vec3::distance(points[0], points[1]),
+                        largest: Some((0.0, points[0])),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The distances of the flat sides' corners from the reference's
+    /// bounding box, moved by its placement, never turned.
+    fn surface_deviation(
+        &self,
+        shape: &MockShape,
+        faces: &[FaceName],
+        reference: &MockShape,
+        spec: &mitcad_model_base::surface_inspection::DeviationSpec<'_>,
+    ) -> Result<mitcad_model_base::surface_inspection::SurfaceDeviation, KernelError> {
+        use mitcad_model_base::surface_inspection::{DeviationExtreme, SurfaceDeviation};
+        self.call("surface_deviation")?;
+        mock_face_sides(reference, spec.reference_faces)?;
+        let bounds = reference.bounds.ok_or(KernelError::Unsupported(
+            "deviation from a body without bounds",
+        ))?;
+        let (min, max) = (
+            spec.placement.apply_point(bounds.min),
+            spec.placement.apply_point(bounds.max),
+        );
+        let mut out = SurfaceDeviation {
+            spacing: spec.spacing.unwrap_or(1.0),
+            complete: true,
+            ..Default::default()
+        };
+        for (quad, _) in mock_face_sides(shape, faces)? {
+            let first = out.points.len() as u32;
+            for p in quad {
+                let beyond: [f64; 3] = std::array::from_fn(|i| (min[i] - p[i]).max(p[i] - max[i]));
+                let deepest = beyond.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                let value = if deepest > 0.0 {
+                    mitcad_vec3::norm(beyond.map(|d| d.max(0.0)))
+                } else {
+                    deepest
+                };
+                let extreme = || {
+                    Some(DeviationExtreme {
+                        value,
+                        at: p,
+                        nearest: std::array::from_fn(|i| p[i].clamp(min[i], max[i])),
+                        face: String::new(),
+                    })
+                };
+                if out.largest.as_ref().is_none_or(|e| value > e.value) {
+                    out.largest = extreme();
+                }
+                if out.smallest.as_ref().is_none_or(|e| value < e.value) {
+                    out.smallest = extreme();
+                }
+                out.points.push(p);
+                out.values.push(Some(value));
+            }
+            out.triangles
+                .extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
+            out.face_triangles.push(2);
+        }
+        for t in &out.triangles {
+            let [a, b, c] = t.map(|i| out.points[i as usize]);
+            let area = 0.5
+                * mitcad_vec3::norm(mitcad_vec3::cross(
+                    mitcad_vec3::sub(b, a),
+                    mitcad_vec3::sub(c, a),
+                ));
+            let mean = t
+                .iter()
+                .filter_map(|&i| out.values[i as usize])
+                .sum::<f64>()
+                / 3.0;
+            out.area += area;
+            out.mean += area * mean;
+            out.mean_magnitude += area * mean.abs();
+            out.rms += area * mean * mean;
+        }
+        if out.area > 0.0 {
+            out.mean /= out.area;
+            out.mean_magnitude /= out.area;
+            out.rms = (out.rms / out.area).sqrt();
+        }
+        Ok(out)
+    }
 }
 
 /// The mock's corners of dressed edges (mitcad#3952): each three faces of
@@ -9959,6 +10467,26 @@ fn mock_face_sides(shape: &MockShape, faces: &[FaceName]) -> Result<Vec<MockSide
             (quad.map(corner), normal)
         })
         .collect())
+}
+
+/// Where the plane through `origin` square to `normal` crosses a flat side
+/// from one of its edges to another.
+fn mock_side_cut(
+    quad: &[[f64; 3]; 4],
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> Option<[[f64; 3]; 2]> {
+    let height = |p: [f64; 3]| mitcad_vec3::dot(mitcad_vec3::sub(p, origin), normal);
+    let mut found = Vec::new();
+    for i in 0..4 {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        let (ha, hb) = (height(a), height(b));
+        if (ha > 0.0) != (hb > 0.0) {
+            let t = ha / (ha - hb);
+            found.push(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])));
+        }
+    }
+    <[[f64; 3]; 2]>::try_from(found).ok()
 }
 
 /// A mock path curve's point at `fraction` of its parameter range: lines
@@ -10900,4 +11428,112 @@ impl MockKernel {
         }
         Some(out)
     }
+}
+
+/// The face whose net is asked for is the body's (its only one when none
+/// is named).
+fn mock_net_face(body: &MockShape, face: Option<&FaceName>) -> Result<(), KernelError> {
+    match face {
+        Some(face) if !body.has_face(face) => {
+            Err(KernelError::failed(format!("the body has no face {face}")))
+        }
+        None if body.faces.len() != 1 => Err(KernelError::failed(format!(
+            "the body has {} faces; name the one to edit",
+            body.faces.len()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// A flat net of 4 by 4 control points 10 mm apart, more after a rebuild;
+/// moves made on another size are refused.
+fn mock_net(
+    edit: &mitcad_model_base::surface_poles::SurfaceEdit<'_>,
+) -> Result<mitcad_model_base::surface_poles::SurfacePoles, KernelError> {
+    let fit = edit.rebuild.unwrap_or_default();
+    let (u_degree, v_degree) = (fit.u_degree.unwrap_or(3), fit.v_degree.unwrap_or(3));
+    let u_count = u_degree + fit.u_patches.unwrap_or(1);
+    let v_count = v_degree + fit.v_patches.unwrap_or(1);
+    if !edit.moves.is_empty() && edit.net != [u_count, v_count] {
+        return Err(KernelError::failed(format!(
+            "the net has {u_count} by {v_count} control points, the moves were made on {} by {}",
+            edit.net[0], edit.net[1]
+        )));
+    }
+    let now = [
+        ("degree", edit.degree, [u_degree, v_degree]),
+        (
+            "patches",
+            edit.patches,
+            [u_count - u_degree, v_count - v_degree],
+        ),
+    ];
+    for (what, then, now) in now {
+        if !edit.moves.is_empty() && then.is_some_and(|then| then != now) {
+            return Err(KernelError::failed(format!(
+                "the net has {what} {} by {} now",
+                now[0], now[1]
+            )));
+        }
+    }
+    let poles: Vec<[f64; 3]> = (0..u_count)
+        .flat_map(|u| (0..v_count).map(move |v| [f64::from(u) * 10.0, f64::from(v) * 10.0, 0.0]))
+        .collect();
+    let knots = |patches: u32| (0..=patches).map(f64::from).collect::<Vec<_>>();
+    let multiplicities = |degree: u32, patches: u32| {
+        (0..=patches)
+            .map(|k| {
+                if k == 0 || k == patches {
+                    degree + 1
+                } else {
+                    1
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    Ok(mitcad_model_base::surface_poles::SurfacePoles {
+        u_degree,
+        v_degree,
+        u_count,
+        v_count,
+        u_knots: knots(u_count - u_degree),
+        v_knots: knots(v_count - v_degree),
+        u_multiplicities: multiplicities(u_degree, u_count - u_degree),
+        v_multiplicities: multiplicities(v_degree, v_count - v_degree),
+        moved: poles.clone(),
+        weights: vec![1.0; poles.len()],
+        locked: vec![false; poles.len()],
+        poles,
+        ..Default::default()
+    })
+}
+
+/// A law as `0:2 1:5 linear`.
+fn mock_law(law: &mitcad_model_base::surface_laws::Law<f64>) -> String {
+    let points: Vec<String> = law
+        .points
+        .iter()
+        .map(|p| format!("{}:{}", number(p.at), number(p.value)))
+        .collect();
+    format!("{} {}", points.join(" "), law.between.as_str())
+}
+
+/// What a ruled surface's laws add to its description; nothing without.
+fn mock_ruled_laws(
+    spec: &mitcad_model_base::surface_modelling::RuledSpec<'_, MockShape>,
+) -> String {
+    let mut text = String::new();
+    if let Some(law) = spec.distance_law {
+        text.push_str(&format!(" distance law {}", mock_law(law)));
+    }
+    if let Some(law) = spec.angle_law {
+        text.push_str(&format!(" angle law {}", mock_law(law)));
+    }
+    if spec.reverse_laws {
+        text.push_str(" reversed");
+    }
+    if spec.both_sides {
+        text.push_str(" both sides");
+    }
+    text
 }

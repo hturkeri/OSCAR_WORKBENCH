@@ -1,0 +1,467 @@
+{
+  "format": "mitcad",
+  "version": 2,
+  "units": {
+    "length": "mm",
+    "angle": "deg"
+  },
+  "parameters": [
+    {
+      "name": "d1",
+      "expression": "30 mm",
+      "unit": "mm",
+      "value": 30.0,
+      "comment": "Extrude1 distance",
+      "owner": "F2"
+    },
+    {
+      "name": "d2",
+      "expression": "3 mm",
+      "unit": "mm",
+      "value": 3.0,
+      "comment": "Plane1 distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d3",
+      "expression": "20 mm",
+      "unit": "mm",
+      "value": 20.0,
+      "comment": "Sketch2 width",
+      "owner": "F4"
+    },
+    {
+      "name": "d4",
+      "expression": "30 mm",
+      "unit": "mm",
+      "value": 30.0,
+      "comment": "Sketch2 height",
+      "owner": "F4"
+    },
+    {
+      "name": "d5",
+      "expression": "20 mm",
+      "unit": "mm",
+      "value": 20.0,
+      "comment": "Sketch3 width",
+      "owner": "F5"
+    },
+    {
+      "name": "d6",
+      "expression": "20 mm",
+      "unit": "mm",
+      "value": 20.0,
+      "comment": "Sketch3 height",
+      "owner": "F5"
+    },
+    {
+      "name": "d7",
+      "expression": "0.001 mm",
+      "unit": "mm",
+      "value": 0.001,
+      "comment": "Stitch1 tolerance",
+      "owner": "F8"
+    }
+  ],
+  "features": [
+    {
+      "uid": "F1",
+      "name": "Sketch1",
+      "type": "sketch",
+      "plane": "xz",
+      "entities": [
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            0.0,
+            25.0
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -20.0,
+            10.0
+          ]
+        },
+        {
+          "id": "c1",
+          "type": "arc",
+          "center": "p2",
+          "start": "p4",
+          "end": "p3"
+        }
+      ],
+      "steps": [
+        {
+          "id": 1,
+          "kind": "arc",
+          "entities": [
+            "p2",
+            "p3",
+            "p4",
+            "c1"
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F2",
+      "name": "Extrude1",
+      "type": "extrude",
+      "extent": {
+        "type": "distance",
+        "distance": "d1"
+      },
+      "operation": "new_body",
+      "surface": true,
+      "curves": {
+        "sketch": "F1",
+        "curves": [
+          "c1"
+        ]
+      }
+    },
+    {
+      "uid": "F3",
+      "name": "Plane1",
+      "type": "construction_plane",
+      "definition": {
+        "type": "offset",
+        "plane": "xy",
+        "distance": "d2"
+      }
+    },
+    {
+      "uid": "F4",
+      "name": "Sketch2",
+      "type": "sketch",
+      "plane": "F3",
+      "entities": [
+        {
+          "id": "c1",
+          "type": "line",
+          "start": "p5",
+          "end": "p6"
+        },
+        {
+          "id": "c2",
+          "type": "line",
+          "start": "p6",
+          "end": "p7"
+        },
+        {
+          "id": "c3",
+          "type": "line",
+          "start": "p7",
+          "end": "p8"
+        },
+        {
+          "id": "c4",
+          "type": "line",
+          "start": "p8",
+          "end": "p5"
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            6.0,
+            0.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            26.0,
+            0.0
+          ]
+        },
+        {
+          "id": "p7",
+          "type": "point",
+          "at": [
+            26.0,
+            30.0
+          ]
+        },
+        {
+          "id": "p8",
+          "type": "point",
+          "at": [
+            6.0,
+            30.0
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "horizontal",
+          "line": "c1"
+        },
+        {
+          "id": "k2",
+          "type": "vertical",
+          "line": "c2"
+        },
+        {
+          "id": "k3",
+          "type": "horizontal",
+          "line": "c3"
+        },
+        {
+          "id": "k4",
+          "type": "vertical",
+          "line": "c4"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k5",
+          "type": "length",
+          "line": "c1",
+          "value": "d3"
+        },
+        {
+          "id": "k6",
+          "type": "length",
+          "line": "c2",
+          "value": "d4"
+        }
+      ],
+      "steps": [
+        {
+          "id": 1,
+          "kind": "add_rectangle",
+          "entities": [
+            "p5",
+            "p6",
+            "p7",
+            "p8",
+            "c1",
+            "c2",
+            "c3",
+            "c4"
+          ],
+          "constraints": [
+            "k1",
+            "k2",
+            "k3",
+            "k4",
+            "k5",
+            "k6"
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F5",
+      "name": "Sketch3",
+      "type": "sketch",
+      "plane": "F3",
+      "entities": [
+        {
+          "id": "c1",
+          "type": "line",
+          "start": "p5",
+          "end": "p6"
+        },
+        {
+          "id": "c2",
+          "type": "line",
+          "start": "p6",
+          "end": "p7"
+        },
+        {
+          "id": "c3",
+          "type": "line",
+          "start": "p7",
+          "end": "p8"
+        },
+        {
+          "id": "c4",
+          "type": "line",
+          "start": "p8",
+          "end": "p5"
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            6.0,
+            30.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            26.0,
+            30.0
+          ]
+        },
+        {
+          "id": "p7",
+          "type": "point",
+          "at": [
+            26.0,
+            50.0
+          ]
+        },
+        {
+          "id": "p8",
+          "type": "point",
+          "at": [
+            6.0,
+            50.0
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "horizontal",
+          "line": "c1"
+        },
+        {
+          "id": "k2",
+          "type": "vertical",
+          "line": "c2"
+        },
+        {
+          "id": "k3",
+          "type": "horizontal",
+          "line": "c3"
+        },
+        {
+          "id": "k4",
+          "type": "vertical",
+          "line": "c4"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k5",
+          "type": "length",
+          "line": "c1",
+          "value": "d5"
+        },
+        {
+          "id": "k6",
+          "type": "length",
+          "line": "c2",
+          "value": "d6"
+        }
+      ],
+      "steps": [
+        {
+          "id": 1,
+          "kind": "add_rectangle",
+          "entities": [
+            "p5",
+            "p6",
+            "p7",
+            "p8",
+            "c1",
+            "c2",
+            "c3",
+            "c4"
+          ],
+          "constraints": [
+            "k1",
+            "k2",
+            "k3",
+            "k4",
+            "k5",
+            "k6"
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F6",
+      "name": "Patch1",
+      "type": "patch",
+      "profiles": [
+        {
+          "sketch": "F4",
+          "region": "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}"
+        }
+      ]
+    },
+    {
+      "uid": "F7",
+      "name": "Patch2",
+      "type": "patch",
+      "profiles": [
+        {
+          "sketch": "F5",
+          "region": "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}"
+        }
+      ]
+    },
+    {
+      "uid": "F8",
+      "name": "Stitch1",
+      "type": "stitch",
+      "bodies": [
+        "F6.b0",
+        "F7.b0"
+      ],
+      "tolerance": "d7"
+    },
+    {
+      "uid": "F9",
+      "name": "MatchSurface1",
+      "type": "match_surface",
+      "body": "F6.b0",
+      "face": "F6:patch(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})",
+      "target": "F2.b0",
+      "openings": [
+        {
+          "opening": {
+            "faces": [
+              "F2:side(c1)"
+            ]
+          },
+          "at": [
+            [
+              0.0,
+              15.0,
+              0.0
+            ]
+          ]
+        }
+      ],
+      "continuity": "g1"
+    }
+  ],
+  "bodies": [
+    {
+      "uid": "F2.b0",
+      "name": "Body1"
+    },
+    {
+      "uid": "F6.b0",
+      "name": "Body2"
+    },
+    {
+      "uid": "F7.b0",
+      "name": "Body3"
+    }
+  ]
+}

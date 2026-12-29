@@ -149,6 +149,16 @@ pub mod glued_join;
 pub mod symmetry_check;
 // Vertex chamfers: corners of a solid cut off (mitcad#3943).
 pub mod vertex_chamfer;
+// Edit Surface and Rebuild Surface: a face's control net.
+pub mod surface_poles;
+// Variable Offset and Section Surface.
+pub mod surface_laws;
+// Face Blend and Deform Body: a ball rolled between faces, a body bent,
+// twisted, tapered, stretched or pulled.
+pub mod deform_body;
+pub mod face_blend;
+// Highlight lines, section curvature and surface deviation.
+pub mod surface_inspection;
 // SpaceClaim documents (.scdoc, .scdocx, .dsco).
 mod scdoc;
 
@@ -2421,6 +2431,7 @@ impl Kernel for OcctKernel {
         face: Option<&FaceName>,
         target: &mitcad_model::BodyEdges<'_, Self::Shape>,
         continuity: mitcad_model::PatchContinuity,
+        edges: &mitcad_model::MatchEdges<'_>,
     ) -> Result<Self::Shape, KernelError> {
         let list = shape_list(&[target.body])?;
         surface_fills::ffi::match_surface(
@@ -2429,6 +2440,7 @@ impl Kernel for OcctKernel {
             &list,
             &surface_fills::chain(target, 0),
             surface_fills::continuity(continuity),
+            &surface_fills::match_edges(edges),
         )
         .map_err(failed)
     }
@@ -3730,6 +3742,7 @@ impl Kernel for OcctKernel {
             gap: spec.gap,
             angle: spec.angle,
             curvature: spec.curvature,
+            rate: spec.rate.unwrap_or(-1.0),
         };
         let found = edge_continuity::ffi::edge_continuity(
             occt(shape)?,
@@ -3752,6 +3765,7 @@ impl Kernel for OcctKernel {
                     1 => ContinuityClass::G0,
                     2 => ContinuityClass::G1,
                     3 => ContinuityClass::G2,
+                    5 => ContinuityClass::G3,
                     _ => ContinuityClass::Unmeasured,
                 },
                 samples: edge.samples as usize,
@@ -3759,6 +3773,9 @@ impl Kernel for OcctKernel {
                 angle: edge.angle,
                 curvature: edge.curvature,
                 curvature_share: edge.curvature_share,
+                rate: edge.rate_measured.then_some(edge.rate),
+                rate_share: edge.rate_share,
+                rate_at: edge.rate_at,
                 gap_at: edge.gap_at,
                 angle_at: edge.angle_at,
                 curvature_at: edge.curvature_at,
@@ -4384,6 +4401,170 @@ impl Kernel for OcctKernel {
         )
         .map_err(failed)?;
         Ok(setbacks_from(found))
+    }
+
+    // Edit Surface and Rebuild Surface (surface_poles.rs).
+
+    fn surface_poles(
+        &self,
+        body: &Self::Shape,
+        face: Option<&FaceName>,
+        edit: &mitcad_model::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<mitcad_model::surface_poles::SurfacePoles, KernelError> {
+        surface_poles::ffi::surface_poles(
+            occt(body)?,
+            &face.map(ToString::to_string).unwrap_or_default(),
+            &surface_poles::edit(edit),
+        )
+        .map(surface_poles::poles)
+        .map_err(failed)
+    }
+
+    fn edit_surface(
+        &self,
+        body: &Self::Shape,
+        face: Option<&FaceName>,
+        edit: &mitcad_model::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<Self::Shape, KernelError> {
+        surface_poles::ffi::edit_surface(
+            occt(body)?,
+            &face.map(ToString::to_string).unwrap_or_default(),
+            &surface_poles::edit(edit),
+        )
+        .map_err(failed)
+    }
+
+    fn rebuild_surface(
+        &self,
+        body: &Self::Shape,
+        face: Option<&FaceName>,
+        fit: mitcad_model::surface_poles::NetFit,
+        borders: mitcad_model::surface_poles::BorderHold,
+        tolerance: Option<f64>,
+    ) -> Result<mitcad_model::surface_poles::RebuiltSurface<Self::Shape>, KernelError> {
+        let mut measured = surface_poles::ffi::RebuiltData::default();
+        let shape = surface_poles::ffi::rebuild_surface(
+            occt(body)?,
+            &face.map(ToString::to_string).unwrap_or_default(),
+            &surface_poles::fit(fit),
+            surface_poles::hold(borders),
+            tolerance.as_slice(),
+            &mut measured,
+        )
+        .map_err(failed)?;
+        Ok(mitcad_model::surface_poles::RebuiltSurface {
+            shape,
+            deviation: measured.deviation,
+            exact: measured.exact,
+            net: [measured.u_count, measured.v_count],
+        })
+    }
+
+    // Variable Offset and Section Surface (surface_laws.rs).
+
+    fn variable_offset(
+        &self,
+        spec: &mitcad_model::surface_laws::VariableOffsetSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        surface_laws::ffi::variable_offset(
+            &spec.feature.to_string(),
+            occt(spec.body)?,
+            &spec.face.map(ToString::to_string).unwrap_or_default(),
+            &surface_laws::distances(&spec.distances),
+        )
+        .map_err(failed)
+    }
+
+    fn section_surface(
+        &self,
+        spec: &mitcad_model::surface_laws::SectionSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        let mut bodies: Vec<&Self::Shape> = Vec::new();
+        let mut pieces = Vec::new();
+        let section = surface_laws::section(spec, &mut bodies, &mut pieces);
+        let list = shape_list(&bodies)?;
+        surface_laws::ffi::section_surface(&spec.feature.to_string(), &list, &pieces, &section)
+            .map_err(failed)
+    }
+
+    // Face Blend (face_blend.rs) and Deform Body (deform_body.rs).
+
+    fn face_blend(
+        &self,
+        spec: &mitcad_model::face_blend::FaceBlendSpec<'_, Self::Shape>,
+    ) -> Result<mitcad_model::face_blend::FaceBlendShapes<Self::Shape>, KernelError> {
+        // (The geometry knows one body by its address.)
+        let first = occt(spec.first.body)?;
+        let second = if spec.one_body {
+            first
+        } else {
+            occt(spec.second.body)?
+        };
+        let mut made = [SharedPtr::null(), SharedPtr::null(), SharedPtr::null()];
+        let [blend, cut, other] = &mut made;
+        face_blend::ffi::face_blend(
+            &spec.feature.to_string(),
+            first,
+            second,
+            &face_blend::data(spec),
+            blend,
+            cut,
+            other,
+        )
+        .map_err(failed)?;
+        let [blend, first, second] = made.map(|shape| (!shape.is_null()).then_some(shape));
+        Ok(mitcad_model::face_blend::FaceBlendShapes {
+            blend,
+            first,
+            second,
+        })
+    }
+
+    fn deform_body(
+        &self,
+        body: &Self::Shape,
+        spec: &mitcad_model::deform_body::DeformSpec,
+    ) -> Result<Self::Shape, KernelError> {
+        deform_body::ffi::deform_body(occt(body)?, &deform_body::data(spec)).map_err(failed)
+    }
+
+    // Highlight lines, section curvature and surface deviation
+    // (surface_inspection.rs).
+
+    fn highlight_lines(
+        &self,
+        shape: &Self::Shape,
+        faces: &[FaceName],
+        row: &mitcad_model::surface_inspection::LightRow,
+        deviation: f64,
+    ) -> Result<mitcad_model::surface_inspection::HighlightLines, KernelError> {
+        surface_inspection::highlight_lines(occt(shape)?, &face_names(faces), row, deviation)
+    }
+
+    fn section_curvature(
+        &self,
+        shape: &Self::Shape,
+        faces: &[FaceName],
+        planes: &[(Vec3, Vec3)],
+        deviation: f64,
+    ) -> Result<Vec<mitcad_model::surface_inspection::CutCurve>, KernelError> {
+        surface_inspection::section_curvature(occt(shape)?, &face_names(faces), planes, deviation)
+    }
+
+    fn surface_deviation(
+        &self,
+        shape: &Self::Shape,
+        faces: &[FaceName],
+        reference: &Self::Shape,
+        spec: &mitcad_model::surface_inspection::DeviationSpec<'_>,
+    ) -> Result<mitcad_model::surface_inspection::SurfaceDeviation, KernelError> {
+        surface_inspection::surface_deviation(
+            occt(shape)?,
+            &face_names(faces),
+            occt(reference)?,
+            &face_names(spec.reference_faces),
+            spec,
+        )
     }
 }
 

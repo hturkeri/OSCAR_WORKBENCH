@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -35,10 +36,13 @@
 #include <TopoDS_Edge.hxx>
 #include <gp_Ax2.hxx>
 
+#include "edge_side.hpp"
 #include "history.hpp"
 #include "mitcad/geometry/boolean.hpp"
 #include "loft_merge.hpp"
 #include "loft_skin.hpp"
+#include "mitcad/geometry/user_error.hpp"
+#include "sheet_edges.hpp"
 #include "spine.hpp"
 #include "sweep.hpp"
 #include "util.hpp"
@@ -453,14 +457,35 @@ ShapePtr loft(const LoftSpec& spec) {
     };
     const TopoDS_Face start_face = perpendicular_face(spec.start, "start");
     const TopoDS_Face end_face = perpendicular_face(spec.end, "end");
+    // The faces a Tangent or Smooth end at a chain of edges continues.
+    const auto side_of_chain = [&](const LoftEnd& end, const char* which) {
+      std::shared_ptr<detail::EdgeSide> side;
+      if (!chains || (end.kind != LoftEnd::Kind::Tangent && end.kind != LoftEnd::Kind::Smooth)) {
+        return side;
+      }
+      const std::string what = std::string("loft: the ") + which + " section";
+      if (!end.body || (end.edges.empty() && end.openings.empty())) {
+        throw std::invalid_argument(what + " is not a chain of a body's edges, so there is no face to continue");
+      }
+      side = std::make_shared<detail::EdgeSide>();
+      const std::vector<int> edges = detail::sheet_edges(*end.body, end.edges, end.openings);
+      for (const auto& [edge, face] : detail::faces_beside(*end.body, edges, end.face, true, what.c_str())) {
+        side->add(end.body->edge(edge), end.body->face(face));
+      }
+      return side;
+    };
+    const std::shared_ptr<detail::EdgeSide> start_side = side_of_chain(spec.start, "start");
+    const std::shared_ptr<detail::EdgeSide> end_side = side_of_chain(spec.end, "end");
     const auto skin_of = [&] {
       std::vector<detail::SkinSection> skin;
       for (const Prepared& section : sections) {
         skin.push_back({section.shape, section.point, section.normal, section.body, section.face, section.sources,
-                        TopoDS_Face()});
+                        TopoDS_Face(), nullptr});
       }
       skin.front().perpendicular = start_face;
       skin.back().perpendicular = end_face;
+      skin.front().side = start_side;
+      skin.back().side = end_side;
       return skin;
     };
     // Chains have no caps (mitcad#2345).
@@ -528,7 +553,24 @@ ShapePtr loft(const LoftSpec& spec) {
         }
       }
     }
-    return detail::finished(*result, "the loft");
+    const ShapePtr made = detail::finished(*result, "the loft");
+    // The ends at chains of edges measured against the faces they continue.
+    for (const bool at_start : {true, false}) {
+      const std::shared_ptr<detail::EdgeSide>& side = at_start ? start_side : end_side;
+      if (!side) {
+        continue;
+      }
+      const bool curved = (at_start ? spec.start : spec.end).kind == LoftEnd::Kind::Smooth;
+      const detail::BorderFit fit = detail::measure_border(made->occt(), *side);
+      if (!fit.good(curved)) {
+        const std::string which = at_start ? "start" : "end";
+        throw std::invalid_argument(placed_error(
+            "the loft cannot continue " + std::string(curved ? "the tangent planes and the curvature" : "the tangent planes") +
+                " of the faces beside the " + which + " section's edges",
+            "the " + which + " condition is not met: " + fit.words(curved), {point_place(fit.worst_at(curved))}));
+      }
+    }
+    return made;
   });
 }
 

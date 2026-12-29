@@ -268,6 +268,8 @@ mod continuity;
 // Surface quality analyses: Zebra, Curvature Map, Isocurve Analysis and
 // Environment Map (mitcad#2517).
 mod surface_quality;
+// Highlight Lines, Section Curvature and Surface Deviation.
+mod surface_inspection;
 // Curvature combs of sketch curves and edges (mitcad#2520).
 mod curvature_comb;
 // Gear Drive: a planetary set, a gear train, a rack and pinion or a bevel
@@ -380,6 +382,8 @@ mod drawing_local_depth;
 // Clone Body: the clone_body command and the body_timeline query
 // (mitcad#3834).
 mod body_clone;
+// Edit Surface: a face's control net, the surface_poles query.
+mod surface_poles;
 // Section Analysis worked out without the document, off the UI thread
 // (mitcad#438).
 pub use analysis::{PreparedClips, PreparedQuery};
@@ -1941,6 +1945,9 @@ named_enum! {
         // values, an Isocurve Analysis' curves or an Environment Map's mesh
         // (mitcad#2517, `surface_quality.rs`).
         "surface_analysis" => SurfaceAnalysis(Box<surface_quality::SurfaceQuery>),
+        // Surface Deviation of a definition given field by field
+        // (`surface_inspection.rs`).
+        "surface_deviation" => SurfaceDeviation(Box<surface_inspection::DeviationQuery>),
         // Curvature combs of sketch curves and edges with their inflection
         // points (mitcad#2520, `curvature_comb.rs`).
         "curvature_comb" => CurvatureComb(curvature_comb::CombQuery),
@@ -2148,6 +2155,9 @@ named_enum! {
         // The steps of one body's history, for the timeline's filter
         // (mitcad#3834, `body_clone.rs`).
         "body_timeline" => BodyTimeline(body_clone::BodyTimelineQuery),
+        // A face's control net, as Edit Surface moves it
+        // (`surface_poles.rs`).
+        "surface_poles" => SurfacePoles(Box<surface_poles::PolesQuery>),
     }
 }
 
@@ -3115,6 +3125,8 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::EdgeContinuity(query) => continuity::query(self, &query)?,
             // Surface quality analyses (mitcad#2517).
             Query::SurfaceAnalysis(query) => self.surface_analysis_json(&query)?,
+            // Surface Deviation.
+            Query::SurfaceDeviation(query) => surface_inspection::query(self, *query)?,
             // Curvature combs (mitcad#2520).
             Query::CurvatureComb(query) => curvature_comb::query(self, &query)?,
             // A cut sheet's cutting paths (mitcad#2553).
@@ -3261,6 +3273,8 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             }
             // A body's own timeline (mitcad#3834).
             Query::BodyTimeline(query) => body_clone::timeline(self, &query)?,
+            // A face's control net.
+            Query::SurfacePoles(query) => surface_poles::query(self, &query)?,
         };
         // A result with `warnings` lists them as `notices` too (mitcad#1040).
         notice::add_notices(&mut result);

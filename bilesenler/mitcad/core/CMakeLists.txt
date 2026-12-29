@@ -191,7 +191,16 @@ corrosion_add_cxxbridge(mitcad_bridge CRATE mitcad_ffi_bridges_sources FILES
   # Symmetry Check: faces by their mirror images in a plane (mitcad#3867).
   kernel/symmetry_check.rs
   # Vertex chamfers: corners of a solid cut off (mitcad#3943).
-  kernel/vertex_chamfer.rs)
+  kernel/vertex_chamfer.rs
+  # Edit Surface and Rebuild Surface: a face's control net.
+  kernel/surface_poles.rs
+  # Variable Offset and Section Surface.
+  kernel/surface_laws.rs
+  # Highlight lines, section curvature and surface deviation.
+  kernel/surface_inspection.rs
+  # Face Blend and Deform Body.
+  kernel/face_blend.rs
+  kernel/deform_body.rs)
 target_sources(mitcad_bridge PRIVATE
   cpp/bridge/boolean.cpp
   cpp/bridge/boolean.hpp
@@ -476,6 +485,24 @@ target_sources(mitcad_bridge PRIVATE
 target_sources(mitcad_bridge PRIVATE
   cpp/bridge/vertex_chamfer.cpp
   cpp/bridge/vertex_chamfer.hpp)
+# Edit Surface and Rebuild Surface: a face's control net.
+target_sources(mitcad_bridge PRIVATE
+  cpp/bridge/surface_poles.cpp
+  cpp/bridge/surface_poles.hpp)
+# Variable Offset and Section Surface.
+target_sources(mitcad_bridge PRIVATE
+  cpp/bridge/surface_laws.cpp
+  cpp/bridge/surface_laws.hpp)
+# Face Blend and Deform Body.
+target_sources(mitcad_bridge PRIVATE
+  cpp/bridge/face_blend.cpp
+  cpp/bridge/face_blend.hpp
+  cpp/bridge/deform_body.cpp
+  cpp/bridge/deform_body.hpp)
+# Highlight lines, section curvature and surface deviation.
+target_sources(mitcad_bridge PRIVATE
+  cpp/bridge/surface_inspection.cpp
+  cpp/bridge/surface_inspection.hpp)
 target_include_directories(mitcad_bridge PUBLIC cpp)
 # What corrosion_add_cxxbridge links for a CRATE that Corrosion imported
 # (mitcad#792): the bridge with the Rust library, both ways.

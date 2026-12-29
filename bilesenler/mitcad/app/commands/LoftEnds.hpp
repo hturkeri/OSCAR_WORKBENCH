@@ -28,11 +28,10 @@ void addKeptLoftEnd(QJsonObject& end, const CommandState& state, const QString& 
 
 // The conditions the first (`last`: the last) of the input "sections"
 // takes, as (value, label) pairs: a direction at a sketch profile or sketch
-// curves, tangent and smooth at a face, a sharp or rounded tip at a point;
-// at right angles to a face at all but a point (Perpendicular to Face,
-// mitcad#2345); at a chain of a body's edges free or at right angles to a
-// face only (mitcad#3822, GitHub #1321: Point Sharp and Point Tangent were
-// offered there). No sections: a profile's.
+// curves, tangent and smooth at a face or a chain of a body's edges, a sharp
+// or rounded tip at a point; at right angles to a face at all but a point
+// (Perpendicular to Face, mitcad#2345; no point condition at edges:
+// mitcad#3822, GitHub #1321). No sections: a profile's.
 const QVector<QPair<QString, QString>>& loftEndChoices(const CommandState& state, bool last);
 
 // An end whose chosen condition (`start_condition`, `end_condition`) its
@@ -41,5 +40,19 @@ const QVector<QPair<QString, QString>>& loftEndChoices(const CommandState& state
 // point's ends, which have no Free, stay as they are. For Surface Loft's
 // Sections onChange and its selection made before the command.
 void settleLoftEnds(CommandState& state);
+
+// Whether the end is Tangent or Smooth at a chain of a body's edges: it
+// continues the faces beside them, and its Face input is the face beside
+// edges that lie between two faces.
+bool loftEndContinuesEdges(const CommandState& state, bool last);
+
+// Adds the picked faces beside such ends to `def`'s first or last section
+// (its `face`). False with `result` the failure naming the input when a face
+// is of another body than the edges.
+bool addLoftFacesBeside(QJsonObject& def, const CommandState& state, Built& result);
+
+// Sets the Face inputs from the `face` of the first and the last section,
+// where the end's condition has no face of its own.
+void loadLoftFacesBeside(const QJsonObject& feature, CommandState& state);
 
 } // namespace mitcad::cmd

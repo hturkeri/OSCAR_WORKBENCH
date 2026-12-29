@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <set>
 #include <string>
@@ -46,6 +47,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Shell.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
@@ -692,6 +694,84 @@ ShapePtr FaceNamer::shape_with_face_names() const {
     shape->set_checked_valid(true);
   }
   return shape;
+}
+
+std::vector<FaceNamer::Piece> FaceNamer::sheets() const {
+  ShapeMap in_solids;
+  for (TopExp_Explorer it(m_result, TopAbs_SOLID); it.More(); it.Next()) {
+    TopExp::MapShapes(it.Current(), TopAbs_FACE, in_solids);
+  }
+  // Each face joins the groups it shares an edge with.
+  struct Group {
+    std::vector<TopoDS_Shape> faces;
+    ShapeMap edges;
+  };
+  std::vector<std::unique_ptr<Group>> groups;
+  ShapeMap seen;
+  for (TopExp_Explorer f(m_result, TopAbs_FACE); f.More(); f.Next()) {
+    if (in_solids.Contains(f.Current()) || seen.Contains(f.Current())) {
+      continue;
+    }
+    seen.Add(f.Current());
+    auto joined = std::make_unique<Group>();
+    joined->faces.push_back(f.Current());
+    TopExp::MapShapes(f.Current(), TopAbs_EDGE, joined->edges);
+    std::vector<std::unique_ptr<Group>> others;
+    for (std::unique_ptr<Group>& group : groups) {
+      bool meets = false;
+      for (TopExp_Explorer e(f.Current(), TopAbs_EDGE); e.More() && !meets; e.Next()) {
+        meets = group->edges.Contains(e.Current());
+      }
+      if (!meets) {
+        others.push_back(std::move(group));
+        continue;
+      }
+      joined->faces.insert(joined->faces.begin(), group->faces.begin(), group->faces.end());
+      for (int k = 1; k <= group->edges.Extent(); ++k) {
+        joined->edges.Add(group->edges.FindKey(k));
+      }
+    }
+    others.push_back(std::move(joined));
+    groups = std::move(others);
+  }
+  std::vector<std::pair<ShapeKey, Piece>> keyed;
+  for (const std::unique_ptr<Group>& group : groups) {
+    Piece piece;
+    std::vector<Shape::NamedFace> own;
+    TopoDS_Shape whole = group->faces.front();
+    if (group->faces.size() > 1) {
+      BRep_Builder builder;
+      TopoDS_Shell shell;
+      builder.MakeShell(shell);
+      for (const TopoDS_Shape& face : group->faces) {
+        builder.Add(shell, face);
+      }
+      whole = shell;
+    }
+    for (const TopoDS_Shape& face : group->faces) {
+      const int index = m_faces.FindIndex(face);
+      if (index <= 0) {
+        continue;
+      }
+      const auto& sources = m_sources[static_cast<std::size_t>(index - 1)];
+      piece.sources.insert(sources.begin(), sources.end());
+      const NameList& names = m_names[static_cast<std::size_t>(index - 1)];
+      if (!names.empty()) {
+        own.push_back({face, names});
+      }
+    }
+    auto shape = std::make_shared<Shape>(whole, own);
+    shape->set_open_edge_names(m_openEdges);
+    shape->set_unified(m_unified);
+    piece.shape = std::move(shape);
+    keyed.emplace_back(groups.size() > 1 ? shape_key(whole) : ShapeKey{}, std::move(piece));
+  }
+  std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<Piece> result;
+  for (auto& entry : keyed) {
+    result.push_back(std::move(entry.second));
+  }
+  return result;
 }
 
 std::vector<FaceNamer::Piece> FaceNamer::pieces() const {

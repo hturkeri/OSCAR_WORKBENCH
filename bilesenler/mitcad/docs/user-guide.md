@@ -177,6 +177,10 @@ search: type the start of a command's name and press Enter.
   - [Timber frames](#timber-frames)
 - [More features](#more-features)
   - [Surface modeling](#surface-modeling)
+  - [Shape a surface by its control points](#shape-a-surface-by-its-control-points)
+  - [Make values change along a surface](#make-values-change-along-a-surface)
+  - [Blend faces with a rolling ball](#blend-faces-with-a-rolling-ball)
+  - [Deform a whole body](#deform-a-whole-body)
   - [Patch, Stitch and Thicken](#patch-stitch-and-thicken)
   - [Midsurface](#midsurface)
   - [Reference Geometry and Reference Edges](#reference-geometry-and-reference-edges)
@@ -3751,6 +3755,9 @@ Analysis](#continuity-analysis)), Minimum Distance
 ([Minimum Distance](#minimum-distance)), Zebra, Curvature
 Map, Isocurve Analysis, Environment Map ([Zebra, Curvature Map, Isocurve
 Analysis and Environment Map](#zebra-curvature-map-isocurve-analysis-and-environment-map)),
+Highlight Lines, Section Curvature, Surface Deviation ([Highlight Lines,
+Section Curvature and Surface
+Deviation](#highlight-lines-section-curvature-and-surface-deviation)),
 Curvature Comb ([Curvature Comb](#curvature-comb)), Check Geometry
 ([Check Geometry](#check-geometry)),
 Physical Properties, Center of Mass ([Physical Properties and Center of
@@ -3792,11 +3799,13 @@ choose what to select without going back to Solid.
 
 - **Create:** Create Sketch; from profiles: Surface Extrude, Surface
   Revolve, Surface Sweep, Surface Loft, Surface Helix; from edges: Patch,
-  Ruled Surface, Boundary Surface, Blend Surface; Offset Surface. Buttons:
-  Create Sketch, Surface Extrude and Patch.
+  Ruled Surface, Boundary Surface, Blend Surface, Face Blend, Section
+  Surface; Offset Surface, Variable Offset. Buttons: Create Sketch, Surface
+  Extrude and Patch.
 - **Modify:** Trim, Untrim, Extend; Stitch, Unstitch, Reverse Normal;
-  Match Surface, Fair Surface; Thicken, Boundary Fill. Buttons: Trim and
-  Thicken.
+  Match Surface, Fair Surface, Edit Surface, Rebuild Surface, Deform Body;
+  Thicken,
+  Boundary Fill. Buttons: Trim and Thicken.
 - **Curves:** the curves that go with surfaces: Curve on Face,
   Isoparametric Curve; Blend Curve (a bridge between the ends of curves or
   edges), Intersection Curve (a curve from two sketches at an angle, where
@@ -9739,6 +9748,9 @@ nothing.
   are tangent.
 - **Curvature (%)** (2): tangent faces whose curvatures across the edge
   differ by at most this share are curvature continuous.
+- **Check G3** (off): also measures how fast the curvature changes across
+  the edge. **Change of Curvature (%)** (5) then says how much this may
+  differ between the two faces.
 - **Samples** (16): how many times each edge is measured along its
   length; its start is measured too.
 
@@ -9752,6 +9764,8 @@ with the classes before it:
 - **G1** (blue): they touch and are tangent.
 - **G2** (teal): they are tangent and their curvature is the same across
   the edge.
+- **G3** (green, only with **Check G3**): the curvature also changes at the
+  same rate on both sides of the edge.
 - **Not touching** (magenta): there is a gap.
 
 In the view, each edge has the color of its class, lighter on a dark
@@ -9818,9 +9832,56 @@ time: use the light bulb to show or hide it, and double-click it to edit
 it. If a body or a face is gone, the analysis is red and its tooltip
 tells why.
 
+#### Highlight Lines, Section Curvature and Surface Deviation
+
+These three analyses (Inspect group, after Environment Map) judge a
+surface more sharply, and compare it with another one. They work on
+**Bodies** or **Faces** and are kept in the **Analysis** folder like Zebra
+(`Highlight1`, `SectionCurvature1`, `SurfaceDeviation1`). Where a length
+is 0, MitCad picks a value that fits the bodies.
+
+- **Highlight Lines** shows how a row of straight light tubes would shine
+  on the faces. Thin lines mark the middle of each light and dark bands
+  its width. Where two faces meet, lines that jump show an edge, lines
+  that kink show faces that are only tangent, and lines that run on
+  smoothly show curvature continuous faces.
+  - **Direction:** from the bodies to the lights. With none: +Z.
+  - **Angle** (0): turns the lights about the direction.
+  - **Light Lines** (12), **Spacing**, **Distance**, **Band Width**: how
+    many lights, how far apart, how far from the bodies, and how wide.
+- **Section Curvature** cuts the faces with parallel planes and draws a
+  comb on each curve: the longer a tooth, the tighter the bend. Teeth
+  point outwards where the curve bulges and inwards where it is hollow. A
+  ring marks each place where the bend turns from one side to the other,
+  and a label the smallest radius.
+  - **Direction:** the sections are square to it. With none: +Z.
+  - **Sections** (5), **Spacing**: how many, and how far apart.
+  - **Centered:** clear it to set where the first section lies (**Start**,
+    from the design's origin).
+  - **Comb Density** (50), **Comb Scale** (1): the teeth's number and
+    length.
+- **Surface Deviation** colors the faces by their distance from the faces
+  of another body: gray within the tolerance, shading to magenta outside
+  the other body and to blue inside it. Use it to compare a rebuilt or
+  simplified surface with the one it came from. The panel shows the
+  largest distance either way and where it is, the mean, and how much of
+  the area lies in each band.
+  - **Reference Body:** the body to measure to. **Reference Faces:** only
+    these faces of it.
+  - **Tolerance** (0.1 mm), **Further Bands:** more distances that divide
+    the area, for example `0.2; 0.5`.
+  - **Color Limit:** where the colors reach their full strength.
+  - **Point Spacing:** the longest distance between measured points. A
+    bump narrower than this can be missed: set a smaller spacing to find
+    it.
+
+  Where a face reaches past the edge of an open surface there is nothing
+  to measure to. That area is shown in a pale gray and is not part of the
+  numbers.
+
 #### Curvature Comb
 
-**Curvature Comb** (Inspect group, after Environment Map) shows how
+**Curvature Comb** (Inspect group, after Surface Deviation) shows how
 sharply curves bend, so that you can check that a spline or an edge is
 smooth. Along each curve it draws a comb: short lines at right angles to
 the curve, each as long as the curve's curvature there, on the outer side
@@ -21162,7 +21223,15 @@ body, joins their section. An edge that does not touch them starts the
 next section. With Whole Opening on, a click on an open edge of a
 surface selects all the open edges around that opening. With it off, it
 selects only that edge. At a chain of edges, Start Condition and End
-Condition offer Free and Perpendicular to Face. Perpendicular to Face
+Condition offer Free, Tangent, Smooth and Perpendicular to Face. With
+Tangent the surface runs on from the faces beside the edges without a
+crease, and with Smooth also without a jump in curvature, so that no line
+shows in reflections. An open edge has one face beside it. An edge of a
+solid lies between two faces: pick the one to continue in Face. Takeoff
+Weight sets how far the surface follows that face before it turns to the
+next section. Where the surface cannot continue the faces, for example
+because they meet each other at a crease at a corner of the chain, MitCad
+says so and makes no surface. Perpendicular to Face
 without a face leaves the face that the edges bound. If you change the
 sections so that the chosen condition no longer fits, the condition goes
 back to Free. A chain of edges can be a section together with sketch
@@ -21197,6 +21266,8 @@ selected faces.
 one of three directions. It goes along the normal of the face beside
 the edges. Or it continues that face. Or it goes at an angle from the
 normal of that face. At corners, the strips meet mitered or rounded.
+The distance and the angle can change along the edges. See
+[Make values change along a surface](#make-values-change-along-a-surface).
 
 **Extend** makes a surface body longer past its open edges by a
 distance along the surface. With Natural, the surface continues. The
@@ -21298,7 +21369,10 @@ continuity:
 
 - G0: the blend leaves its edges straight across
 - G1: the blend is tangent to the face beside the edges
-- G2: the blend also has the curvature of the face beside the edges.
+- G2: the blend also has the curvature of the face beside the edges
+- G3: the curvature of the blend also changes at the edges as the
+  curvature of the face does. Reflections then run over the edges
+  without a kink.
 
 A bulge makes the blend fuller or flatter. With Stitch, MitCad sews the
 blend onto both bodies.
@@ -21352,15 +21426,56 @@ order you click: to run a surface between the rim of a surface, for
 example, click two opposite edges into Curves One Way and the other two
 into Crossing Curves.
 
+A network with crossing curves can also continue the faces beside its
+outer curves. Set First Curve One Way, Last Curve One Way, First Crossing
+Curve or Last Crossing Curve to G1 (tangent) or G2 (curvature). G0 keeps
+the surface running through the curve only. Beside an edge of a solid,
+pick the face to continue in Face Beside. Along a curve of a planar
+sketch, G1 makes the surface tangent to the sketch's plane. The surface
+still runs through every curve of the network, so the curves that cross
+such a border must leave it along the face beside it, and for G2 bend as
+that face does. If one does not, MitCad names the curve and by how much it
+misses. To correct it, make the curve tangent to the face in its sketch, or
+set the border to G0.
+
 **Match Surface** rebuilds a face of a surface. The side of the face
 nearest to a chain of edges of another body then lies on that chain.
 That side also meets the face beside the chain smoothly. The opposite
-side of the face stays where it was. The face must have four sides and
-no holes.
+side of the face stays where it was. Continuity goes from G0 to G3, as in
+Blend Surface.
+
+The face can have trims and holes. They keep their place on the face and
+move with it. To match another edge than the nearest side, for example a
+trimmed edge or the rim of a hole, pick it in **Face Edges**. If you pick
+several edges, they must join into one chain. A closed chain, such as a
+round rim, matches a closed chain of the other body. Edges that the face
+shares with other faces of its body stay where they are. So do the outer
+edges of the face that do not touch the matched edges.
+
+With **Match a Part**, only a part of the edges is matched. Start and End
+say where the part starts and ends along the face's edges. Look at the
+front of the face and follow the edges with the face on your left: 0 % is
+where you begin. Beyond the
+part, the face goes smoothly back to where it was. With **Another Part of
+the Target**, you also say between which places of the target's edges the
+part goes. There, 0 % is the end of the target's edges that lies nearer
+the 0 % end of the face's edges.
+
+MitCad measures the result. If no smooth face can meet the edges with the
+continuity you chose, Match Surface says so and leaves the face as it
+was. Choose a lower continuity, or match only a part of the edges. A
+design from an older version keeps its matched faces. If one does not meet
+its target, the feature shows a warning that says what is missing.
 
 **Fair Surface** smooths B-spline faces in a tolerance. B-spline faces
 come from imports, fills and networks. The edges of the faces stay. With
-Keep Tangents at Edges, the tangents at the edges also stay.
+Keep Tangents at Edges, the tangents at the edges also stay. Faces with
+trims and holes are smoothed too. Their trimmed edges stay exactly where
+they are, and the face keeps its tangents there.
+
+**Edit Surface** shapes a face by its control points, and **Rebuild
+Surface** gives a face other degrees and patches. See
+[Shape a surface by its control points](#shape-a-surface-by-its-control-points).
 
 An import or a script can make a surface with options that the surface
 panels do not show. Examples are tapers, an extent up to an object, and
@@ -21369,6 +21484,179 @@ timeline still suppresses it, rolls it back and deletes it.
 
 The details are in
 [commands.md](../core/model-api/src/commands-2.md#surface-modelling).
+
+### Shape a surface by its control points
+
+A net of control points lies over every surface and pulls it into shape.
+**Edit Surface** (Surface › Modify) shows the net of a face and lets you
+move its points. The surface follows smoothly.
+
+1. Select a face of a surface body. The net appears over the view.
+2. Drag a control point. It moves in the plane that faces you. For an
+   exact move, click the point and type X, Y and Z Distance, or drag the
+   arrows. Ctrl+click picks more points.
+3. To move a whole row of points, set Move to Row Along U or Row Along V.
+4. To make the points nearby follow, enter a Falloff Radius before you
+   move. Points closer to the moved one follow more.
+5. Click OK. All moves are one feature in the timeline.
+
+Undo Last Move and Undo All Moves in the panel take moves back.
+
+**Locked Sides** keep the edges of the face. G0 keeps the edge, G1 also
+the tangents there, and G2 also the curvature. Locked points are squares
+in the view, and you cannot move them. If a side is joined to another
+face, lock it: MitCad refuses a move that would open the joint.
+
+On a trimmed face the sides are those of the surface under it. A side that
+the face does not reach has no edge to keep, so MitCad refuses a lock there.
+Turn on **Lock Trimmed Edges** to keep the edges cut into the face, with
+their tangents and curvature. If no point is left to move, turn on Rebuild
+First and enter more patches.
+
+A flat face or a cylinder has few control points. For more, turn on
+**Rebuild First** and enter degrees and patches. A degree of 3 and 2 or 3
+patches each way is a good start. Around a full cylinder, use degree 3 and
+16 patches. Without them, the face gets a crease where you move a single
+point.
+
+The moves stay with the feature. When you change the face earlier in the
+timeline, MitCad applies them to its new net. If the change gives the net
+another number of points, or other degrees or patches, the feature fails and
+says so. Then edit it and move the points again. MitCad also refuses moves
+that leave the face no area, fold it onto itself or turn it over.
+
+**Rebuild Surface** replaces a face by one with the degrees and patches you
+enter. 0 keeps the face's own number. A higher degree alone does not change
+the surface, and neither do more patches on most free-form faces. Other
+numbers fit a new surface as close as they allow. The timeline tells how far
+it lies from the old one. With Limit the Deviation, MitCad refuses a face
+that lies farther away than the tolerance. Edges Keep says what stays along
+the edges, trimmed ones too. If a rebuild is refused, enter more patches or a higher degree.
+Rebuild a round face before you edit its points: afterwards it needs about
+three times as many patches.
+
+A trimmed face keeps its trims in both commands: they lie at the same
+place of the new surface. They move with the surface unless you lock them,
+or keep the edges.
+
+The details are in
+[commands.md](../core/model-api/src/commands.md#edit-surface-and-rebuild-surface).
+
+### Make values change along a surface
+
+Three commands in Surface › Create take values that change on the way. You
+give the value at positions. A position is a number from 0 (the start) to 1
+(the end), so 0.5 is halfway. With Between set to Linear, the value runs in
+proportion from one position to the next. With Smooth, it is level at each
+position and changes gently between them.
+
+**A strip that gets wider or turns** (Ruled Surface):
+
+1. Select the edges and choose the direction.
+2. Turn on **Distance Changes Along the Edges**. Enter the distance at 0
+   and at 1. Click Add Position for more.
+3. For a strip that also turns, set Direction to Angle and turn on **Angle
+   Changes Along the Edges**.
+4. If the strip starts at the wrong end, turn on **Positions From the
+   Other End**.
+
+Both Sides makes a second strip on the other side of the edges. Along a
+closed loop of edges, the first and the last value must be the same.
+
+**A face at a changing distance** (Variable Offset): select a face and
+enter the distance at its four corners, or choose Along U or Along V and
+enter distances at positions. U and V are the two directions of the face.
+A negative distance goes the other way. The new surface keeps the outline
+and the holes of the face. If a distance is larger than the radius of a
+hollow in the face, the surface would fold, and MitCad refuses it.
+
+**A surface from its sections** (Section Surface): the surface is a line,
+an arc, a conic or a cubic in every plane square to a curve, the spine.
+
+1. Choose the kind of Sections.
+2. Select the **Spine**, then the **Start Guide** and the **End Guide**.
+   Each is a chain of sketch curves or of edges.
+3. For arcs, select a **Middle Guide** that the arcs run through, or enter
+   a **Radius**. Flip bulges them to the other side.
+4. For conics, choose two of three: the **Apex Guide**, where the
+   tangents at both ends meet, the **Shoulder Guide**, which the conics
+   run through, and **Rho**, how full they are. A rho of 0.5 is a
+   parabola. A smaller one is flatter, a larger one sharper.
+5. For cubics, select edges as the guides. The surface leaves the faces
+   beside them without a crease.
+
+Every guide must reach as far as the spine and may go on past its ends. If
+a guide is too short, or the sections would cross each other in a tight
+bend, the message says so.
+
+The details are in
+[commands.md](../core/model-api/src/commands.md#laws-variable-offset-and-section-surface).
+
+### Blend faces with a rolling ball
+
+A fillet needs an edge. **Face Blend** (Surface › Create) needs none: a
+ball rolls between two faces and touches both, and its trace becomes a
+smooth surface between them.
+
+1. Select the First Faces. You can select several faces that lie beside
+   each other and go smoothly into each other.
+2. Select the Second Faces, on the same body or on another one.
+3. Enter the Radius.
+4. Click OK.
+
+With **Trim Faces**, MitCad cuts the faces along the blend and removes
+what lies past it. With **Stitch**, the faces and the blend become one
+body. Both are on at first. For faces of a solid, turn Trim Faces off.
+
+If the ball rolls on the wrong side of a face, set First Side or Second
+Side to Front or Back.
+
+To change the radius along the blend, set Radius Type to **Law**. Each row
+gives a radius at a position: 0 is the start of the blend and 1 its end.
+Smooth makes the change soft. If the blend goes all the way round, the
+first and the last radius must be the same.
+
+With Section set to **Conic**, the sections are flatter or sharper than an
+arc. A small Rho makes them flat, a large one sharp.
+
+If the ball is too large to fit between the faces, or too small to reach
+both, Face Blend says so. Enter another radius. Do the same if the ball
+would have to turn more tightly than it is round: the blend would pass
+through itself.
+
+Trim Faces cuts only the faces you selected. A wall across the end of the
+blend stays whole.
+
+### Deform a whole body
+
+**Deform Body** (Surface › Modify) changes the shape of a surface body or
+a solid as if it were soft. The body keeps its faces and their names, so
+later features still find them.
+
+1. Select the Body.
+2. Choose the Deformation:
+   - **Pull Points** moves points you select. What lies within the Radius
+     follows, less the farther it is.
+   - **Bend** turns the body along the Axis into an arc, toward the
+     direction you select.
+   - **Twist** turns it about the Axis.
+   - **Taper** makes it narrower or wider toward the end of the Axis.
+   - **Stretch** makes it longer or shorter along the Axis.
+3. Enter the values and click OK.
+
+**Limit the Range** deforms only a part along the axis. What lies behind
+it moves along but keeps its shape. If a twist, taper or stretch starts or
+ends inside the body, turn on **Smooth**, or it would make a crease there.
+
+**Kept Boxes** hold places that must not move, such as a flange with bolt
+holes. The deformation starts softly around each box.
+
+MitCad refuses a deformation that would fold the body, for example a bend
+that is too tight. It also refuses a bend that brings the ends of the body
+through each other. Use a smaller angle, a longer range or a larger radius.
+
+The details are in
+[commands.md](../core/model-api/src/commands.md#face-blend-and-deform-body).
 
 ### Patch, Stitch and Thicken
 
@@ -22744,10 +23032,51 @@ example "Removed 48 triangles; filled 1 hole".
   face as a sketch plane. The timeline says what was fitted and how close
   the mesh lies to it, for example "Fitted a cylinder of radius 10.002
   mm; the mesh lies within 0.012 mm of it".
+  Free-form regions are fitted with **B-Spline** (see below).
 
 Scripts, `mitcad-cli run` and MCP use the same features and the
 `mesh_section` command
 ([commands.md](../core/model-api/src/commands-2.md#mesh-tools-for-reverse-engineering)).
+
+#### Fitting a free-form region
+
+Choose **B-Spline** as the **Surface** to put a smooth free-form surface on
+a region of a scan. It may be wavy, wrap round like three quarters of a
+tube, or fold over like an S.
+
+- **Control Points**: **Automatic** uses as many as the **Tolerance**
+  needs, up to 64 each way. It stops earlier when what is left is the
+  scan's own noise, and says how large that noise is: more control points
+  would only copy it into the surface. **Chosen** takes your **Points Along
+  U** and **Points Along V** (4 to 64); **Chosen, Refined** starts there
+  and adds more where the tolerance needs them. **Up to 12, Flat Regions**
+  is the simple fit of earlier versions, for regions that face one side.
+- **Lay Flat Over**: the region is laid flat before the fit. **Auto** picks
+  the region's mean plane, a cylinder or a cone where the region does not
+  fold over it, and else spreads the region out by its own triangles.
+- **Smoothing**: 1 follows the mesh closely. Larger values (100, 10000)
+  bend the surface less, which calms it across holes and where the scan
+  has few points. Holes in the region are always bridged.
+- **Trim to Border** cuts the surface along a smooth curve that follows the
+  region's outer border and keeps its corners. Without it the surface goes
+  on to the rectangle round the region laid flat.
+
+The timeline tells the largest, the mean and the RMS distance of the
+mesh's points from the surface. If the largest is more than the tolerance,
+the surface is still made, with a warning that says what stopped it: the
+noise, too few points in the mesh, or the most control points reached.
+Single points that stand far out of the scan are left out of the fit; a
+warning tells how many and how far out they are.
+
+A warning also tells when the surface ripples. This happens with few control
+points one way and many the other: choose numbers nearer each other. A
+surface that would pass through itself is refused. Often it only does so
+where it goes on past the region, for example at the slit of a tube: then
+turn on **Trim to Border**, or lay the region flat over **Its Triangles**.
+
+A region that cannot be laid flat is refused: a closed one, a tube open at
+both ends, one with a handle, or one in several pieces. Split it with
+Segment Mesh or Remove Region first.
 
 ### Mesh tools: Smooth, Combine, Offset, Align and Plane Cut
 

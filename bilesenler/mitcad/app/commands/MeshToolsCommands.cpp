@@ -899,6 +899,42 @@ const Choices kFitSurfaces = {
     {QStringLiteral("sphere"), QStringLiteral("Sphere")},     {QStringLiteral("bspline"), QStringLiteral("B-Spline")},
 };
 
+// A B-spline surface's control points: as many as the tolerance needs, the
+// chosen ones, those and more where needed, or the small surface over the
+// mean plane that designs without these settings hold.
+const Choices kFitControls = {
+    {QStringLiteral("auto"), QStringLiteral("Automatic")},
+    {QStringLiteral("chosen"), QStringLiteral("Chosen")},
+    {QStringLiteral("refined"), QStringLiteral("Chosen, Refined")},
+    {QStringLiteral("simple"), QStringLiteral("Up to 12, Flat Regions")},
+};
+
+// Their labels for the catalogues (mitcad#2737).
+[[maybe_unused]] const char* const kFitChoiceNames[] = {
+    QT_TRANSLATE_NOOP("Choice", "Chosen"),       QT_TRANSLATE_NOOP("Choice", "Chosen, Refined"),
+    QT_TRANSLATE_NOOP("Choice", "Up to 12, Flat Regions"),
+    QT_TRANSLATE_NOOP("Choice", "Mean Plane"),   QT_TRANSLATE_NOOP("Choice", "Its Triangles"),
+};
+
+const Choices kFitBases = {
+    {QStringLiteral("auto"), QStringLiteral("Auto")},         {QStringLiteral("plane"), QStringLiteral("Mean Plane")},
+    {QStringLiteral("cylinder"), QStringLiteral("Cylinder")}, {QStringLiteral("cone"), QStringLiteral("Cone")},
+    {QStringLiteral("mesh"), QStringLiteral("Its Triangles")},
+};
+
+bool fitsBSpline(const CommandState& state) {
+  return state.choice(QStringLiteral("surface")) == QStringLiteral("bspline");
+}
+
+bool fitsFreeform(const CommandState& state) {
+  return fitsBSpline(state) && state.choice(QStringLiteral("control")) != QStringLiteral("simple");
+}
+
+bool fitsChosenPoints(const CommandState& state) {
+  const QString control = state.choice(QStringLiteral("control"));
+  return fitsBSpline(state) && (control == QStringLiteral("chosen") || control == QStringLiteral("refined"));
+}
+
 } // namespace
 
 CommandDef meshFitSurfaceCommand(const CommandContext& context) {
@@ -916,6 +952,25 @@ CommandDef meshFitSurfaceCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("Auto: the simplest that lies within the tolerance")),
       valueInput(QStringLiteral("tolerance"), QObject::tr("Tolerance"), ValueKind::Length, QStringLiteral("0.05 mm"))
           .withTooltip(QObject::tr("How far the surface may lie from the mesh")),
+      choiceInput(QStringLiteral("control"), QObject::tr("Control Points"), kFitControls, QStringLiteral("auto"))
+          .withVisible(fitsBSpline)
+          .withTooltip(QObject::tr("Automatic: as many as the tolerance needs, no more than the mesh's noise allows")),
+      valueInput(QStringLiteral("u_points"), QObject::tr("Points Along U"), ValueKind::Unitless, QStringLiteral("12"))
+          .withVisible(fitsChosenPoints)
+          .withTooltip(QObject::tr("4 to 64 control points along the region's longer side, or round the cylinder")),
+      valueInput(QStringLiteral("v_points"), QObject::tr("Points Along V"), ValueKind::Unitless, QStringLiteral("12"))
+          .withVisible(fitsChosenPoints)
+          .withTooltip(QObject::tr("4 to 64 control points across that")),
+      choiceInput(QStringLiteral("base"), QObject::tr("Lay Flat Over"), kFitBases, QStringLiteral("auto"))
+          .withVisible(fitsFreeform)
+          .withTooltip(QObject::tr("What the region is laid flat over before the fit; Auto: the first it does not "
+                                   "fold over")),
+      valueInput(QStringLiteral("smoothing"), QObject::tr("Smoothing"), ValueKind::Unitless, QStringLiteral("1"))
+          .withVisible(fitsFreeform)
+          .withTooltip(QObject::tr("Larger values bend the surface less, across holes and noise; try 100 or 10000")),
+      checkInput(QStringLiteral("trim"), QObject::tr("Trim to Border"), false)
+          .withVisible(fitsFreeform)
+          .withTooltip(QObject::tr("Trims the surface to a smooth curve along the region's outer border")),
   };
   def.enabled = [&context] { return hasBodies(context); };
   def.build = [](const CommandState& state, const CommandContext&) {
@@ -931,6 +986,26 @@ CommandDef meshFitSurfaceCommand(const CommandContext& context) {
     if (!surface.isEmpty() && surface != QStringLiteral("auto")) {
       result.def.insert(QStringLiteral("surface"), surface);
     }
+    if (fitsChosenPoints(state)) {
+      result.def.insert(QStringLiteral("u_points"), state.expression(QStringLiteral("u_points")));
+      result.def.insert(QStringLiteral("v_points"), state.expression(QStringLiteral("v_points")));
+    }
+    if (fitsFreeform(state)) {
+      if (state.choice(QStringLiteral("control")) != QStringLiteral("chosen")) {
+        result.def.insert(QStringLiteral("refine"), true);
+      }
+      const QString base = state.choice(QStringLiteral("base"));
+      if (!base.isEmpty() && base != QStringLiteral("auto")) {
+        result.def.insert(QStringLiteral("base"), base);
+      }
+      // An expression whose value is 1 now may change.
+      if (state.expression(QStringLiteral("smoothing")).trimmed() != QStringLiteral("1")) {
+        result.def.insert(QStringLiteral("smoothing"), state.expression(QStringLiteral("smoothing")));
+      }
+      if (state.checked(QStringLiteral("trim"))) {
+        result.def.insert(QStringLiteral("trim"), true);
+      }
+    }
     return result;
   };
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
@@ -938,6 +1013,24 @@ CommandDef meshFitSurfaceCommand(const CommandContext& context) {
     const QString surface = feature.value(QStringLiteral("surface")).toString();
     state.setChoice(QStringLiteral("surface"), surface.isEmpty() ? QStringLiteral("auto") : surface);
     loadValue(state, QStringLiteral("tolerance"), feature.value(QStringLiteral("tolerance")), feature, context);
+    const bool chosen = feature.contains(QStringLiteral("u_points"));
+    const bool refine = feature.value(QStringLiteral("refine")).toBool();
+    bool freeform = chosen || refine;
+    for (const QString& setting : {QStringLiteral("base"), QStringLiteral("smoothing"), QStringLiteral("trim")}) {
+      freeform = freeform || feature.contains(setting);
+    }
+    state.setChoice(QStringLiteral("control"),
+                    chosen     ? (refine ? QStringLiteral("refined") : QStringLiteral("chosen"))
+                    : freeform || surface != QStringLiteral("bspline") ? QStringLiteral("auto")
+                                                                       : QStringLiteral("simple"));
+    for (const QString& value : {QStringLiteral("u_points"), QStringLiteral("v_points"), QStringLiteral("smoothing")}) {
+      if (feature.contains(value)) {
+        loadValue(state, value, feature.value(value), feature, context);
+      }
+    }
+    const QString base = feature.value(QStringLiteral("base")).toString();
+    state.setChoice(QStringLiteral("base"), base.isEmpty() ? QStringLiteral("auto") : base);
+    state.setChecked(QStringLiteral("trim"), feature.value(QStringLiteral("trim")).toBool());
   };
   def.describe = [](const CommandState& state, const CommandContext&) {
     return QStringLiteral("Added mesh fit surface (%1) of %2")

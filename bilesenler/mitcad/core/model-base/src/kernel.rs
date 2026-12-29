@@ -1552,18 +1552,21 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("boundary surfaces"))
     }
 
-    /// The surface body with its face (its only face when none is named;
-    /// one bounded by its surface's parameter range alone) rebuilt: the
-    /// side of the face nearest the chain of the target's edges moved onto
-    /// that chain, meeting the target's face beside it with `continuity`,
-    /// the opposite side kept. The face keeps its name; the body's faces
-    /// are sewn again.
+    /// The surface body with its face (its only face when none is named)
+    /// rebuilt: the chain of the face's edges `edges` names (none: the side
+    /// of the face nearest the chain of the target's edges) moved onto that
+    /// chain, meeting the target's face beside it with `continuity`; the
+    /// opposite side, or on a trimmed face the outer edges that do not
+    /// touch the chain and those shared with other faces, kept. The trims
+    /// keep their place in the face's parameters. The face keeps its name;
+    /// the body's faces are sewn again. What cannot be met is refused.
     fn match_surface(
         &self,
         _body: &Self::Shape,
         _face: Option<&FaceName>,
         _target: &crate::surface_modelling::BodyEdges<'_, Self::Shape>,
         _continuity: crate::surfaces::PatchContinuity,
+        _edges: &crate::surface_modelling::MatchEdges<'_>,
     ) -> Result<Self::Shape, KernelError> {
         Err(KernelError::Unsupported("matched surfaces"))
     }
@@ -3100,6 +3103,132 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported(
             "setback distances of chamfer corners",
         ))
+    }
+
+    // Edit Surface and Rebuild Surface (`crate::surface_poles`).
+
+    /// The control net of the body's face (its only face when none is
+    /// named) with the edit's rebuild, locks and moves
+    /// ([`crate::surface_poles::SurfaceEdit`]; its net's size is checked
+    /// only when it has moves). The body is not changed.
+    fn surface_poles(
+        &self,
+        _body: &Self::Shape,
+        _face: Option<&FaceName>,
+        _edit: &crate::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<crate::surface_poles::SurfacePoles, KernelError> {
+        Err(KernelError::Unsupported("control points of surfaces"))
+    }
+
+    /// The surface body with the control points of its face moved: the
+    /// face keeps its name and its trims, its joined edges must stay.
+    fn edit_surface(
+        &self,
+        _body: &Self::Shape,
+        _face: Option<&FaceName>,
+        _edit: &crate::surface_poles::SurfaceEdit<'_>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("edited surfaces"))
+    }
+
+    /// The surface body with its face refitted with chosen degrees and
+    /// patch counts, its borders kept as `borders` asks; refused with the
+    /// deviation reached when it lies farther than `tolerance` (mm) from
+    /// the face. The face keeps its name and its trims.
+    fn rebuild_surface(
+        &self,
+        _body: &Self::Shape,
+        _face: Option<&FaceName>,
+        _fit: crate::surface_poles::NetFit,
+        _borders: crate::surface_poles::BorderHold,
+        _tolerance: Option<f64>,
+    ) -> Result<crate::surface_poles::RebuiltSurface<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("rebuilt surfaces"))
+    }
+
+    // Variable Offset and Section Surface (`crate::surface_laws`).
+
+    /// A new surface body: a face moved along its normals by a distance
+    /// that changes over it, its trims kept, a face
+    /// `<feature>:offset(<face>)`. The body is not changed.
+    fn variable_offset(
+        &self,
+        _spec: &crate::surface_laws::VariableOffsetSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("variable offsets of surfaces"))
+    }
+
+    /// A new surface body `<feature>:section` whose sections square to a
+    /// spine run between guides. The bodies are not changed.
+    fn section_surface(
+        &self,
+        _spec: &crate::surface_laws::SectionSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("section surfaces"))
+    }
+
+    // Face Blend (`crate::face_blend`) and Deform Body
+    // (`crate::deform_body`).
+
+    /// The sheet a ball sweeps rolling between two sets of faces, faces
+    /// `<feature>:blend`, ending where it leaves them; with `trim` the
+    /// faces cut along it, with `stitch` all in one body.
+    fn face_blend(
+        &self,
+        _spec: &crate::face_blend::FaceBlendSpec<'_, Self::Shape>,
+    ) -> Result<crate::face_blend::FaceBlendShapes<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("face blends"))
+    }
+
+    /// The surface or solid body carried through the deformation, face by
+    /// face: its faces keep their names and their neighbours.
+    fn deform_body(
+        &self,
+        _body: &Self::Shape,
+        _spec: &crate::deform_body::DeformSpec,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("deformed bodies"))
+    }
+
+    // Highlight lines, section curvature and surface deviation
+    // (`crate::surface_inspection`).
+
+    /// The highlight lines of a row of light lines on the faces named
+    /// (every face when none is named), within `deviation` mm: the points
+    /// whose normal line meets a light line.
+    fn highlight_lines(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _row: &crate::surface_inspection::LightRow,
+        _deviation: f64,
+    ) -> Result<crate::surface_inspection::HighlightLines, KernelError> {
+        Err(KernelError::Unsupported("highlight lines"))
+    }
+
+    /// The curves planes (a point and the unit normal each) cut out of the
+    /// faces named (every face when none is named), joined across them,
+    /// with their curvature, within `deviation` mm.
+    fn section_curvature(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _planes: &[(Vec3, Vec3)],
+        _deviation: f64,
+    ) -> Result<Vec<crate::surface_inspection::CutCurve>, KernelError> {
+        Err(KernelError::Unsupported("the curvature of sections"))
+    }
+
+    /// The signed distances from the faces named (every face when none is
+    /// named) to another shape's faces.
+    fn surface_deviation(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _reference: &Self::Shape,
+        _spec: &crate::surface_inspection::DeviationSpec<'_>,
+    ) -> Result<crate::surface_inspection::SurfaceDeviation, KernelError> {
+        Err(KernelError::Unsupported("the deviation of surfaces"))
     }
 }
 
@@ -5015,13 +5144,16 @@ pub struct SheetFaceEdge {
 /// tolerances of the classes: the gap (mm), the angle between the normals
 /// (radians) and the curvature difference as a share of the larger
 /// curvature (0.02: 2 %; of 1 / the body's size where both faces are
-/// flatter).
+/// flatter). With `rate`, the difference of how fast the curvatures change
+/// across the edge as a share of the larger rate (of 1 / the body's size
+/// squared where both are less), G3 is told apart from G2.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContinuitySpec {
     pub samples: usize,
     pub gap: f64,
     pub angle: f64,
     pub curvature: f64,
+    pub rate: Option<f64>,
 }
 
 /// What is between the faces at an edge.
@@ -5047,18 +5179,23 @@ pub enum ContinuityClass {
     G1,
     /// And curvature continuous.
     G2,
+    /// And the curvature changes across the edge alike (told apart only
+    /// with [`ContinuitySpec::rate`]).
+    G3,
     /// Nothing to compare: a free edge, or no sample measured.
     Unmeasured,
 }
 
 impl ContinuityClass {
-    /// The class's word in the api: `none`, `g0`, `g1`, `g2`, `unmeasured`.
+    /// The class's word in the api: `none`, `g0`, `g1`, `g2`, `g3`,
+    /// `unmeasured`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::G0 => "g0",
             Self::G1 => "g1",
             Self::G2 => "g2",
+            Self::G3 => "g3",
             Self::Unmeasured => "unmeasured",
         }
     }
@@ -5080,6 +5217,12 @@ pub struct EdgeContinuity {
     pub angle: f64,
     pub curvature: f64,
     pub curvature_share: f64,
+    /// The difference of the curvatures' rates of change across the edge
+    /// (1/mm^2), its share and where it is; none where no sample keeps the
+    /// curvature's tolerance.
+    pub rate: Option<f64>,
+    pub rate_share: f64,
+    pub rate_at: [f64; 3],
     pub gap_at: [f64; 3],
     pub angle_at: [f64; 3],
     pub curvature_at: [f64; 3],

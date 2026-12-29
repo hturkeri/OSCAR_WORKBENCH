@@ -1,0 +1,32 @@
+[
+  {"comment": "Rebuild Surface on the geometry kernel. The parameters r = 10 and within = 0.01; Cylinder1 (F1) of diameter 2 r, 20 high on XY about the Z axis; Offset1 (F2) by 0: its side as a surface body F2.b0, an open tube."},
+  {"cmd": "add_parameter", "name": "r", "value": 10},
+  {"cmd": "add_parameter", "name": "within", "value": 0.01},
+  {"cmd": "add_feature", "def": {"type": "cylinder", "plane": {"type": "origin", "plane": "xy"},
+    "center": [0, 0], "diameter": "2 * r", "height": 20, "operation": "new_body"}},
+  {"cmd": "add_feature", "def": {"type": "offset_surface", "body": "F1.b0", "faces": ["F1:side0"], "distance": 0}},
+
+  {"comment": "RebuildSurface1 (F3): cubic both ways, 16 patches round the axis: no weights, within 0.01 mm of the cylinder, its borders kept with their tangents."},
+  {"cmd": "add_feature", "def": {"type": "rebuild_surface", "body": "F2.b0", "u_degree": 3, "u_patches": 16,
+    "v_degree": 3, "v_patches": 1, "borders": "g1", "tolerance": "within"}},
+  {"expect": {"feature": "RebuildSurface1", "status": "ok", "body": "F2.b0", "min": [-10, -10, 0], "max": [10, 10, 20], "tolerance": 1e-3}},
+  {"expect": {"query": {"query": "surface_poles", "body": "F2.b0"},
+    "result": {"degree": [3, 3], "net": [16, 4], "rational": false, "closed": [true, false]}}},
+
+  {"comment": "RebuildSurface2 (F4): one degree more round the axis and 2 patches along the height: the same surface to 1e-6 mm. Closed by two flat caps it holds pi 10^2 20 to 1e-4 of it."},
+  {"cmd": "add_feature", "def": {"type": "rebuild_surface", "body": "F2.b0", "u_degree": 4, "v_patches": 2, "tolerance": 1e-6}},
+  {"expect": {"feature": "RebuildSurface2", "status": "ok"}},
+  {"expect": {"query": {"query": "surface_poles", "body": "F2.b0"},
+    "result": {"degree": [4, 3], "patches": [16, 2], "net": [32, 5], "rational": false, "closed": [true, false]}}},
+  {"cmd": "add_feature", "def": {"type": "patch", "boundary": {"body": "F2.b0", "opening": {"faces": ["F2:offset(F1:side0)"], "index": 0}}}},
+  {"cmd": "add_feature", "def": {"type": "patch", "boundary": {"body": "F2.b0", "opening": {"faces": ["F2:offset(F1:side0)"], "index": 1}}}},
+  {"cmd": "add_feature", "def": {"type": "stitch", "bodies": ["F2.b0", "F5.b0", "F6.b0"], "tolerance": 0.001}},
+  {"expect": {"feature": "F7", "status": "ok", "body": "F2.b0", "volume": 6283.185307179586, "tolerance": 1e-4}},
+
+  {"comment": "A tolerance no such net keeps is refused with the deviation reached."},
+  {"cmd": "set_parameter", "name": "within", "value": 1e-6},
+  {"expect": {"feature": "RebuildSurface1", "status": "error", "error_contains": "more than the tolerance of 1e-06 mm"}},
+  {"cmd": "undo"},
+  {"expect": {"feature": "RebuildSurface1", "status": "ok"}},
+  {"expect": {"feature": "F7", "status": "ok", "body": "F2.b0", "volume": 6283.185307179586, "tolerance": 1e-4}}
+]

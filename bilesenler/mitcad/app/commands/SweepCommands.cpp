@@ -591,11 +591,14 @@ QVector<InputDef> endInputs(bool last) {
           .withTooltip(QObject::tr("How the loft leaves the section: free, a direction, tangent, smooth, perpendicular "
                                    "or a tip")),
       // Perpendicular to Face (mitcad#2345): the face to leave at right
-      // angles; none, the face or plane the section lies on.
+      // angles; none, the face or plane the section lies on. Tangent or
+      // Smooth at a chain of edges: the face beside the edges to continue;
+      // none, each edge's one face (LoftEnds.cpp).
       selectionInput(endKey(last, "face"), QObject::tr("Face"), SelectKind::Face, 0, 1)
-          .withTooltip(QObject::tr("The face the section lies on, to leave at right angles; none: the "
-                                   "section's own face or plane"))
-          .withVisible(is([](const QString& c) { return c == kPerpendicular; })),
+          .withTooltip(QObject::tr("The face to leave at right angles, or the one beside the edges to continue; none: its own"))
+          .withVisible([last](const CommandState& state) {
+            return endCondition(state, last) == kPerpendicular || loftEndContinuesEdges(state, last);
+          }),
       valueInput(endKey(last, "angle"), QObject::tr("Takeoff Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
           .withTooltip(QObject::tr("From the profile's normal, outwards for a positive angle"))
           .withVisible(is([](const QString& c) { return c == QStringLiteral("direction"); })),

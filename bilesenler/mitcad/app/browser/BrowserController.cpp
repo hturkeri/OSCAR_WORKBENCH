@@ -4822,6 +4822,9 @@ void BrowserController::browserMenu(const BrowserNode& node, const QPoint& at) {
       const QString text = type == QStringLiteral("zebra")       ? tr("New Zebra")
                            : type == QStringLiteral("curvature") ? tr("New Curvature Map")
                            : type == QStringLiteral("isocurve")  ? tr("New Isocurve Analysis")
+                           : type == QStringLiteral("highlight") ? tr("New Highlight Lines")
+                           : type == QStringLiteral("section_curvature") ? tr("New Section Curvature")
+                           : type == QStringLiteral("surface_deviation") ? tr("New Surface Deviation")
                                                                  : tr("New Environment Map");
       menu.add(surfaceAnalysisIcon(type), text, [this, type] {
         if (canChange()) {
@@ -4903,6 +4906,9 @@ void BrowserController::browserMenu(const BrowserNode& node, const QPoint& at) {
              : node.featureType == QStringLiteral("curvature") ? tr("Edit Curvature Map")
              : node.featureType == QStringLiteral("isocurve")  ? tr("Edit Isocurve Analysis")
              : node.featureType == QStringLiteral("environment") ? tr("Edit Environment Map") // mitcad#2517
+             : node.featureType == QStringLiteral("highlight")         ? tr("Edit Highlight Lines")
+             : node.featureType == QStringLiteral("section_curvature") ? tr("Edit Section Curvature")
+             : node.featureType == QStringLiteral("surface_deviation") ? tr("Edit Surface Deviation")
              : node.featureType == QStringLiteral("print") ? tr("Edit Print Analysis")
              : node.featureType == QStringLiteral("draft") ? tr("Edit Draft Analysis")
              : node.featureType == QStringLiteral("point_cloud_deviation") ? tr("Edit Point Cloud Deviation")

@@ -4928,6 +4928,10 @@ private:
   void openKeptCage(const QString& body) override;
   QString m_formEditUid;
   QPointer<FormCageOverlay> m_formOverlay;
+  // Edit Surface (MainWindowSurfacePoles.cpp): it and Rebuild Surface
+  // registered, and the face's control net drawn while the panel is open.
+  void registerSurfacePoleActions();
+  QPointer<FormCageOverlay> m_poleOverlay;
   QHash<QString, QString> m_loggedDrawn;
   // The Render workspace (mitcad#2013; MainWindowRender.cpp): made with
   // the ribbon (its stages are the Render tab's page), its panels placed as

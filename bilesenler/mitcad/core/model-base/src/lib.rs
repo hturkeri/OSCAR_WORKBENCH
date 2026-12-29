@@ -98,3 +98,13 @@ pub mod flex_drape;
 // Surface quality analyses: curvature at a face mesh's vertices and the
 // faces' iso curves (mitcad#2517).
 pub mod surface_quality;
+// Edit Surface and Rebuild Surface: a face's control net moved or refitted.
+pub mod surface_poles;
+// Laws along chains and faces, Variable Offset and Section Surface.
+pub mod surface_laws;
+// Face Blend (a ball rolled between two faces) and Deform Body (a body
+// carried through a deformation of space).
+pub mod deform_body;
+pub mod face_blend;
+// Highlight lines, section curvature and surface deviation.
+pub mod surface_inspection;

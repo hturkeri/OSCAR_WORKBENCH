@@ -906,6 +906,17 @@ design in a project.
   Map's faces go in a layer of their own, the only one that takes the
   view's environment texture (OCCT's sphere-mapped reflection by the
   camera's direction), set to the picture only while one is shown.
+- **Highlight lines, section curvature and surface deviation**
+  (`core/model/src/document/surface_inspections.rs`,
+  `surface_inspection_values.rs`, `api/surface_inspection.rs`): three more
+  types of the same query. The geometry works on the exact surfaces: a
+  highlight line is the zero line of "the normal line meets the light",
+  found on the triangles and brought onto the surface, a section is the kernel's exact section with the plane
+  curve's own curvature (Meusnier), a deviation the nearest point found by
+  a tree of the faces' triangles and Newton on the surfaces, edges and
+  corners, signed by the faces that meet there. Rust lays the lights and
+  the planes over the bodies' boxes, cuts the lit bands and shares the area
+  among the deviation's bands.
 - **Image references** (mitcad#782;
   `core/model/src/document/image_references.rs`,
   `core/model-base/src/image_header.rs`, `api/image_references.rs`):

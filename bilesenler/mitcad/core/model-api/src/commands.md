@@ -5083,7 +5083,10 @@ these.
   condition's `face`; edges that bound no one face, or that all lie
   between the same two faces (a single edge), need `face` (`the start
   section's edges lie between the same two faces: give the one to leave at
-  right angles as the start condition's face`). `direction` does not fit
+  right angles as the start condition's face`). `tangent` and `smooth`
+  continue the faces beside the edges ([Networks and lofts that continue
+  the faces beside them](#networks-and-lofts-that-continue-the-faces-beside-them)).
+  `direction` does not fit
   it (`the start condition direction does not fit a chain of a body's edges`).
   Free edges of a surface body, which have no names, join the chain as
   `openings` (mitcad#2395), picked as the surface features pick them
@@ -8083,6 +8086,12 @@ A `def` of `"type": "zebra"`, `"curvature"`, `"isocurve"` or
 `Environment1`): its bodies and faces and its settings, and in the
 `analyses` query a Zebra's `stripe_direction`, or `error` while a body or
 the direction is gone.
+
+A `def` of `"type": "highlight"`, `"section_curvature"` or
+`"surface_deviation"` is one of the analyses of [Highlight lines, section
+curvature and surface
+deviation](#highlight-lines-section-curvature-and-surface-deviation)
+(default names `Highlight1`, `SectionCurvature1`, `SurfaceDeviation1`).
 
 - At most one analysis is shown at a time: one section cuts the bodies.
   Showing one hides the others, also in a file read with several shown
@@ -18703,10 +18712,11 @@ the surfaces, and
 | `gap` | the distance between the two faces' points, mm | G0: the faces touch |
 | `angle` | the angle between the faces' normals out of the material, degrees | G1: tangent |
 | `curvature` | the difference of the faces' normal curvatures across the edge (square to it in the first face's tangent plane), 1/mm, compared only where the normals agree within the `angle` tolerance (elsewhere the edge is G0 at best; 0 when they agree nowhere); `curvature_percent` the same as a share of the larger of the two curvatures, or of 1 / the body's size (its box's diagonal) where both are flatter | G2: curvature continuous |
+| `curvature_rate` | asked for with the field of that name: the difference of how fast those curvatures change across the edge (the derivative by length of the curvature of the section square to the edge), 1/mm², compared only where the curvatures agree within the `curvature` tolerance; `curvature_rate_percent` the same as a share of the larger of the two rates, or of 1 / the body's size squared where both are less | G3: the curvature changes alike |
 
 The worst value of each along the edge is kept, with where it is. An edge
 reaches the highest class whose tolerance it keeps together with every
-class before it: `g2` needs `g1` and `g0`, `g1` needs `g0`; `none` is a
+class before it: `g3` needs `g2`, `g2` needs `g1` and `g0`, `g1` needs `g0`; `none` is a
 gap wider than its tolerance. A seam (where a closed face meets itself)
 is measured between its two sides. A free edge (one face) and an edge
 none of whose samples has a normal on both faces (a pole) are
@@ -18725,6 +18735,7 @@ none of whose samples has a normal on both faces (a pole) are
 | `gap` | mm, 0 or more (0.01) |
 | `angle` | degrees, from 0 to less than 90 (0.1) |
 | `curvature` | percent, 0 or more (2) |
+| `curvature_rate` | percent, 0 or more (left out: G3 is not told apart, an edge reaches `g2` at most; 5 is the usual tolerance) |
 
 Result: the settings (`samples`, `gap`, `angle`, `curvature`), `edges`
 (each edge measured, in each body's edge order: `body`, `name` (the
@@ -18734,7 +18745,10 @@ body's), `occurrence` (when placed by one), `edge` (its name), `sides`
 the samples, in order along it); measured ones also `gap`, `angle`,
 `curvature`, `curvature_percent`, `gap_at`, `angle_at`, `curvature_at`),
 `counts` (edges per class) and `worst` (`gap`, `angle`,
-`curvature_percent` over the edges measured). Points are in design
+`curvature_percent` over the edges measured). With `curvature_rate` the
+class may be `g3`, `counts` has `g3`, `worst` has
+`curvature_rate_percent`, and an edge whose curvatures agree somewhere has
+`curvature_rate`, `curvature_rate_percent` and `curvature_rate_at`. Points are in design
 coordinates. A body that is not there, an edge or face name that finds
 nothing on it ("an edge asked about is not on the body"), settings out of
 range and unknown fields are refused.
@@ -45857,3 +45871,784 @@ Code: `core/recognize` (its README has the method),
 (`made_tools`); `mitcad-cli import-parametric`. Tests: `core.recognize`,
 `core/model-tests/features-solid/src/combine_tool_features_tests.rs`,
 `cli.parametric` (`tools/cli/parametric-test.cmake`).
+
+## Networks and lofts that continue the faces beside them
+
+```json
+{"type": "boundary_surface",
+ "u": [{"body": "F3.b0", "edges": ["E{…}"], "continuity": "g2"},
+       {"sketch": "F5", "curves": ["c1"]},
+       {"body": "F2.b0", "edges": ["E{…}"], "face": "F2:end(r{…})", "continuity": "g1"}],
+ "v": [{"sketch": "F6", "curves": ["c1"], "continuity": "g1"}, {"sketch": "F7", "curves": ["c1"]}]}
+{"type": "loft", "surface": true, "operation": "new_body", "sections": [
+   {"type": "edges", "body": "F3.b0", "openings": [{"opening": {"faces": ["F3:side(c1)"]}}]},
+   {"type": "edges", "body": "F2.b0", "edges": ["E{…}", "E{…}"], "face": "F2:end(r{…})"}],
+ "start_condition": {"type": "smooth", "weight": 1}, "end_condition": {"type": "tangent", "weight": 1}}
+```
+
+**A network** (`u` and `v`): the first and the last curve of each way may
+have a `continuity`. Beside a chain of a body's edges `g1` makes the
+surface tangent to the face beside each edge, `g2` also gives it that
+face's curvature across the edge; `face` names the face where an edge lies
+between two. Along the curves of a planar sketch `g1` is tangent to the
+sketch's plane. The surface still runs through every curve, so
+
+- a curve that crosses such a border must leave it in the face's tangent
+  plane (0.04°), and for `g2` with the face's curvature in its direction;
+  otherwise the feature is refused naming the curve, the border and the
+  angle (`… out of the tangent plane of the face beside it`);
+- where two such borders meet, the two faces must twist alike there
+  (faces of one smooth surface do); otherwise `… meet at a corner where
+  the two faces bend differently`.
+
+Refused in words too: a continuity without crossing curves (a surface loft
+between chains of edges has `tangent` and `smooth` ends), at a curve
+between the first and the last, `g2` along sketch curves, `g1` along a 3D
+sketch's or a curved sketch's curves, a surface that would fold back over
+the face beside it.
+
+Method (`geometry/src/network_borders.cpp`): the Gordon surface through the
+curves plus a correction for each such border. The correction takes the
+part of the surface's derivative across the border that leaves the face's
+tangent plane away, and for `g2` corrects the second derivative; it fades
+out with quintic Hermite polynomials up to the next curve of that way, and
+is zero along the crossing curves, which already have the right
+derivatives. The sum is one B-spline surface.
+
+**A surface loft**: `tangent` and `smooth` as `start_condition` and
+`end_condition` also at a section of `edges` (named edges and `openings`),
+to the face beside each edge; `weight` as at a face section. An edge
+between two faces needs the section's `face`. That `face` is also the one a
+`perpendicular` condition without a `face` leaves. Where the faces beside
+two neighbouring edges of the chain do not share a tangent plane at the
+corner between them, a loft with one smooth side there cannot continue
+both and is refused.
+
+Both features measure their own result before they return it, at 40 stations
+along each edge between the ends: within 0.001 mm of the edge, 0.05° of the
+face's normal, and for curvature 1 % of the larger normal curvature (or 1e-4 / the
+size where both are flat). Else they fail in words, never with a looser
+surface. The bodies are not changed. Without a `continuity`, and with the
+loft's other conditions, the results are as before.
+
+Code: `core/model/src/features/boundary_surface.rs`
+(`check_network_continuity`), `core/model/src/features/loft.rs`
+(`continued_chains`), `geometry/src/network_borders.cpp`,
+`geometry/src/edge_side.cpp` (the faces beside a chain, the measure),
+`geometry/src/loft_skin.cpp`. Tests: `geometry.network_borders`,
+`geometry.loft_chain_ends`, `continued_borders_tests.rs`
+(`mitcad-model-tests-features-surface`), `cli.network_borders` and
+`cli.loft_chain_ends` with their `_reopened`. The panels: app/COMMANDS.md,
+same heading.
+
+## Match and fair trimmed faces (mitcad#455)
+
+[match_surface](commands-2.md#match_surface) also rebuilds faces with
+holes and trims, along any chain of the face's edges, open or closed, all
+of it or a part.
+
+```json
+{"type": "match_surface", "body": "F5.b0", "face": "F5:side(c1)", "target": "F7.b0",
+ "openings": [{"opening": {"faces": ["F7:side(c2)"]}, "at": [[10, 0, 20]]}],
+ "face_openings": [{"opening": {"faces": ["F5:side(c1)"]}, "at": [[10, 0, 12]]}],
+ "continuity": "g2", "range": [0.25, 0.75], "target_range": [0, 1]}
+```
+
+| Field | Value |
+|---|---|
+| `face_edges`, `face_openings` | the edges of the face that move onto the target's chain: named ones and free edges ([Free edges](commands-2.md#free-edges)), one chain of one boundary of the face. Left out: the side of the face nearest the target (its boundary taken apart where it turns by more than 15° in the face's parameters), a whole loop when the target's chain is closed |
+| `range` | the part of an open chain that is matched: from and to a share of its length, 0 to 1, at least 0.01 apart. The shares count along the face's boundary, with the face on the left seen against its normal. Beyond the part the face returns to where it was, over at most a quarter of the chain; there no continuity is kept |
+| `target_range` | the part of the target's chain that part meets, counted the same way along; left out: `range`'s shares |
+
+- **The surface** is bent by the smoothest displacement over the face's
+  parameters that meets the target (`geometry/src/surface_trimmed_match.cpp`)
+  and refitted as a B-spline surface of degree 5 (7 for `g3`, more where
+  the face's own is of a higher degree); its edges are the same curves in
+  the parameters. So holes and the trims beside the chain keep their place
+  in the parameters and ride along in space.
+- **What stays**: the edges shared with other faces of the body, and the
+  edges of the outer boundary that do not touch the chain, within 0.001 mm.
+  Along those that do not touch the chain the face also keeps its tangent
+  planes and curvatures (with `g3` also how they change), so that a border
+  matched before stays G2; match a G3 border last.
+  An edge beside the chain that no other face shares moves with the
+  chain's end. An edge to match that joins another face of the body is
+  refused unless it lies on the target already.
+- **Pairing**: places of the two chains meet by their share of the length;
+  corners (3° or more between two edges) that lie near each other meet;
+  the ends of open chains that lie nearer each other are paired, and two
+  closed chains start where all their pairs lie nearest each other. A
+  closed chain only meets a closed one and has no `range`.
+- **Check**: the result is measured against the target at 200 places or
+  more: the gap (0.001 mm), the angle between the normals (0.05°), the
+  curvature across (1 % of the larger, or 0.0001 / the size of both
+  bodies) and its change (5 %, or 0.001 / the size squared). A match that
+  misses one of them, moves an edge that stays, folds over itself or back
+  over the target is refused in words, with the values measured in the
+  detail; the design keeps the face as it was. Sides of untrimmed faces up
+  to `g2` are measured alike (`measured` of
+  [match_surface](commands-2.md#match_surface)). A face that would swing far
+  from where it was is refused too.
+- **G3 onto a target whose own rate jumps** (a cubic spline face where its
+  edge crosses the face's knots at a slant): no smooth face can follow a
+  jump. The face made keeps between the target's least and largest rate
+  within 2 % of the chain's length to either side; there it is G2, and the
+  feature's information says so.
+
+[fair_surface](commands-2.md#fair_surface) smooths trimmed B-spline faces:
+every control point that shapes the surface along one of the face's edges
+is held, so the edges and the tangent planes along them stay exactly, with
+`keep_edges` or without it. Where too few points are left over the face,
+the net is refined first (the same surface, each span in up to 32 parts). A
+face whose edges leave no point free is refused.
+
+Tests: `geometry/tests/test_surface_trimmed_match.cpp`
+(`geometry.surface_trimmed_match`), `core/model-tests/features-surface/src/trimmed_match_tests.rs`
+(mock kernel), `tools/cli/tests/match_trimmed_faces.json`.
+
+## G3, change of curvature (mitcad#455)
+
+`continuity` `g3` of [match_surface](commands-2.md#match_surface) and of
+each end of [blend_surface](commands-2.md#blend_surface): tangent, of the
+same normal curvature across the edge, and that curvature also changes
+across the edge at the same rate (the derivative by length of the
+curvature of the section square to the edge). A curvature comb then runs
+on without a corner. A blend with a `g3` end is of degree 7 across; it is
+measured against both ends (the rate within 5 % of the larger, or 0.001 /
+the size of both bodies squared) and refused in words where it misses.
+Every other `continuity` (patch, boundary_surface) refuses `g3`: those
+surfaces meet their neighbours up to G2. The
+[edge_continuity](#continuity-analysis-mitcad2521) query tells G3 apart
+from G2 when it is given `curvature_rate`. The `.solidcraft` import maps
+`g3` of a blend and a match.
+
+Code: `geometry/src/surface_blend_g3.cpp`, `surface_contact.cpp` (the rate
+of a surface at a point), `surface_trimmed_match.cpp`. Tests:
+`geometry.surface_trimmed_match`, `tools/cli/tests/surface_g3.json`.
+
+## Edit Surface and Rebuild Surface
+
+Two features of the control net of a face of a surface body: its control
+points moved (`edit_surface`), and the face refitted with chosen degrees
+and patch counts (`rebuild_surface`). The body keeps its id, the face its
+name and its trims (the same curves in its parameters); the other faces
+stay as they are. A query, `surface_poles`, reads the net.
+
+The net of a face:
+
+- a B-spline or Bezier surface's own: over the whole surface where the
+  face is trimmed inside it (`trimmed`), cut to the face where the face is
+  bounded by the surface's parameter lines alone;
+- of any other surface a B-spline surface over the face's parameter range,
+  the same surface exactly, with weights, for planes, cylinders, cones,
+  spheres, tori, extruded and revolved surfaces, and within 0.0005 mm for
+  the rest (`deviation`);
+- closed in a direction in which the face closes on itself (`closed`): it
+  has no first and last row there, and no border to lock.
+
+Control points are numbered from 0, `u` first.
+
+### edit_surface
+
+```json
+{"type": "edit_surface", "body": "F2.b0", "face": "F2:offset(F1:side0)", "net": [6, 5],
+ "degree": [2, 3], "patches": [3, 2],
+ "rebuild": {"v_degree": 3, "v_patches": 2},
+ "moves": [{"u": 1, "v": 2, "offset": [0, 0, 5]},
+           {"v": 3, "offset": [1, 0, -2], "radius": 15, "falloff": "linear"}],
+ "locks": {"v_start": "g1", "v_end": "g0"}}
+```
+
+- `face`: the body's only face when left out.
+- `rebuild` (`u_degree`, `v_degree`, `u_patches`, `v_patches`, each left
+  out keeps the face's own): the net is rebuilt first, as Rebuild Surface
+  does, its edges kept at least G0, trims too; where that is a fit the feature's
+  information tells how far the net lies from the face.
+- `net`: the control points in u and in v of the net the moves were made
+  on. When what comes before the feature changes the face, the moves are
+  made on its new net; when they change the size of the net the feature
+  fails and says both sizes.
+- `degree`, `patches` (optional, each in u and in v): those of the same net,
+  as the `surface_poles` query gives them. Nets of one size may differ in
+  them (6 points: 3 patches of degree 3, or 1 of degree 5), and the moves
+  would take other places of the face: with them the feature fails then and
+  says both. Give them always; without them (designs saved before) only the
+  size is compared.
+- `moves`: at least one. `u` and `v` name a control point, only `u` the row
+  of every `v`, only `v` the row of every `u`. `offset` (mm) is in the
+  body's coordinates. With `radius` (mm; 0, the default: none) the control
+  points within it of the moved ones follow by a share that ends there,
+  by their distance on the net before any move: `smooth` (the default,
+  level at both ends) or `linear`. Moves add up, in any order. Offsets are
+  numbers, not parameters.
+- `locks`: at a side (`u_start`, `u_end`, `v_start`, `v_end`) the rows of
+  control points that stay: one for `g0` (the border), two for `g1` (also
+  its tangent planes), three for `g2` (also its curvature across). Points
+  that follow a move skip locked ones. The sides are those of the net: on a
+  trimmed face a side without an edge of the face is refused, since a lock
+  there holds nothing of it. `trims: true` holds the trimmed edges inside
+  the net, with their tangents and curvature: every control point that
+  shapes the face along them. A coarse net may have none left to move;
+  `rebuild` with more patches gives some.
+
+The exact net of a round face is only tangent between its arcs by where
+its control points lie: a single one moved creases the face there. A
+`rebuild` with patches round it (degree 3, 16 patches) is smooth. On a
+rational net a control point's move changes the surface by the
+offset times its share there, w N / sum(w N): the weights stay. A side
+collapsed to a point (a sphere's pole) moves as one point.
+
+Refused in words: a move of a locked control point; a lock in a closed
+direction; a control point the net does not have; moves that would take
+an edge off a face joined to it by more than 0.001 mm (lock that side, or
+unstitch first), measured from that face, so that small moves of several
+features do not add up; moves that leave the face no area, fold it back onto
+itself or turn it over onto its other side; a result that crosses itself at
+its border or trims; a solid.
+
+### rebuild_surface
+
+```json
+{"type": "rebuild_surface", "body": "F2.b0", "face": "F2:offset(F1:side0)", "u_degree": 3, "u_patches": 16,
+ "v_degree": 3, "v_patches": 1, "borders": "g1", "tolerance": 0.01}
+```
+
+- `u_degree`, `v_degree`: 1 to 9; `u_patches`, `v_patches`: 1 to 100; each
+  left out keeps the face's own.
+- Raising degrees keeps the surface exactly, with its weights. So do more
+  patches where the net is one smooth spline without weights that way: they
+  split the face's own patches, the longest first. Anything else (a lower
+  degree, fewer patches, other patches round a cylinder or where the net
+  has creases) is a least-squares fit without weights, smooth across its
+  even patches. A closed direction stays closed. The fit keeps the face's
+  own parameters: a round face that is already a net with weights (an exact
+  Edit Surface or a raised degree before) runs unevenly between its arcs
+  and needs about 48 patches of degree 3 round it where the cylinder itself
+  needs 16. Rebuild such a face first, then edit it.
+- `borders`: what every edge of the face keeps: `free` (the default), `g0`,
+  `g1` or `g2`, which take 1, 2 and 3 rows of control points at each open
+  side that has an edge. A trimmed edge inside the net is not held by rows:
+  it must come out right by the fit. Refused when the net has too few rows
+  for that, or when the fit misses it at a side or a trim: 0.001 mm, 0.05
+  degrees, 1 % of the curvature (or 1e-4 over the size of the net), each
+  point against the nearest one of the old edge.
+- `tolerance` (a parameter, mm; left out: any distance): refused, with the
+  distance reached, when the rebuilt face lies farther than it from the
+  face.
+
+The feature's information tells the net's size and the largest distance
+between the new face and the old one, measured both ways in every patch of
+the old and of the new net, and between its edges and the old ones (a trim
+can slide along a surface that hardly changes). A face that is no net
+itself and only nearly becomes one (an offset face) tells that distance also
+where degrees alone are raised. An edge joined to another face must stay
+within 0.001 mm of that face.
+
+### The surface_poles query
+
+```json
+{"query": "surface_poles", "body": "F2.b0", "face": "F2:offset(F1:side0)"}
+{"query": "surface_poles", "feature": "F3"}
+```
+
+With a body: also `rebuild`, `locks`, `net`, `degree`, `patches` and `moves`
+as an Edit Surface has them, and `before` (a feature: the body as it was before it). With
+`feature`, an Edit Surface: its own net and moves, on the body before it.
+
+```json
+{"body": "F2.b0", "degree": [2, 3], "net": [6, 5], "patches": [3, 2],
+ "closed": [true, false], "rational": true, "trimmed": false,
+ "knots": [[…], […]], "multiplicities": [[…], […]],
+ "poles": [[[x, y, z], …], …], "weights": [[…], …], "locked": [[…], …],
+ "moved": [[[x, y, z], …], …], "deviation": 0}
+```
+
+`poles`, `weights`, `locked` and `moved` have a row for each `u`; `moved`
+(the control points after the moves) is there when there are moves. In
+the body's coordinates, mm. `deviation` is the largest distance of the
+net's surface before the moves from the face.
+
+Code: `geometry/include/mitcad/geometry/surface_poles.hpp`
+(`geometry/src/surface_net.cpp`, `surface_poles.cpp`),
+`core/ffi/src/kernel/surface_poles.rs`,
+`core/cpp/bridge/surface_poles.cpp`, `core/model-base/src/surface_poles.rs`,
+`core/model/src/features/edit_surface.rs`, `rebuild_surface.rs`,
+`core/model-api/src/surface_poles.rs`. Tests: `geometry.surface_poles`
+(`geometry/tests/test_surface_poles.cpp`),
+`core/model-tests/features-surface/src/surface_poles_tests.rs`,
+`cli.edit_surface`, `cli.rebuild_surface`.
+
+## Laws, Variable Offset and Section Surface
+
+A **law** is a value that changes along something: given at two positions
+or more, from 0 to 1 and in increasing order, and running between them.
+
+```json
+{"points": [{"at": 0, "value": "5 mm"}, {"at": 0.4, "value": "w"}, {"at": 1, "value": 2}],
+ "between": "smooth"}
+```
+
+`at` is a number; `value` is a value of the feature as any other (a number,
+an expression, a parameter). `between` is `linear` (the default: in
+proportion) or `smooth` (3 x^2 - 2 x^3, level at every position). Before
+the first position and after the last the value stays.
+
+### Laws of ruled_surface
+
+```json
+{"type": "ruled_surface", "body": "F2.b0", "edges": ["E{…|…}"], "mode": "angle",
+ "distance_law": {"points": [{"at": 0, "value": 4}, {"at": 1, "value": 10}]},
+ "angle_law": {"points": [{"at": 0, "value": "0 deg"}, {"at": 1, "value": "90 deg"}], "between": "smooth"},
+ "reverse_laws": false, "both_sides": true}
+```
+
+[ruled_surface](commands-2.md#ruled_surface) takes `distance_law` in place
+of `distance` and, in the `angle` mode, `angle_law` in place of `angle`.
+The positions are shares of the length of each chain of edges, corners
+included: a law runs on over them. A chain runs with the face beside it on
+its left, seen against that face's normal; a closed one from the start of
+its first edge in `edges`; `reverse_laws` counts from the other end (a
+closed chain the other way round from the same start). With
+`both_sides` a second strip lies opposite the first, each of its lines the
+other's continued except near mitred corners: faces `<feature>:opposite(<edge>)` and
+`<feature>:opposite_corner(<vertex>)`.
+
+The strip's lines are straight and square to the edges, each as long as
+the law says there. Neighbouring strips share their edge. On an edge with a
+mitred corner the lines lean to meet the neighbour's, evenly less from the
+corner to where a `linear` law bends or to the edge's other end. The
+strip's far border still keeps the width and the angle, measured square to
+the edge:
+
+- On the outside of a corner, right up to the edge's end.
+- On the inside, up to where the two borders cross; the rest of the edge
+  has no full width, as the neighbour cuts it off. Where the borders do not
+  cross but pass each other in space (an angle or a width that changes with
+  an angle other than the tangent one, a curved face, different faces beside
+  the two edges), no strips can both meet and keep their laws: they are
+  brought together evenly, and the width and the angle leave the laws within
+  twice the strip's width of the corner (or twice the length its border
+  stops short of the edge's end, where that is more; at most the edge).
+  `corners: "round"` keeps them everywhere.
+
+Strips on both sides of mitred corners, off the tangent plane and with a
+width or an angle that changes, do not run into each other smoothly along
+the whole edge; Thicken refuses them together. Make each side a feature of its own (`flip`) to thicken it.
+
+One closed edge with a corner where it closes is mitred (or rounded) there
+too when a law is given, in two faces; without a law its strip stays open
+at the corner.
+A face ends where a `linear` law bends. The strip is within 0.0001 mm of
+its lines.
+
+Refused: both a value and its law, or neither; an `angle_law` in another
+mode; `reverse_laws` without a law; fewer than two positions, positions
+out of order or outside 0 to 1; a width of 0 or less; a closed chain whose
+law is not the same at 0 and at 1; a strip that folds over itself (wider
+than the edges' curve inwards); strips that do not meet within 0.0001 mm at
+a corner; a direction that runs along an edge, or an
+angle measured from one that lies in the face's plane at an edge. Without the new fields the feature is made
+as before.
+
+### variable_offset
+
+```json
+{"type": "variable_offset", "body": "F2.b0", "face": "F2:end(r{…})",
+ "corners": {"u0v0": 1, "u1v0": 2, "u0v1": -1, "u1v1": "t", "between": "smooth"}}
+{"type": "variable_offset", "body": "F2.b0", "face": "F2:end(r{…})", "along": "v",
+ "law": {"points": [{"at": 0, "value": 1}, {"at": 1, "value": 3}]}}
+```
+
+A new surface body: a face of a solid or a surface body (`face`; the
+body's only face without it) with every point moved along the face's
+normal by the distance there, against it where negative. The distances are
+given at the four `corners` of the face's range in its parameters U and V
+(`u0v0` the least of both, `u1v0` the greatest U and the least V, …), in
+proportion between them along U and V or `smooth` (level at the sides); or
+as a `law` `along` `u` (the default) or `v`, the same all across. The
+range is the box round the face's trim curves. The face keeps its trims: the
+same curves in its parameters. Its name is `<feature>:offset(<face>)`, in
+pieces (`#k`) where a linear law bends. The body is not changed.
+
+The surface is within 0.0001 mm of the distances, measured between the
+places it is fitted through. Refused in words: both or neither of
+`corners` and `law`; `along` with `corners`; a distance as large as the
+radius the face is curved with on that side; different distances where the
+face closes on itself (a whole tube along its round) or along a side that
+is one point (a sphere's pole); a face with a crease.
+
+### section_surface
+
+```json
+{"type": "section_surface", "shape": "arc", "spine": {"sketch": "F1", "curves": ["c1"], "chain": true},
+ "start": {"body": "F2.b0", "edges": ["E{…|…}"]}, "end": {"sketch": "F3", "curves": ["c2"]},
+ "radius": 12, "flip": false}
+{"type": "section_surface", "shape": "conic", "spine": {…}, "start": {…}, "end": {…}, "apex": {…}, "rho": 0.4}
+```
+
+A new surface body whose section in every plane square to the `spine` runs
+from the `start` to the `end` guide. The spine and the guides are chains
+as a [boundary_surface](commands-2.md#boundary_surface)'s curves: sketch
+curves (`sketch`, `curves`, `chain`), planar or 3D, or a body's edges
+(`body`, `edges`, `openings`, `face`); no points, `portions` or
+`continuity`. The `shape` of the sections:
+
+- `line`: straight;
+- `arc`: through a third guide `middle`, or of a `radius` (more than 0),
+  the shorter arc; `flip` the one that bulges to the other side;
+- `conic`: two of the `apex` guide (where the tangents at both ends meet),
+  the `shoulder` guide and `rho` (more than 0, less than 1: below 0.5 an
+  ellipse, 0.5 a parabola, above a hyperbola). With an apex the conic runs
+  through the shoulder; with `rho` the shoulder is its point farthest from
+  the line between its ends;
+- `cubic`: `start` and `end` are edges of a body, and the section leaves
+  each tangent to the face beside it (`face` where an edge lies between
+  two), each end pulled by a third of the distance between the guides.
+
+The guides may run on past the spine's ends, either way round. The
+surface's faces are `<feature>:section`, split (`#k`) where the spine's
+curvature jumps (a line into an arc) or a guide has a corner; none of the
+bodies is changed. The surface is within 0.0001 mm of its sections,
+measured between the places it is fitted through.
+
+Refused in words: a guide that ends before the spine, turns back or runs
+along a section's plane; a spine with a corner; guides that meet; sections
+that cross each other (on the inside of the spine's bend, farther from it
+than its radius); a middle guide in line with the others but not between
+them; a radius less than half the distance between the guides (the least
+one is named); an apex in line with the guides; a shoulder outside the
+triangle of the ends and the apex; fields of another shape.
+
+Code: `geometry/include/mitcad/geometry/law.hpp`, `variable_offset.hpp`,
+`section_surface.hpp` (`geometry/src/law_extension.cpp`,
+`variable_offset.cpp`, `section_surface.cpp`, `surface_fit.cpp`),
+`core/ffi/src/kernel/surface_laws.rs`, `core/cpp/bridge/surface_laws.cpp`,
+`core/model-base/src/surface_laws.rs`,
+`core/model/src/features/ruled_surface.rs`, `variable_offset.rs`,
+`section_surface.rs`. Tests: `geometry.law_extension`,
+`geometry.variable_offset`, `geometry.section_surface`,
+`core/model-tests/features-surface/src/surface_laws_tests.rs`,
+`cli.law_extension`, `cli.variable_offset`, `cli.section_surface`.
+
+## Face Blend and Deform Body
+
+Two features: a sheet a ball sweeps rolling between faces that need not
+share an edge (`face_blend`), and a whole body carried through a
+deformation of space (`deform_body`).
+
+### face_blend
+
+```json
+{"type": "face_blend",
+ "first": {"body": "F2.b0", "faces": ["F2:offset(F1:top)"]},
+ "second": {"body": "F4.b0", "faces": ["F4:offset(F3:side0)"], "side": "front"},
+ "radius": 4, "trim": true, "stitch": true}
+{"type": "face_blend", "first": {…}, "second": {…},
+ "law": [{"position": 0, "radius": 3}, {"position": 0.5, "radius": "r"}, {"position": 1, "radius": 3}],
+ "smooth": true, "rho": 0.4}
+```
+
+- `first`, `second`: a `body` and one or more of its `faces`, the same body
+  or two. Several faces are a chain: beside each other, and tangent where
+  the ball passes from one to the next.
+- `side`: the side of the faces the ball rolls on: `auto` (the default: the
+  one most of the other faces lie on), `front` (the one their normals
+  point to) or `back`.
+- `radius` (a parameter, mm), or `law`: two or more radii at rising
+  `position`s, shares from 0 to 1 of the length of the path of the ball's
+  centre (that of a ball of the mean radius); before the first and after
+  the last the radius stays. It changes evenly between two positions, or
+  with `smooth` softly, level at each. `reverse` counts the positions from
+  the path's other end. A path that closes on itself needs the same radius
+  at both ends of the law.
+- `rho` (a parameter, above 0 and below 1): the sections are conics
+  tangent to the faces at the ball's contacts, instead of arcs; 0.5 is a
+  parabola.
+- `trim`: the faces are cut along the blend, and what lies past it, seen
+  from the blend, goes, with the faces that hang on nothing else. Only the
+  faces given are cut: another face of the body across the blend's end (a
+  box's side wall) stays whole, joined to what is left of them and open
+  toward the blend. Surface bodies only. `stitch` (needs `trim`): all
+  becomes the first body; a second body is consumed.
+- Fields left out are not saved: `side` auto, no `smooth`, `reverse`,
+  `rho`, `trim`, `stitch`.
+
+Without `stitch` the blend is a new surface body `<feature>.b0`; with
+`trim` alone the bodies keep their ids. Its faces are `<feature>:blend`
+(`#2`, … for more than one).
+
+The blend ends where the ball runs off the faces: from where it leaves the
+one side to where it leaves the other, when these lie at most three radii
+apart; farther apart it ends square to the path, which the feature's
+information tells and `trim` refuses. Where the ball has several paths
+between the faces the longest is taken, and told.
+
+The sheet meets the faces within 0.001 mm and 0.05 degrees; the
+geometry tests measure below 0.00001 mm.
+
+Refused in words: a radius with which no ball touches both faces, too
+large or too small; a ball that does not fit into a hollow of a face, or
+passes over an edge where two faces of a chain meet at an angle; a path
+that turns more tightly than the ball is round, over which the blend would
+pass through itself (round the narrow ends where a pipe leans through a
+plane); two parts of the blend that pass through each other, as in a narrow
+neck; faces that meet at less than 0.09 degrees; a trim whose border cannot
+be laid on the faces within 0.005 mm, as at times round a freeform face that
+closes on itself (without `trim` the blend is made); faces of
+one body that would need the ball on their front and on their back; a trim
+of a solid, or where the blend does not reach across the faces; the same
+face on both sides.
+
+### deform_body
+
+```json
+{"type": "deform_body", "body": "F1.b0",
+ "shape": {"type": "bend", "axis": "z", "toward": "x", "angle": "30 deg"}}
+{"type": "deform_body", "body": "F1.b0",
+ "shape": {"type": "pull", "points": [
+   {"point": {"point": [30, 20, 0]}, "offset": [0, 0, 1], "distance": "lift", "radius": 18, "falloff": "round"}]},
+ "keep": [{"low": [44, 0, -1], "high": [60, 40, 1], "transition": 6}]}
+```
+
+- `body`: a surface or a solid body. It keeps its id, its faces keep their
+  names and their neighbours.
+- `shape`, one of:
+  - `pull`: `points`, each a `point` (a vertex, a construction or sketch
+    point, or a fixed point) moved by `offset` (mm, numbers in the
+    component's coordinates), or by `distance` (a parameter) in the
+    direction of `offset`. What lies within `radius` (a parameter) follows
+    by a share that ends there with its curvature: `falloff` `smooth` (the
+    default: half of it at half the radius), `round` (most of it kept until
+    near the radius) or `sharp` (gone soon beside the point). Pulls add up.
+  - `bend`: the axis becomes an arc of `angle` toward the direction
+    `toward` (a line; its part square to the axis). The plane through the
+    axis square to `toward` keeps its lengths.
+  - `twist`: turned about the axis, by `angle` at the end.
+  - `taper`: `scale` times as large across the axis at the end.
+  - `stretch`: `scale` times as long along the axis.
+- `axis`: as a pattern's, a free straight edge of a surface body too.
+- `from`, `to` (parameters, mm along the axis from its point; both or
+  none): the part deformed; none: from where the body begins to where it
+  ends. What lies before it stays, what lies behind it moves as its end
+  does.
+- The amount grows evenly over the range, or with `smooth` softly from and
+  to nothing. An even twist, taper or stretch would crease a body where
+  its range starts or ends inside it: refused, `smooth` makes it. An even
+  bend may start and end inside: it is tangent there.
+- `keep`: boxes along the axes (`low` to `high`, mm) in which nothing
+  moves; the deformation sets in over `transition` (a parameter) round
+  each.
+
+Every face is made anew within 0.001 mm of the exact image and with it its
+edges; a face that moves as a whole keeps its surface, a plane that stays
+plane stays one. A larger deviation than 0.0001 mm is told in the
+feature's information.
+
+Refused in words, with the place: a deformation that folds the body or
+turns it inside out (too tight a bend, a pull too steep for its radius: a
+`smooth` one along a face folds past the radius / 1.875); parts of the body
+that come to pass through each other (the straight ends beside a bend of 270
+degrees, two fins close together; points that lay less than 0.01 mm apart,
+or less than twenty times what the faces are off each other, are not looked
+at, nor crossings less deep than about a thousandth of the body's size;
+where a body is too large to tell, a warning says so);
+one no face follows within 0.001 mm; a bend of a full turn or more; a
+`toward` along the axis; a range that does not reach the body.
+
+When a design is turned (`reorient_design`) offsets and kept boxes turn
+with it.
+
+Code: `geometry/include/mitcad/geometry/face_blend.hpp`, `deform_body.hpp`
+(`geometry/src/face_blend.cpp`, `deform_body.cpp`, `smooth_fit.cpp`),
+`core/ffi/src/kernel/face_blend.rs`, `deform_body.rs`,
+`core/cpp/bridge/face_blend.cpp`, `deform_body.cpp`,
+`core/model-base/src/face_blend.rs`, `deform_body.rs`,
+`core/model/src/features/face_blend.rs`, `deform_body.rs`. Tests:
+`geometry.face_blend`, `geometry.deform_body`,
+`core/model-tests/features-surface/src/face_blend_tests.rs`,
+`deform_body_tests.rs`, `cli.face_blend`, `cli.deform_body`,
+`cli.surface_self_crossing`.
+
+## Highlight lines, section curvature and surface deviation
+
+Three more [surface quality analyses](#surface-quality-analyses): kept with
+`add_analysis`, edited, shown and saved as those are, with their `bodies`
+and `faces`, and answered by the same `surface_analysis` query.
+
+```json
+{"cmd": "add_analysis", "def": {"type": "highlight", "bodies": ["F2.b0"], "direction": "x", "count": 16}}
+{"cmd": "add_analysis", "def": {"type": "section_curvature", "bodies": ["F2.b0"], "direction": "y", "count": 7}}
+{"cmd": "add_analysis", "def": {"type": "surface_deviation", "bodies": ["F2.b0"], "against": "F4.b0", "tolerance": 0.05, "bands": [0.1, 0.5]}}
+{"query": "surface_deviation", "bodies": ["F2.b0"], "against": "F4.b0", "tolerance": 0.05}
+```
+
+| Type | Field | |
+|---|---|---|
+| `highlight` | `direction`, `occurrence` | from the bodies to the lights, as a Zebra's |
+| | `angle` | the light lines turned about the direction, degrees (default 0: along X for lights above) |
+| | `count` | light lines, 1 to 100 (default 12) |
+| | `spacing` | between two lines, mm; left out: the bodies' extent across the lines over `count` |
+| | `distance` | from the middle of the bodies' box to the lights, mm; left out: the box's diagonal |
+| | `width` | of a light's band, mm, less than the spacing; left out: half the spacing |
+| `section_curvature` | `direction`, `occurrence` | the planes' normal, as a Zebra's direction |
+| | `count` | planes, 1 to 100 (default 5) |
+| | `spacing` | between two planes, mm; left out: the bodies' extent along the direction over `count` |
+| | `start` | the first plane's place along the direction from the design's origin, mm; left out: the planes are centred on the bodies |
+| | `teeth` | of the comb on each curve, 2 to 1000 (default 50) |
+| | `size` | the longest tooth, times a quarter of the diagonal of the bodies' box (default 1) |
+| `surface_deviation` | `against` | the body the distance is measured to, another one |
+| | `against_faces` | only to these faces of it |
+| | `tolerance` | the distance allowed either way, mm (default 0.1) |
+| | `bands` | up to 10 more distances that part the area, mm |
+| | `limit` | the colors' full strength, mm; left out: the largest found |
+| | `spacing` | the longest distance between measured points, mm; left out: a fortieth of the faces' extent |
+| | `accuracy` | how well the distance is resolved between the points, mm; left out: a twentieth of the tolerance |
+
+**Highlight lines.** A point of a face belongs to a light line when the
+line along the face's normal there, taken both ways, meets it; to its band
+when that line passes the light at most half the `width` away. Across an edge the
+lines jump, across a tangent joint they kink, across a curvature continuous
+one they run on smoothly. The query gives the lines as curves on the
+surfaces, found to 1e-9 mm of the light, with chords within `deviation`;
+a closed line smaller than the faces' triangles can be missed. The bands
+are cut out of the triangles.
+
+**Section curvature.** The curves are the exact sections of the surfaces,
+joined across faces. At each point the curvature is that of the plane
+curve itself, positive where it bulges out of the material, negative where
+it is hollow; a plane lying in a flat face gives the face's border. At a
+joint the angle, the difference of curvature and the continuity reached
+(`g0`, `g1`, `g2`, by 0.1° and 2 % of the larger curvature) are told. An
+inflection is where the bend turns from one side to the other, straight
+stretches passed over; a corner is none, nor is a ripple that stands off
+its chord by less than 0.0001 mm, which fitted surfaces have.
+
+**Surface deviation.** From points on triangles over the faces to the
+nearest point of the other body's faces, wherever that is: inside a face,
+on an edge or at a corner. Positive outside the material; at an edge or a
+corner the side is told by all the faces that meet there. The points lie
+at most `spacing` apart and are set closer until the distance half way
+between two of them is within `accuracy` of their mean; the largest and
+the smallest are refined on the exact surfaces. What is narrower than
+`spacing` can be missed. Mean and RMS are weighted by area. Where the
+nearest point is on an open border of the other body and the way to it is
+not square to its face, there is nothing to measure to: that area is told
+as `past_area` and takes no part in the numbers. A deviation of exactly the
+tolerance or a band's limit is within it, above and below alike. After
+200 000 points on a body the search ends with `complete` false and the difference left in
+`resolved`.
+
+| Query | Fields | Result |
+|---|---|---|
+| `surface_analysis` | as for the others | `type`, and per type: **highlight** `direction`, `along`, `across`, `center` (the row of lights), `lines`, `spacing`, `distance`, `width` (as used), `bodies`: [{`body`, `name`, `faces`, `triangles`: {`dark` (lit), `light`}, `dark_area`, `light_area` (mm²), `count`, `curves`: [{`line`, `face`, `closed`, `points`, `normals`}]}], the totals and `curves` (their count); **section_curvature** `direction`, `places` (along the direction), `origins`, `spacing`, `scale` (mm per 1/mm: a tooth is its curvature times this), `bodies`: [{`body`, `name`, `count`, `length`, `inflections`, `least_smooth`, `largest`, `largest_at`, `curves`: [{`plane`, `closed`, `length`, `largest`, `largest_at`, `smallest_radius`, `inflections` (points), `inflection_count`, `joints`: [{`at`, `angle` (degrees), `curvature_difference`, `curvature_share`, `continuity`}], and with `geometry` `points`, `normals`, `curvatures`, `teeth`}]}], and the totals; **surface_deviation** `against`, `against_name`, `tolerance`, `accuracy`, `limit`, `automatic`, `area`, `past_area`, `mean`, `mean_magnitude`, `rms`, `within` (share within the tolerance), `bands`: [{`from`, `to` (null: without end), `area`, `share`}], `largest`, `smallest`: {`value`, `at`, `nearest`, `face`, `body`}, `points`, `triangles`, `complete`, `bodies`: the same per body with `spacing`, `resolved` and `mesh`: {`positions`, `indices`, `values` (null past a border)} |
+| `surface_deviation` | the fields of the definition without `type`; `geometry` (false) | as above |
+
+Refused in words: neither a body nor a face, settings out of range, a body
+measured against itself, reference faces of another body, a mesh body's
+faces. When a design is turned (`reorient_design`) the directions turn with
+it.
+
+Code: `geometry/include/mitcad/geometry/surface_deviation.hpp`,
+`highlight_lines.hpp`, `section_curvature.hpp` (and their `.cpp`,
+`nearest_on_faces.cpp`, `meshed_faces.cpp`),
+`core/ffi/src/kernel/surface_inspection.rs`,
+`core/cpp/bridge/surface_inspection.cpp`,
+`core/model-base/src/surface_inspection.rs`,
+`core/model/src/surface_inspection_values.rs`,
+`core/model/src/document/surface_inspections.rs`,
+`core/model-api/src/surface_inspection.rs`. Tests:
+`geometry.surface_deviation`, `geometry.surface_lines`,
+`core/model-tests/analysis/src/surface_inspection_tests.rs`,
+`cli.surface_deviation`, `cli.surface_lines`.
+
+## Free-form fits of a scan
+
+`mesh_fit_surface` ([Fit Surface](commands-2.md#fit-surface)) with
+`"surface": "bspline"` and one of these settings fits a bicubic surface to
+a free-form region, folded ones too. Without any of them the definition is
+fitted as before: 4 to 12 control points over the mean plane.
+
+```json
+{"type": "mesh_fit_surface", "body": "F2.b0", "surface": "bspline", "tolerance": 0.02, "refine": true}
+{"type": "mesh_fit_surface", "body": "F2.b0", "surface": "bspline", "tolerance": 0.02,
+ "u_points": 24, "v_points": 16, "base": "cylinder", "smoothing": 100, "trim": true}
+```
+
+- `u_points`, `v_points` (parameters, whole numbers from 4 to 64, both or
+  none): the control points along u and along v. u runs along the longer
+  side of the region laid flat, round the axis over a cylinder or a cone
+  (but along the smallest rectangle round the region where one along the
+  axis is more than a quarter larger).
+- `refine`: more control points, from the chosen ones on where they are
+  given, until every vertex lies within `tolerance`. Settings without
+  `u_points` refine as well.
+- `base`: what the region is laid flat over: `auto` (the default), `plane`
+  (its mean plane), `cylinder`, `cone` (fitted to it) or `mesh` (its own
+  triangles: a harmonic map into a rectangle between its four corners, or,
+  without four corners or where that is too uneven, as true to length as
+  the triangles allow). `auto` takes the plane where the triangles lean
+  less than about 72 degrees against it, then the cylinder or cone, then
+  the triangles.
+- `smoothing` (a parameter, more than 0, 1 when left out): the weight of
+  the bending energy in the least-squares fit. At 1 only waves shorter than
+  about half the distance of two control points are flattened; 16 times the
+  weight doubles that length.
+- `trim`: the surface trimmed to the region's outer border by smooth
+  curves on it, whole between the border's corners, within `tolerance` of
+  the border's vertices where a smooth curve can be, and of its sides
+  between them (but for the bulge of a round line, or of the surface, from
+  one vertex to the next). Through the vertices alone where that does; else,
+  with few vertices, along the sides themselves with a corner at each clean
+  turn of 12 degrees or more. The
+  distance told is the largest from the mesh's own border, vertices and
+  straight sides. Holes are bridged.
+  Untrimmed, the surface goes on to the rectangle round the region laid
+  flat.
+
+The vertices move to their nearest points of the surface between fits. The
+refinement stops above the tolerance when the vertices' distances no longer
+go together from neighbour to neighbour and more control points do not
+make them less (noise), when there would be more than one control point for
+two vertices, or at 64 by 64. The surface is made then, with a warning that
+says which it was: `… what is left is the mesh's own noise, about 0.029 mm
+(RMS), which more control points would only follow`. Noise that goes
+together over many triangles (a scanner's waves) is not told from shape.
+
+Single vertices that stand out of the mesh round them by more than three
+times `tolerance` and eight times as far as those, and the mesh as a
+rule, vary are left out of the fit and of the distances told, with a
+warning: `1 point of the mesh stands 4.8 mm out of the mesh round it;
+the surface is fitted without it`. When they are more than one in fifty
+the mesh is taken as it is.
+
+The surface that is kept (what lies within the border when trimmed) is cut
+into triangles, four steps to a knot span. Where they cross the surface is
+refused. Where it turns by more than 15 degrees from step to step beyond the
+mesh's own sharpest edge it ripples, as with few control points one way and
+many the other: a warning, over 60 degrees a refusal. The messages advise
+`trim` where the trimmed surface is free of it.
+
+Information: `Fitted a B-spline surface of 14 by 10 control points over a
+cylinder; the mesh's points lie up to 0.0045 mm from it, 0.0005 mm on
+average (RMS 0.0008 mm)`, `Trimmed to a smooth curve within 0.009 mm of the
+region's border`, `The surface bridges 1 hole of the region`. Where the
+border or the surface curves so much from vertex to vertex that the mesh's
+straight sides lie farther from the curve than the tolerance, the second
+adds `: it keeps the tolerance at the mesh's points; between them the mesh's
+straight sides cut across the curve`.
+
+Refused in words: these settings with another `surface`; a region that is
+closed, open at two ends, has a handle, is in several pieces, closes in on
+itself too far or, over `mesh`, has too many triangles (about 200000); a
+chosen base the region folds over or goes all the way round; a mesh that is
+no single sheet; a fitted surface or border curve that would cross itself; a
+fitted surface that ripples or folds between the mesh's points.
+
+Code: `core/model/src/mesh_tools/freeform/` (`map.rs` lays flat, `net.rs`
+fits, `border.rs` trims, `sound.rs` looks for crossings and ripples,
+`stray.rs` for stray points, `band.rs` solves),
+`core/model/src/features/mesh_fit_freeform.rs`; the kernel builds the face
+with `Kernel::boundary_body`. Tests: `mesh_tools::freeform::tests` (exact
+shapes sampled as meshes, the surface measured against the shape),
+`mesh_fit_freeform_tests` (mock kernel), `cli.mesh_fit_freeform` and its
+`_reopened` pair (OCCT).

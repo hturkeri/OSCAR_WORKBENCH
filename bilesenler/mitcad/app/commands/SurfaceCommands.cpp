@@ -29,7 +29,9 @@
 #include "CommandSupport.hpp"
 #include "Commands.hpp"
 #include "LoftEnds.hpp"
+#include "NetworkBorders.hpp"
 #include "PlaceInputs.hpp"
+#include "SurfaceLaws.hpp"
 
 // The labels of this file's fixed choices for the catalogues: the panel
 // looks them up in the context Choice (mitcad#2737).
@@ -992,8 +994,12 @@ CommandDef surfaceLoftCommand(const CommandContext& context) {
                            {QStringLiteral("sections"), sections},
                            {QStringLiteral("surface"), true},
                            {QStringLiteral("operation"), QStringLiteral("new_body")}};
-    // Start and End Condition (mitcad#2345).
+    // Start and End Condition (mitcad#2345), and the face beside a chain of
+    // edges that a Tangent or Smooth end continues.
     addLoftEnds(definition, state);
+    if (!addLoftFacesBeside(definition, state, result)) {
+      return result;
+    }
     if (!rails.isEmpty()) {
       definition.insert(kLoftRails, rails);
     }
@@ -1028,6 +1034,7 @@ CommandDef surfaceLoftCommand(const CommandContext& context) {
     state.setChecked(kLoftWholeOpening, wholeOpeningsIn(entries));
     // Start and End Condition (mitcad#2345).
     loadLoftEnds(feature, state, context);
+    loadLoftFacesBeside(feature, state);
     const QJsonArray rails = feature.value(kLoftRails).toArray();
     state.setRows(kLoftRails, static_cast<int>(rails.size()));
     bool chain = rails.isEmpty();
@@ -1848,14 +1855,21 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
   CommandDef def = surfaceCommand("surface.ruled", QObject::tr("Ruled Surface"), "ruled-surface",
                                   QObject::tr("A strip of surface off a chain of edges"));
   def.featureType = QStringLiteral("ruled_surface");
-  def.keywords << QStringLiteral("flange surface") << QStringLiteral("strip");
+  def.keywords << QStringLiteral("flange surface") << QStringLiteral("strip")
+               << QStringLiteral("law extension");
   const auto angled = choiceIs(QStringLiteral("mode"), QStringLiteral("angle"));
   def.inputs = sheetEdgeInputs();
   def.inputs += {
       selectionInput(QStringLiteral("face"), QObject::tr("Face Beside"), SelectKind::Face, 0, 1)
           .withTooltip(QObject::tr("For edges between two faces: the face the strip leaves"))
           .withoutMeshes(),
-      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("5 mm")).withStepMinimum(0.0, true),
+      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("5 mm"))
+          .withStepMinimum(0.0, true)
+          .withVisible([](const CommandState& state) { return !ruledWidthChanges(state); }),
+  };
+  // The width and the angle along the edges (SurfaceLaws.hpp).
+  def.inputs += ruledWidthInputs();
+  def.inputs += {
       choiceInput(QStringLiteral("mode"), QObject::tr("Direction"),
                   {{QStringLiteral("normal"), QStringLiteral("Normal")},
                    {QStringLiteral("tangent"), QStringLiteral("Tangent")},
@@ -1864,13 +1878,18 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("Along the face's normal, continuing the face, or at an angle from the "
                                    "normal")),
       valueInput(QStringLiteral("angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("45 deg"))
-          .withVisible(angled),
+          .withVisible([angled](const CommandState& state) { return angled(state) && !ruledAngleChanges(state); }),
+  };
+  def.inputs += ruledAngleInputs(angled);
+  def.inputs += {
       flipInput(QStringLiteral("flip"), QObject::tr("Flip")),
       choiceInput(QStringLiteral("corners"), QObject::tr("Corners"),
                   {{QStringLiteral("mitre"), QStringLiteral("Miter")}, {QStringLiteral("round"), QStringLiteral("Round")}},
                   QStringLiteral("mitre")),
   };
+  def.inputs += ruledSideInputs(angled);
   def.enabled = [&context] { return hasBodies(context); };
+  def.init = [](CommandState& state, const CommandContext&) { startRuledLaws(state); };
   def.build = [](const CommandState& state, const CommandContext&) {
     Built result;
     QJsonObject definition{{QStringLiteral("type"), QStringLiteral("ruled_surface")}};
@@ -1885,12 +1904,14 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
       }
       definition.insert(QStringLiteral("face"), face.first().name);
     }
-    definition.insert(QStringLiteral("distance"), state.expression(QStringLiteral("distance")));
+    if (!ruledWidthChanges(state)) {
+      definition.insert(QStringLiteral("distance"), state.expression(QStringLiteral("distance")));
+    }
     const QString mode = state.choice(QStringLiteral("mode"));
     if (mode != QStringLiteral("normal")) {
       definition.insert(QStringLiteral("mode"), mode);
     }
-    if (mode == QStringLiteral("angle")) {
+    if (mode == QStringLiteral("angle") && !ruledAngleChanges(state)) {
       definition.insert(QStringLiteral("angle"), state.expression(QStringLiteral("angle")));
     }
     if (state.checked(QStringLiteral("flip"))) {
@@ -1898,6 +1919,9 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
     }
     if (state.choice(QStringLiteral("corners")) == QStringLiteral("round")) {
       definition.insert(QStringLiteral("corners"), QStringLiteral("round"));
+    }
+    if (!addRuledLaws(definition, state, mode == QStringLiteral("angle"), result)) {
+      return result;
     }
     return Built::of(definition);
   };
@@ -1914,6 +1938,7 @@ CommandDef ruledSurfaceCommand(const CommandContext& context) {
     state.setChecked(QStringLiteral("flip"), feature.value(QStringLiteral("flip")).toBool());
     const QString corners = str(feature, "corners");
     state.setChoice(QStringLiteral("corners"), corners.isEmpty() ? QStringLiteral("mitre") : corners);
+    loadRuledLaws(feature, state, context);
   };
   // A fixed direction has no input.
   def.canEdit = [](const QJsonObject& feature) {
@@ -2227,6 +2252,8 @@ CommandDef reverseNormalCommand(const CommandContext& context) {
 
 const QString kG1 = QStringLiteral("g1");
 const QString kG2 = QStringLiteral("g2");
+// Blend Surface and Match Surface go one further than the other surfaces.
+const Choices kContinuityToG3 = kContinuity + Choices{{QStringLiteral("g3"), QStringLiteral("G3 (change of curvature)")}};
 
 // "<prefix>_<name>".
 QString key(const QString& prefix, const char* name) { return prefix + QLatin1Char('_') + QLatin1String(name); }
@@ -2268,7 +2295,7 @@ QVector<InputDef> blendSideInputs(const QString& prefix, const QString& which) {
       selectionInput(key(prefix, "face"), QObject::tr("%1 Face Beside").arg(which), SelectKind::Face, 0, 1)
           .withTooltip(QObject::tr("For edges between two faces: the face the blend continues"))
           .withoutMeshes(),
-      choiceInput(key(prefix, "continuity"), QObject::tr("%1 Continuity").arg(which), kContinuity, kG1),
+      choiceInput(key(prefix, "continuity"), QObject::tr("%1 Continuity").arg(which), kContinuityToG3, kG1),
       valueInput(key(prefix, "bulge"), QObject::tr("%1 Bulge").arg(which), ValueKind::Unitless, QStringLiteral("0"))
           .withTooltip(QObject::tr("How full the blend leaves: 0 plain, more fuller, down to -0.9 flatter")),
   };
@@ -2543,6 +2570,8 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
           .withFreeEdges()
           .withVisible(network),
   };
+  // How the network meets the faces beside its outer curves.
+  def.inputs += networkBorderInputs();
   // Any sketch, 3D sketches too (mitcad#2198), or a body.
   def.enabled = [&context] { return hasSketches(context, true) || hasBodies(context); };
   def.build = [](const CommandState& state, const CommandContext& context) {
@@ -2560,6 +2589,9 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
       definition.insert(QStringLiteral("u"), u);
       if (!v.isEmpty()) {
         definition.insert(QStringLiteral("v"), v);
+      }
+      if (!addNetworkBorders(definition, state, result)) {
+        return result;
       }
       return Built::of(definition);
     }
@@ -2645,12 +2677,13 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
     if (feature.contains(QStringLiteral("u"))) {
       state.setChoice(QStringLiteral("mode"), kNetwork);
-      if (const auto u = singleCurveItems(feature.value(QStringLiteral("u")).toArray(), context)) {
+      if (const auto u = singleCurveItems(withoutNetworkBorders(feature.value(QStringLiteral("u")).toArray()), context)) {
         state.setItems(QStringLiteral("u"), *u);
       }
-      if (const auto v = singleCurveItems(feature.value(QStringLiteral("v")).toArray(), context)) {
+      if (const auto v = singleCurveItems(withoutNetworkBorders(feature.value(QStringLiteral("v")).toArray()), context)) {
         state.setItems(QStringLiteral("v"), *v);
       }
+      loadNetworkBorders(feature, state);
       return;
     }
     state.setChoice(QStringLiteral("mode"), kLoop);
@@ -2715,8 +2748,8 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
   // edges too since mitcad#3534).
   def.canEdit = [&context](const QJsonObject& feature) {
     if (feature.contains(QStringLiteral("u"))) {
-      return singleCurveItems(feature.value(QStringLiteral("u")).toArray(), context).has_value() &&
-             singleCurveItems(feature.value(QStringLiteral("v")).toArray(), context).has_value();
+      return singleCurveItems(withoutNetworkBorders(feature.value(QStringLiteral("u")).toArray()), context).has_value() &&
+             singleCurveItems(withoutNetworkBorders(feature.value(QStringLiteral("v")).toArray()), context).has_value();
     }
     QStringList sketches;
     std::optional<bool> chain;
@@ -2777,7 +2810,43 @@ CommandDef boundarySurfaceCommand(const CommandContext& context) {
   return def;
 }
 
+const QString kMatchFaceEdges = QStringLiteral("face_edges");
+const QString kMatchPart = QStringLiteral("part");
+const QString kMatchStart = QStringLiteral("part_start");
+const QString kMatchEnd = QStringLiteral("part_end");
+const QString kMatchTargetPart = QStringLiteral("target_part");
+const QString kMatchTargetStart = QStringLiteral("target_start");
+const QString kMatchTargetEnd = QStringLiteral("target_end");
+
+// The part of a chain between two percentages as the definition's shares;
+// false (with the error) when they are not in order between 0 and 100.
+bool addMatchRange(QJsonObject& def, const CommandState& state, const QString& startKey, const QString& endKey,
+                   const char* field, Built& result) {
+  const double start = state.value(startKey);
+  const double end = state.value(endKey);
+  if (!(start >= 0.0 && end <= 100.0 && end - start >= 1.0)) {
+    result = Built::failure(QObject::tr("The start and the end are from 0 % to 100 %, the start first."), endKey);
+    return false;
+  }
+  def.insert(QLatin1String(field), QJsonArray{start / 100.0, end / 100.0});
+  return true;
+}
+
+void loadMatchRange(const QJsonObject& feature, CommandState& state, const char* field, const QString& checkKey,
+                    const QString& startKey, const QString& endKey) {
+  const QJsonArray range = feature.value(QLatin1String(field)).toArray();
+  state.setChecked(checkKey, range.size() == 2);
+  if (range.size() == 2) {
+    state.setText(startKey, number(range.at(0).toDouble() * 100.0));
+    state.setText(endKey, number(range.at(1).toDouble() * 100.0));
+  }
+}
+
 CommandDef matchSurfaceCommand(const CommandContext& context) {
+  const auto part = [](const CommandState& state) { return state.checked(kMatchPart); };
+  const auto targetPart = [](const CommandState& state) {
+    return state.checked(kMatchPart) && state.checked(kMatchTargetPart);
+  };
   CommandDef def = surfaceCommand("surface.match", QObject::tr("Match Surface"), "match-surface",
                                   QObject::tr("Rebuilds a surface's face so that a side meets another body's edges"));
   def.featureType = QStringLiteral("match_surface");
@@ -2785,8 +2854,12 @@ CommandDef matchSurfaceCommand(const CommandContext& context) {
   def.keywords << QStringLiteral("match") << QStringLiteral("align surface");
   def.inputs = {
       selectionInput(QStringLiteral("face"), QObject::tr("Face"), SelectKind::Face, 1, 1)
-          .withTooltip(QObject::tr("A face of a surface body bounded by its surface's four sides"))
+          .withTooltip(QObject::tr("A face of a surface body, also one with trims and holes"))
           .withoutMeshes(),
+      selectionInput(kMatchFaceEdges, QObject::tr("Face Edges"), SelectKind::Edge, 0, 0)
+          .withTooltip(QObject::tr("The face's edges to move, one chain; none: the side nearest the target"))
+          .withoutMeshes()
+          .withOpenings(kWholeOpening),
       selectionInput(QStringLiteral("target_edges"), QObject::tr("Target Edges"), SelectKind::Edge, 0, 0)
           .withTooltip(QObject::tr("Edges of another body that join into a chain"))
           .withoutMeshes()
@@ -2799,7 +2872,24 @@ CommandDef matchSurfaceCommand(const CommandContext& context) {
       selectionInput(QStringLiteral("target_face"), QObject::tr("Target Face Beside"), SelectKind::Face, 0, 1)
           .withTooltip(QObject::tr("For edges between two faces: the face the match continues"))
           .withoutMeshes(),
-      choiceInput(QStringLiteral("continuity"), QObject::tr("Continuity"), kContinuity, kG2),
+      choiceInput(QStringLiteral("continuity"), QObject::tr("Continuity"), kContinuityToG3, kG2),
+      checkInput(kMatchPart, QObject::tr("Match a Part"), false)
+          .withTooltip(QObject::tr("Match only a part of the face's edges; the rest goes back to where it was")),
+      valueInput(kMatchStart, QObject::tr("Start (%)"), ValueKind::Unitless, QStringLiteral("25"))
+          .withTooltip(QObject::tr("Where the matched part starts, from the end that has the face on the left of its edges"))
+          .withVisible(part),
+      valueInput(kMatchEnd, QObject::tr("End (%)"), ValueKind::Unitless, QStringLiteral("75"))
+          .withTooltip(QObject::tr("Where the matched part ends, counted from the same end as Start"))
+          .withVisible(part),
+      checkInput(kMatchTargetPart, QObject::tr("Another Part of the Target"), false)
+          .withTooltip(QObject::tr("On: the part meets the target's edges between other places"))
+          .withVisible(part),
+      valueInput(kMatchTargetStart, QObject::tr("Target Start (%)"), ValueKind::Unitless, QStringLiteral("0"))
+          .withTooltip(QObject::tr("Where the part met starts, from the end nearer the 0 % end of the face's edges"))
+          .withVisible(targetPart),
+      valueInput(kMatchTargetEnd, QObject::tr("Target End (%)"), ValueKind::Unitless, QStringLiteral("100"))
+          .withTooltip(QObject::tr("Where the part met ends, counted from the same end as Target Start"))
+          .withVisible(targetPart),
   };
   def.enabled = [&context] { return hasBodies(context); };
   def.build = [](const CommandState& state, const CommandContext&) {
@@ -2832,6 +2922,39 @@ CommandDef matchSurfaceCommand(const CommandContext& context) {
     if (state.choice(QStringLiteral("continuity")) != kG2) {
       definition.insert(QStringLiteral("continuity"), state.choice(QStringLiteral("continuity")));
     }
+    const Selection& own = state.items(kMatchFaceEdges);
+    if (!own.isEmpty()) {
+      const QString ownBody = oneBody(own, result, kMatchFaceEdges);
+      if (ownBody.isEmpty()) {
+        return result;
+      }
+      if (ownBody != face.first().owner) {
+        return Built::failure(QObject::tr("The face's edges must be of the face's body."), kMatchFaceEdges);
+      }
+      Selection named;
+      for (const SelectionItem& item : own) {
+        if (!isOpeningEdge(item)) {
+          named.append(item);
+        }
+      }
+      const QJsonArray edges = names(named, SelectKind::Edge);
+      if (!edges.isEmpty()) {
+        definition.insert(QStringLiteral("face_edges"), edges);
+      }
+      const QJsonArray openings = openingEntries(own);
+      if (!openings.isEmpty()) {
+        definition.insert(QStringLiteral("face_openings"), openings);
+      }
+    }
+    if (state.checked(kMatchPart)) {
+      if (!addMatchRange(definition, state, kMatchStart, kMatchEnd, "range", result)) {
+        return result;
+      }
+      if (state.checked(kMatchTargetPart) &&
+          !addMatchRange(definition, state, kMatchTargetStart, kMatchTargetEnd, "target_range", result)) {
+        return result;
+      }
+    }
     return Built::of(definition);
   };
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
@@ -2847,10 +2970,34 @@ CommandDef matchSurfaceCommand(const CommandContext& context) {
     loadFaceBeside(feature, state, QStringLiteral("target_face"), str(feature, "target"), context, "target_face");
     const QString continuity = str(feature, "continuity");
     state.setChoice(QStringLiteral("continuity"), continuity.isEmpty() ? kG2 : continuity);
+    QJsonObject own{{QStringLiteral("body"), feature.value(QStringLiteral("body"))},
+                    {QStringLiteral("edges"), feature.value(QStringLiteral("face_edges"))}};
+    Selection edges;
+    if (own.value(QStringLiteral("edges")).isArray()) {
+      if (const auto named = pathItems(own, context)) {
+        edges = *named;
+      }
+    }
+    const QJsonArray openings = feature.value(QStringLiteral("face_openings")).toArray();
+    for (const QJsonValue& value : openings) {
+      edges += openingEntryItems(str(feature, "body"), value.toObject());
+    }
+    state.setItems(kMatchFaceEdges, edges);
+    if (!wholeOpeningsIn(openings)) {
+      state.setChecked(kWholeOpening, false);
+    }
+    loadMatchRange(feature, state, "range", kMatchPart, kMatchStart, kMatchEnd);
+    loadMatchRange(feature, state, "target_range", kMatchTargetPart, kMatchTargetStart, kMatchTargetEnd);
   };
-  // A match of the body's only face (none named) has no face to show.
+  // A match of the body's only face (none named) has no face to show; the
+  // face's own edges are shown where they were picked one by one, a part of
+  // the target only with a part of the face.
   def.canEdit = [](const QJsonObject& feature) {
-    return feature.contains(QStringLiteral("face")) && sheetEdgesEditable(feature);
+    const QJsonArray own = feature.value(QStringLiteral("face_openings")).toArray();
+    return feature.contains(QStringLiteral("face")) && sheetEdgesEditable(feature) &&
+           std::all_of(own.begin(), own.end(),
+                       [](const QJsonValue& entry) { return pickedOpeningEntry(entry.toObject()); }) &&
+           (feature.contains(QStringLiteral("range")) || !feature.contains(QStringLiteral("target_range")));
   };
   def.describe = [](const CommandState& state, const CommandContext&) {
     return QStringLiteral("Added match surface (%1)").arg(state.choice(QStringLiteral("continuity")));
@@ -3002,6 +3149,8 @@ void registerSurfaceCommands(CommandRegistry& registry, const CommandContext& co
   // linked to their sources (mitcad#3200).
   registry.add(referenceFacesCommand(context));
   registry.add(referenceEdgesCommand(context));
+  // Variable Offset and Section Surface (SurfaceLawCommands.cpp).
+  registerSurfaceLawCommands(registry, context);
 }
 
 } // namespace mitcad

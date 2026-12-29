@@ -20,7 +20,7 @@
 
 namespace mitcad {
 
-const std::array<const char*, 4> kContinuityClasses = {{"g2", "g1", "g0", "none"}};
+const std::array<const char*, 5> kContinuityClasses = {{"g3", "g2", "g1", "g0", "none"}};
 
 namespace {
 
@@ -42,7 +42,7 @@ QString plain(double value) {
   return text == QStringLiteral("-0") ? QStringLiteral("0") : text;
 }
 
-// How bad a class is: "none" the worst (0), "g2" the best (3); an edge not
+// How bad a class is: "none" the worst (0), "g3" the best (4); an edge not
 // measured after all of them.
 int classRank(const QString& name) {
   for (std::size_t c = 0; c < kContinuityClasses.size(); ++c) {
@@ -55,6 +55,9 @@ int classRank(const QString& name) {
 
 // A class in a listed edge's words.
 QString classShort(const QString& name) {
+  if (name == QStringLiteral("g3")) {
+    return QStringLiteral("G3");
+  }
   if (name == QStringLiteral("g2")) {
     return QStringLiteral("G2");
   }
@@ -107,6 +110,9 @@ TopoDS_Shape polylineOf(const QJsonArray& points) {
 } // namespace
 
 ColorRole continuityRole(const QString& className) {
+  if (className == QStringLiteral("g3")) {
+    return ColorRole::ContinuityG3;
+  }
   if (className == QStringLiteral("g2")) {
     return ColorRole::ContinuityG2;
   }
@@ -170,16 +176,21 @@ QJsonArray continuityBodies(const Selection& picks) {
   return out;
 }
 
-QJsonObject continuityQuery(const QJsonArray& bodies, int samples, double gap, double angle, double curvature) {
-  return {{QStringLiteral("query"), QStringLiteral("edge_continuity")},
-          {QStringLiteral("bodies"), bodies},
-          {QStringLiteral("samples"), samples},
-          {QStringLiteral("gap"), gap},
-          {QStringLiteral("angle"), angle},
-          {QStringLiteral("curvature"), curvature}};
+QJsonObject continuityQuery(const QJsonArray& bodies, int samples, double gap, double angle, double curvature,
+                            double rate) {
+  QJsonObject query{{QStringLiteral("query"), QStringLiteral("edge_continuity")},
+                    {QStringLiteral("bodies"), bodies},
+                    {QStringLiteral("samples"), samples},
+                    {QStringLiteral("gap"), gap},
+                    {QStringLiteral("angle"), angle},
+                    {QStringLiteral("curvature"), curvature}};
+  if (rate >= 0.0) {
+    query.insert(QStringLiteral("curvature_rate"), rate);
+  }
+  return query;
 }
 
-QString continuityText(const QJsonObject& answer, const std::array<QColor, 4>& colors, const QString& unit) {
+QString continuityText(const QJsonObject& answer, const std::array<QColor, 5>& colors, const QString& unit) {
   const double gap = settingOf(answer, "gap", kDefaultContinuityGap);
   const double angle = settingOf(answer, "angle", kDefaultContinuityAngle);
   const double curvature = settingOf(answer, "curvature", kDefaultContinuityCurvature);
@@ -192,14 +203,20 @@ QString continuityText(const QJsonObject& answer, const std::array<QColor, 4>& c
   };
   QStringList parts{QObject::tr("Within a gap of %1, an angle of %2° and a curvature difference of %3 %.")
                         .arg(gapText(gap, plain(gap)), plain(angle), plain(curvature))};
-  const QString words[4] = {
+  const bool rates = counts.contains(QStringLiteral("g3"));
+  if (rates) {
+    parts.last() += QLatin1Char(' ') + QObject::tr("The change of curvature may differ by %1 %.")
+                                           .arg(plain(settingOf(answer, "curvature_rate", kDefaultContinuityRate)));
+  }
+  const QString words[5] = {
+      QObject::tr("G3, curvature changing alike"),
       QObject::tr("G2, curvature continuous"),
       QObject::tr("G1, tangent"),
       QObject::tr("G0, touching"),
       QObject::tr("Not touching"),
   };
   QStringList lines{QStringLiteral("<b>%1</b>").arg(QObject::tr("%n edge(s)", nullptr, static_cast<int>(edges.size())))};
-  for (std::size_t c = 0; c < kContinuityClasses.size(); ++c) {
+  for (std::size_t c = rates ? 0 : 1; c < kContinuityClasses.size(); ++c) {
     lines << QStringLiteral("<span style='color:%1'>&#9632;</span> %2: %3")
                  .arg(colors[c].name(), words[c])
                  .arg(counts.value(QLatin1String(kContinuityClasses[c])).toInt());
@@ -273,6 +290,9 @@ QString continuityLog(const QJsonObject& answer) {
   const QJsonObject counts = answer.value(QStringLiteral("counts")).toObject();
   QStringList classes;
   for (const char* const name : kContinuityClasses) {
+    if (!counts.contains(QLatin1String(name)) && QLatin1String(name) == QLatin1String("g3")) {
+      continue; // not asked for
+    }
     classes << QStringLiteral("%1 %2").arg(QLatin1String(name)).arg(counts.value(QLatin1String(name)).toInt());
   }
   classes << QStringLiteral("unmeasured %1").arg(counts.value(QStringLiteral("unmeasured")).toInt());

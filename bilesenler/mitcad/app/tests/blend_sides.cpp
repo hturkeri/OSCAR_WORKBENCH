@@ -11,7 +11,9 @@
 //   failure is about); open faces of two bodies, or of another body than
 //   the side's edges, name First Open Edges Of; one body per side passes.
 // - Surface Loft: a chain of a body's edges as the first or last section
-//   offers Free and Perpendicular to Face, no point condition; a point's
+//   offers Free, Tangent, Smooth and Perpendicular to Face, no point
+//   condition; the face beside the edges that a Tangent or Smooth end
+//   continues goes to the section, one of another body is refused; a point's
 //   Point Sharp and Point Tangent stay offered at a point, a profile's and a
 //   face's choices as before. A Point Tangent chosen while the panel offered
 //   it at an edge (0.83.0) is set back to Free once the sections are
@@ -24,6 +26,8 @@
 
 #include <cstdio>
 
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 
@@ -181,7 +185,9 @@ void loftEndTests() {
     CHECK(!offers(edges, last, QStringLiteral("point_tangent")));
     CHECK(!offers(edges, last, QStringLiteral("point_sharp")));
     CHECK(!offers(edges, last, QStringLiteral("direction")));
-    CHECK(loftEndChoices(edges, last).size() == 2);
+    CHECK(offers(edges, last, QStringLiteral("tangent")));
+    CHECK(offers(edges, last, QStringLiteral("smooth")));
+    CHECK(loftEndChoices(edges, last).size() == 4);
   }
   // Point Tangent at both ends, as the panel offered it there: Free again.
   edges.setChoice(start, QStringLiteral("point_tangent"));
@@ -222,6 +228,43 @@ void loftEndTests() {
   CHECK(loftEndChoices(none, false).size() == 3);
 }
 
+void loftFaceBesideTests() {
+  const auto section = [](const char* body, const char* name) {
+    return QJsonObject{{QStringLiteral("type"), QStringLiteral("edges")},
+                       {QStringLiteral("body"), QLatin1String(body)},
+                       {QStringLiteral("edges"), QJsonArray{QLatin1String(name)}}};
+  };
+  const QJsonObject plain{{QStringLiteral("sections"), QJsonArray{section("F2.b0", "E1"), section("F3.b0", "E2")}}};
+  CommandState state;
+  state.setItems(QStringLiteral("sections"), {edge(QStringLiteral("F2.b0"), QStringLiteral("E1")),
+                                              edge(QStringLiteral("F3.b0"), QStringLiteral("E2"))});
+  state.setItems(QStringLiteral("start_face"), {face(QStringLiteral("F2.b0"), QStringLiteral("F2:top"))});
+  // Free: the picked face is not the section's.
+  Built result;
+  QJsonObject def = plain;
+  CHECK(!loftEndContinuesEdges(state, false));
+  CHECK(addLoftFacesBeside(def, state, result));
+  CHECK(def == plain);
+  // Smooth: it is, and it comes back into the input.
+  state.setChoice(QStringLiteral("start_condition"), QStringLiteral("smooth"));
+  CHECK(loftEndContinuesEdges(state, false));
+  CHECK(addLoftFacesBeside(def, state, result));
+  const QJsonArray sections = def.value(QStringLiteral("sections")).toArray();
+  CHECK(sections.size() == 2);
+  CHECK(sections.first().toObject().value(QStringLiteral("face")).toString() == QStringLiteral("F2:top"));
+  CHECK(!sections.last().toObject().contains(QStringLiteral("face")));
+  CommandState loaded;
+  loadLoftFacesBeside(def, loaded);
+  CHECK(loaded.items(QStringLiteral("start_face")).size() == 1);
+  CHECK(loaded.items(QStringLiteral("start_face")).first().owner == QStringLiteral("F2.b0"));
+  CHECK(loaded.items(QStringLiteral("end_face")).isEmpty());
+  // A face of the other body.
+  state.setChoice(QStringLiteral("end_condition"), QStringLiteral("tangent"));
+  state.setItems(QStringLiteral("end_face"), {face(QStringLiteral("F2.b0"), QStringLiteral("F2:top"))});
+  CHECK(!addLoftFacesBeside(def, state, result));
+  CHECK(result.input == QStringLiteral("end_face"));
+}
+
 } // namespace
 
 int blendSidesTests() {
@@ -229,6 +272,7 @@ int blendSidesTests() {
   preselectionTests();
   mixedSideTests();
   loftEndTests();
+  loftFaceBesideTests();
   return failures;
 }
 MITCAD_UNIT_TEST(blendSidesTests);

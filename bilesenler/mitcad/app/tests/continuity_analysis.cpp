@@ -111,6 +111,12 @@ void bodiesTests() {
   CHECK(query.value(QStringLiteral("angle")).toDouble() == 0.1);
   CHECK(query.value(QStringLiteral("curvature")).toDouble() == 2.0);
 
+  // G3 asked for only with its tolerance.
+  CHECK(!query.contains(QStringLiteral("curvature_rate")));
+  CHECK(mitcad::continuityQuery(bodies, 16, 0.01, 0.1, 2.0, 5.0).value(QStringLiteral("curvature_rate")).toDouble() ==
+        5.0);
+
+  CHECK(mitcad::continuityRole(QStringLiteral("g3")) == mitcad::ColorRole::ContinuityG3);
   CHECK(mitcad::continuityRole(QStringLiteral("g2")) == mitcad::ColorRole::ContinuityG2);
   CHECK(mitcad::continuityRole(QStringLiteral("g1")) == mitcad::ColorRole::ContinuityG1);
   CHECK(mitcad::continuityRole(QStringLiteral("g0")) == mitcad::ColorRole::ContinuityG0);
@@ -173,7 +179,7 @@ void answerTests() {
   CHECK(mitcad::continuityLog(found) ==
         QStringLiteral("3 edges: g2 0, g1 1, g0 1, none 0, unmeasured 1; worst gap 0.0000 mm, angle 90.000 deg, "
                        "curvature 100.0 %"));
-  const std::array<QColor, 4> colors = {QColor(QStringLiteral("#00897b")), QColor(QStringLiteral("#2166ac")),
+  const std::array<QColor, 5> colors = {QColor(QStringLiteral("#4f8a10")), QColor(QStringLiteral("#00897b")), QColor(QStringLiteral("#2166ac")),
                                         QColor(QStringLiteral("#7b4fd0")), QColor(QStringLiteral("#b5179e"))};
   const QString text = mitcad::continuityText(found, colors);
   CHECK(text.contains(
@@ -182,6 +188,15 @@ void answerTests() {
   CHECK(text.contains(QStringLiteral("<span style='color:#2166ac'>&#9632;</span> G1, tangent: 1")));
   CHECK(text.contains(QStringLiteral("<span style='color:#7b4fd0'>&#9632;</span> G0, touching: 1")));
   CHECK(text.contains(QStringLiteral("<span style='color:#b5179e'>&#9632;</span> Not touching: 0")));
+  CHECK(!text.contains(QStringLiteral("G3")));
+  QJsonObject rated = found;
+  QJsonObject ratedCounts = found.value(QStringLiteral("counts")).toObject();
+  ratedCounts.insert(QStringLiteral("g3"), 1);
+  rated.insert(QStringLiteral("counts"), ratedCounts);
+  rated.insert(QStringLiteral("curvature_rate"), 5.0);
+  CHECK(mitcad::continuityText(rated, colors)
+            .contains(QStringLiteral("<span style='color:#4f8a10'>&#9632;</span> G3, curvature changing alike: 1")));
+  CHECK(mitcad::continuityLog(rated).startsWith(QStringLiteral("3 edges: g3 1, g2 0, g1 1")));
   CHECK(text.contains(QStringLiteral("not measured")));
   CHECK(text.contains(QStringLiteral("Worst: gap 0.0000 mm, angle 90.000°, curvature 100.0 %")));
   // The worst edge first; the free edge is not listed; no topological name.
@@ -236,7 +251,7 @@ void answerTests() {
 // In an inch design (mitcad#3449): the gap tolerance and the edges' gaps
 // in inches; a mm design (its unit "mm") as before, the log always in mm.
 void designUnitTests() {
-  const std::array<QColor, 4> colors = {QColor(QStringLiteral("#00897b")), QColor(QStringLiteral("#2166ac")),
+  const std::array<QColor, 5> colors = {QColor(QStringLiteral("#4f8a10")), QColor(QStringLiteral("#00897b")), QColor(QStringLiteral("#2166ac")),
                                         QColor(QStringLiteral("#7b4fd0")), QColor(QStringLiteral("#b5179e"))};
   const QString text = mitcad::continuityText(answer(), colors, QStringLiteral("in"));
   CHECK(text.contains(

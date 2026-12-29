@@ -484,6 +484,29 @@ pub use composite_curve::{CompositeCurveDef, CompositePick, CurveRun, curve_run}
 pub mod print_regions;
 pub use print_regions::{AngleGrowth, HeightBand, PrintRegion, PrintRegionPick, PrintRegionsDef};
 
+// Edit Surface and Rebuild Surface: a face's control points moved, a face
+// refitted with chosen degrees and patch counts.
+pub mod edit_surface;
+pub use edit_surface::EditSurfaceDef;
+pub mod rebuild_surface;
+pub use rebuild_surface::RebuildSurfaceDef;
+
+// Variable Offset and Section Surface: a face offset by a distance that
+// changes over it, a surface by its sections along a spine.
+pub mod variable_offset;
+pub use variable_offset::{CornerDistances, OffsetAlong, VariableOffsetDef};
+pub mod section_surface;
+pub use section_surface::SectionSurfaceDef;
+// Face Blend and Deform Body: a ball rolled between faces, a body bent,
+// twisted, tapered, stretched or pulled as a whole.
+pub mod face_blend;
+pub use face_blend::{BlendFacesRef, FaceBlendDef, RadiusAt};
+pub mod deform_body;
+pub use deform_body::{DeformBodyDef, DeformShape, KeepBox, PullPoint};
+// Fit Surface's B-spline surface over free-form regions of a scan.
+pub mod mesh_fit_freeform;
+pub use mesh_fit_freeform::FitBase;
+
 // Chamfer's vertex form: corners cut off (mitcad#3943).
 pub use chamfer::{ChamferEdgeDistanceDef, ChamferVertexDef, ChamferVertexSizeDef};
 
@@ -739,6 +762,12 @@ feature_types! {
     CompositeCurve(CompositeCurveDef),
     // Print Regions (mitcad#3837).
     PrintRegions(PrintRegionsDef),
+    // Edit Surface and Rebuild Surface.
+    EditSurface(EditSurfaceDef), RebuildSurface(RebuildSurfaceDef),
+    // Variable Offset and Section Surface.
+    VariableOffset(VariableOffsetDef), SectionSurface(SectionSurfaceDef),
+    // Face Blend and Deform Body.
+    FaceBlend(FaceBlendDef), DeformBody(DeformBodyDef),
 }
 
 /// Brings a feature definition in an earlier form up to date before it is

@@ -2696,6 +2696,13 @@ target_sources(mitcad PRIVATE sketch/ShownDimensions.cpp sketch/ShownDimensions.
 # the view.
 target_sources(mitcad PRIVATE commands/FormCommands.cpp commands/FormCage.cpp commands/FormCage.hpp
                               view/FormCageOverlay.cpp view/FormCageOverlay.hpp MainWindowForm.cpp)
+# Edit Surface and Rebuild Surface (app/COMMANDS.md the same): a face's
+# control net drawn and picked over the view as a Form's cage is.
+target_sources(mitcad PRIVATE commands/SurfacePoleCommands.cpp MainWindowSurfacePoles.cpp)
+# Laws in the surface panels, Variable Offset and Section Surface.
+target_sources(mitcad PRIVATE commands/SurfaceLawCommands.cpp commands/SurfaceLaws.hpp)
+# Face Blend and Deform Body (app/COMMANDS.md the same).
+target_sources(mitcad PRIVATE commands/FaceBlendCommands.cpp commands/DeformBodyCommands.cpp)
 # The orbit's center (mitcad#1791, GitHub mitcad/Mitcad#300,
 # app/COMMANDS.md "The orbit's center"): Preferences › Navigation's Orbit
 # center (Model or Cursor) and a fixed center set from the view's context
@@ -3379,7 +3386,8 @@ target_sources(mitcad PRIVATE commands/ContinuityAnalysis.cpp commands/Continuit
 # Map", "Isocurve Analysis", "Environment Map"): the definitions, the
 # surface_analysis query and its answer in words, and what the view draws
 # over the faces.
-target_sources(mitcad PRIVATE commands/SurfaceAnalysis.cpp commands/SurfaceAnalysis.hpp)
+target_sources(mitcad PRIVATE commands/SurfaceAnalysis.cpp commands/SurfaceAnalysis.hpp
+               commands/SurfaceInspections.cpp commands/SurfaceInspections.hpp)
 
 # Curvature Comb (mitcad#2520, app/COMMANDS.md "Curvature Comb"): the
 # curvature_comb query and its answer as teeth, envelope and inflection
@@ -4132,3 +4140,8 @@ target_sources(mitcad PRIVATE view/ViewToolTip.cpp view/ViewToolTip.hpp)
 # imported bodies made again as sketches, features and parameters
 # (make_parametric, core/recognize), then its report.
 target_sources(mitcad PRIVATE files/MainWindowParametric.cpp)
+
+# Boundary Surface's Network continuing the faces beside its outer curves
+# (app/COMMANDS.md "Networks and lofts that continue the faces beside
+# them"); read by the unit test network_borders.
+target_sources(mitcad PRIVATE commands/NetworkBorders.cpp commands/NetworkBorders.hpp)

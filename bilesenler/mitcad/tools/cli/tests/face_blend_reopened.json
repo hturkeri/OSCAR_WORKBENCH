@@ -1,0 +1,13 @@
+[
+  {"comment": "The design of cli.face_blend reopened: the blends as saved; then r = 6: the ring under the ball round the tube of radius 12, the corner's area and the free-form blend follow."},
+  {"expect": {"feature": "FaceBlend1", "status": "ok"}},
+  {"expect": {"feature": "F8", "status": "ok", "body": "F2.b0", "volume": 37600.28615666869, "tolerance": 1e-6}},
+  {"expect": {"query": {"query": "feature", "uid": "F16"}, "result": {"def": {"trim": true, "stitch": true}}}},
+  {"cmd": "set_parameter", "name": "r", "value": 6},
+  {"expect": {"feature": "FaceBlend1", "status": "ok"}},
+  {"expect": {"feature": "F8", "status": "ok", "body": "F2.b0", "volume": 37969.678306687696, "tolerance": 1e-6}},
+  {"expect": {"query": {"query": "properties", "bodies": ["F10.b0"]}, "tolerance": 1e-6, "result": {"total": {"area": 1548.4955592153874}}}},
+  {"expect": {"feature": "FaceBlend3", "status": "ok"}},
+  {"expect": {"query": {"query": "edge_continuity", "bodies": [{"body": "F13.b0"}], "samples": 101, "gap": 0.001, "angle": 0.05},
+    "result": {"counts": {"none": 0, "g0": 0, "g1": 3}}}}
+]

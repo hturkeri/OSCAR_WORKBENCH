@@ -7,6 +7,7 @@
 // conditions ask for, then bent through the rails; the faces are sewn with
 // the caps into a solid. Internal to the geometry library.
 
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -15,6 +16,7 @@
 #include <TopoDS_Shape.hxx>
 #include <gp_Dir.hxx>
 
+#include "edge_side.hpp"
 #include "mitcad/geometry/loft.hpp"
 #include "mitcad/geometry/shape.hpp"
 #include "spine.hpp"
@@ -36,6 +38,8 @@ struct SkinSection {
   // A Perpendicular end's face (mitcad#2345), found on its body; null: the
   // section's own face, or its plane (`normal`).
   TopoDS_Face perpendicular;
+  // A chain's Tangent or Smooth end: the faces beside its edges.
+  std::shared_ptr<const EdgeSide> side;
 };
 
 // The solid through the sections (two or more, points only first or last),

@@ -46,3 +46,18 @@ mod thicken_hides_surface_3730_tests;
 // Split Body by a single plane keeps its pieces' ids across large size
 // edits (mitcad#3846).
 mod split_body_sides_3846_tests;
+// Networks and surface lofts that continue the faces beside their outer
+// curves and end sections.
+mod continued_borders_tests;
+// Match Surface on chosen edges and a part of them, G3 (mitcad#455).
+mod trimmed_match_tests;
+// Edit Surface and Rebuild Surface: a face's control net moved and refitted.
+mod surface_poles_tests;
+// Laws along a ruled surface's edges, Variable Offset and Section Surface.
+mod surface_laws_tests;
+// Face Blend and Deform Body: a ball rolled between faces, a body bent,
+// twisted, tapered, stretched or pulled.
+mod deform_body_tests;
+mod face_blend_tests;
+// Fit Surface's settings for free-form regions of a scan.
+mod mesh_fit_freeform_tests;

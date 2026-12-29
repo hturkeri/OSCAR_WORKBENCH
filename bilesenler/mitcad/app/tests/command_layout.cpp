@@ -358,7 +358,8 @@ void shippedDefaultTests() {
   // The surface quality analyses in the Inspect group after Minimum Distance
   // (mitcad#2517).
   for (const char* id : {"inspect.zebra", "inspect.curvature_map", "inspect.isocurve_analysis",
-                         "inspect.environment_map"}) {
+                         "inspect.environment_map", "inspect.highlight_lines", "inspect.section_curvature",
+                         "inspect.surface_deviation"}) {
     CHECK(home(id) == QStringLiteral("SOLID/INSPECT"));
   }
   // Curvature Comb after Environment Map (mitcad#2520).

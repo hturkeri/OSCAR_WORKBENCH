@@ -8714,6 +8714,10 @@ less, the direction mode without `direction`, the angle mode without
 `angle`, a direction of no length; the kernel fails edges that branch
 (three at a vertex) and an edge between two faces without `face`.
 
+A width and an angle that change along the edges (`distance_law`,
+`angle_law`) and a strip on both sides (`both_sides`): [Laws of
+ruled_surface](commands.md#laws-of-ruled_surface).
+
 ### extend_surface
 
 ```json
@@ -8878,7 +8882,8 @@ A new surface body of one face `<feature>:blend` bridging the chains
 `from` and `to` (both open or both closed; a closed pair starts the
 second where it is nearest the first's start). Each end leaves its chain
 through the edges (`g0`: straight towards the other end), tangent to the
-face beside it (`g1`, the default) or also curved as it (`g2`), with a
+face beside it (`g1`, the default), also curved as it (`g2`) or with its
+curvature also changing as the face's (`g3`, see [G3](commands.md#g3-change-of-curvature-mitcad455)), with a
 speed of the chord between the chains times `1 + bulge` (`bulge` 0 the
 plain bridge, more fuller, down to -0.9 flatter). The chains are sampled
 by length (about a station a millimetre, 16 to 200) and the surface,
@@ -8922,7 +8927,9 @@ chain of sketch curves (`sketch`, `curves`, `chain`), a chain of edges
   crossing curves are cut back to their crossings first, and a pair that
   does not meet is named in the failure's detail (see [A network whose
   curves run on past their crossings](commands.md#a-network-whose-curves-run-on-past-their-crossings-mitcad2333)).
-  No continuity, no points.
+  No points. The first and the last curve each way may have a
+  `continuity` (see [Networks and lofts that continue the faces beside
+  them](commands.md#networks-and-lofts-that-continue-the-faces-beside-them)).
 - Refused: both forms, a curve of none or several kinds, a point in a
   loop or among crossing curves, one crossing curve.
 
@@ -8936,15 +8943,22 @@ chain of sketch curves (`sketch`, `curves`, `chain`), a chain of edges
 A face of a surface body (`face`; left out: the body's only face) rebuilt
 against a chain of `target`'s edges (another body): the side of the face
 nearest the chain moves onto it, meeting the face beside the chain
-through it (`g0`), tangent (`g1`) or also curved as it (`g2`, the
-default), while the opposite side stays where it was. The face is
-resampled with the changes fading across it (quintic blends, no change
-at the opposite side) and fitted again, its slopes across held at both
-sides. The face must be bounded by its surface's parameter range alone
-(four sides, no holes; `unsupported: …` otherwise); a closed chain is not
-supported. The body keeps its id and the face its name; its faces are
-sewn again within 0.001 mm (neighbours along the moved sides come
-apart). A solid is refused.
+through it (`g0`), tangent (`g1`), also curved as it (`g2`, the
+default) or with its curvature also changing as the face's (`g3`), while
+the opposite side stays where it was. A face bounded by its surface's
+parameter range alone (four sides, no holes) that meets an open chain up
+to `g2` is resampled with the changes fading across it (quintic blends, no
+change at the opposite side) and fitted again, its slopes across held at
+both sides; where that misses the target it is bent as a trimmed face is.
+Trimmed faces, chosen edges (`face_edges`, `face_openings`),
+closed chains, a part of a chain (`range`, `target_range`) and `g3`:
+[Match and fair trimmed faces](commands.md#match-and-fair-trimmed-faces-mitcad455).
+The body keeps its id and the face its name; its faces are
+sewn again within 0.001 mm. A match that misses its limits, or by which
+faces of the body would come apart, is refused in words. `measured` is a
+version flag that adding or editing a match sets: matches saved without it
+(designs made before the result was measured) keep such a face, with a
+warning on the feature, until they are edited. A solid is refused.
 
 ### fair_surface
 
@@ -8961,8 +8975,8 @@ parameter, mm, more than 0) from where it was. The boundary row of
 control points stays, so the faces keep meeting their neighbours; with
 `keep_edges` (the default) the row next to it stays too, so they keep
 their tangents there. Faces of other surface types are fair already and
-stay as they are; a faired face must be bounded by its surface's
-parameter range alone. The body keeps its id and the faces their names.
+stay as they are. A trimmed face keeps every edge too: see
+[Match and fair trimmed faces](commands.md#match-and-fair-trimmed-faces-mitcad455). The body keeps its id and the faces their names.
 A solid is refused.
 
 The `.solidcraft` import maps SolidCraft's surface blend, boundary patch,
@@ -25077,7 +25091,9 @@ otherwise), `plane`, `cylinder`, `cone`, `sphere` or `bspline`.
 - B-spline: a bicubic surface (4 to 12 control points each way) over the
   vertices' mean plane, fitted by least squares to their heights over it
   with a little smoothing, untrimmed; the region must face one side of
-  that plane (`the region folds over …`).
+  that plane (`the region folds over …`). With one of the free-form
+  settings it is fitted as [Free-form fits of a
+  scan](commands.md#free-form-fits-of-a-scan) say.
 - The deviation is the largest distance of a vertex from the surface.
   `auto` takes the first of plane, cylinder, sphere, cone and B-spline
   within `tolerance` and is refused when none is (`no surface lies within
