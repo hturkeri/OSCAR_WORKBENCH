@@ -46595,7 +46595,13 @@ fitted as before: 4 to 12 control points over the mean plane.
   weight doubles that length.
 - `trim`: the surface trimmed to the region's outer border by smooth
   curves on it, whole between the border's corners, within `tolerance` of
-  the border's vertices where a smooth curve can be. Holes are bridged.
+  the border's vertices where a smooth curve can be, and of its sides
+  between them (but for the bulge of a round line, or of the surface, from
+  one vertex to the next). Through the vertices alone where that does; else,
+  with few vertices, along the sides themselves with a corner at each clean
+  turn of 12 degrees or more. The
+  distance told is the largest from the mesh's own border, vertices and
+  straight sides. Holes are bridged.
   Untrimmed, the surface goes on to the rectangle round the region laid
   flat.
 
@@ -46625,7 +46631,11 @@ many the other: a warning, over 60 degrees a refusal. The messages advise
 Information: `Fitted a B-spline surface of 14 by 10 control points over a
 cylinder; the mesh's points lie up to 0.0045 mm from it, 0.0005 mm on
 average (RMS 0.0008 mm)`, `Trimmed to a smooth curve within 0.009 mm of the
-region's border`, `The surface bridges 1 hole of the region`.
+region's border`, `The surface bridges 1 hole of the region`. Where the
+border or the surface curves so much from vertex to vertex that the mesh's
+straight sides lie farther from the curve than the tolerance, the second
+adds `: it keeps the tolerance at the mesh's points; between them the mesh's
+straight sides cut across the curve`.
 
 Refused in words: these settings with another `surface`; a region that is
 closed, open at two ends, has a handle, is in several pieces, closes in on

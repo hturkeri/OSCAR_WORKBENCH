@@ -13,7 +13,7 @@ use super::{EvalContext, FeatureOutput};
 use crate::exchange::TriangleMesh;
 use crate::kernel::Kernel;
 use crate::mesh_tools::fit::SurfaceKind;
-use crate::mesh_tools::freeform::{Base, COUNTS, Options, fit_freeform, rounded};
+use crate::mesh_tools::freeform::{Base, COUNTS, Options, fit_freeform};
 use crate::parameters::ParamId;
 
 /// What a B-spline surface's region is laid flat over.
@@ -161,10 +161,7 @@ pub(super) fn fit_freeform_body<K: Kernel>(
         if let Some(warning) = border.beyond(options.tolerance) {
             ctx.warn(warning);
         }
-        let deviation = rounded(border.deviation);
-        ctx.inform(format!(
-            "Trimmed to a smooth curve within {deviation} mm of the region's border"
-        ));
+        ctx.inform(border.describe(options.tolerance));
     }
     let plural_count = fitted.holes;
     if plural_count == 1 {

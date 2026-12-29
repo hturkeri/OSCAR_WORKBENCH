@@ -131,7 +131,12 @@ pub struct Freeform {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Border {
     body: BoundaryBody,
-    /// The largest distance of a vertex of the region's border from it.
+    /// The largest distance between it and the region's border, along the
+    /// border's sides as at its vertices.
+    pub farthest: f64,
+    /// What the tolerance is for: that distance at the border's vertices,
+    /// and between them what is more than a round line and a curved surface
+    /// through the points leave the mesh's straight sides by.
     pub deviation: f64,
     miss: Miss,
 }

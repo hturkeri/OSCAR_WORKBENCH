@@ -3,7 +3,7 @@
 //! as smooth curves on the surface, whole between its corners, closed
 //! where it has none.
 
-use mitcad_vec3::{add_scaled, norm, sub};
+use mitcad_vec3::{add_scaled, dot, norm, sub};
 
 use super::super::{Point, solve};
 use super::band::Lower;
@@ -17,6 +17,7 @@ type Flat = [f64; 2];
 
 /// A cubic curve in the parameters over [0, 1]: from corner to corner, or
 /// closed (uniform, its poles going round).
+#[derive(Clone)]
 struct Curve {
     closed: bool,
     knots: Vec<f64>,
@@ -108,7 +109,6 @@ impl Metric {
     fn at(net: &Net, uv: Flat, size: Flat) -> Self {
         let [_, du, dv] = net.at(uv);
         let (du, dv) = (du.map(|v| v / size[0]), dv.map(|v| v / size[1]));
-        let dot = mitcad_vec3::dot;
         Self([dot(du, du), dot(du, dv), dot(dv, dv)])
     }
 
@@ -119,15 +119,15 @@ impl Metric {
 }
 
 /// The curve through a stretch of the border, within `tolerance` where a
-/// smooth curve can be; and how far the points lie from it, each `off` the
-/// surface itself already.
+/// smooth curve can be, each point `off` the surface itself already; and
+/// what keeps it from the farthest.
 fn smooth(
     points: &[Flat],
     metrics: &[Metric],
     off: &[f64],
     closed: bool,
     tolerance: f64,
-) -> Option<(Curve, f64, Miss)> {
+) -> Option<(Curve, Miss)> {
     let mut start = vec![0.0];
     let n = points.len();
     for i in 1..n + usize::from(closed) {
@@ -216,8 +216,11 @@ fn smooth(
             break;
         }
     }
-    best.map(|(curve, largest, _, miss)| (curve, largest, miss))
+    best.map(|(curve, _, _, miss)| (curve, miss))
 }
+
+/// The least turn (degrees) that is a corner, on a border that has it alone.
+const BLUNT: f64 = 12.0;
 
 /// The corners of the border: where its direction turns sharply. First the
 /// clean ones, whatever the border's length: a sharp turn between stretches
@@ -257,7 +260,7 @@ fn corners(points: &[Flat]) -> Vec<usize> {
     let sharp = 45f64.to_radians();
     // From one vertex to the next a blunt corner stands out as well: the
     // obtuse ones of a leaning strip.
-    let mut least_turn = 12f64.to_radians();
+    let mut least_turn = BLUNT.to_radians();
     let mut out: Vec<usize> = Vec::new();
     let mut short = 0.8 * total / n as f64;
     while short < reach {
@@ -410,6 +413,261 @@ fn in_space(net: &Net, curve: &Curve, size: Flat, from: f64, to: f64) -> Option<
     made
 }
 
+/// A point of the region's border: its place in the flat plane, in space and
+/// in the surface's parameters.
+#[derive(Clone, Copy)]
+struct Station {
+    flat: Flat,
+    place: Point,
+    uv: Flat,
+}
+
+/// The border cut finer along its long sides: those of more than a 64th of
+/// it and the ones beside them, or, where none is that long, all of them. A
+/// curve through the ends of a side alone may leave it between them. And
+/// whether any was that long.
+fn finer(chain: &[Station], net: &Net, size: Flat) -> (Vec<Station>, bool) {
+    let n = chain.len();
+    let side = |i: usize| norm(sub(chain[(i + 1) % n].place, chain[i % n].place));
+    let total: f64 = (0..n).map(side).sum();
+    let long = |i: usize| side(i) > total / 64.0;
+    let any = (0..n).any(long);
+    let mut out = Vec::new();
+    for i in 0..n {
+        out.push(chain[i]);
+        if any && !(long(i + n - 1) || long(i) || long(i + 1)) {
+            continue;
+        }
+        let (a, b) = (chain[i], chain[(i + 1) % n]);
+        let parts = ((256.0 * side(i) / total).ceil() as usize).max(4);
+        for k in 1..parts {
+            let f = k as f64 / parts as f64;
+            let place = add_scaled(a.place, sub(b.place, a.place), f);
+            let uv = [0, 1].map(|d| a.uv[d] + f * (b.uv[d] - a.uv[d]));
+            let uv = net.nearest(place, uv, 25).0;
+            out.push(Station {
+                flat: [uv[0] * size[0], uv[1] * size[1]],
+                place,
+                uv,
+            });
+        }
+    }
+    (out, any)
+}
+
+/// The nearest of a line's points to `p`: the side it is on, how far along
+/// that, and the distance.
+fn nearest_on(line: &[Point], p: Point) -> (usize, f64, f64) {
+    let mut best = (0, 0.0, f64::INFINITY);
+    for (i, w) in line.windows(2).enumerate() {
+        let (d, r) = (sub(w[1], w[0]), sub(p, w[0]));
+        let s = (dot(r, d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+        let e = add_scaled(r, d, -s);
+        let far = dot(e, e);
+        if far < best.2 {
+            best = (i, s, far);
+        }
+    }
+    (best.0, best.1, best.2.sqrt())
+}
+
+/// How far a round line through a stretch's points bulges from each of its
+/// straight sides: an eighth of the side's length times what the border
+/// turns at both its ends (the less). None beside a straight run, nor where
+/// a turn is a corner.
+fn bulges(part: &[Station]) -> Vec<f64> {
+    let n = part.len();
+    let along = |i: usize| [0, 1].map(|d| part[i + 1].flat[d] - part[i].flat[d]);
+    let mut turns = vec![0.0; n];
+    for i in 1..n - 1 {
+        let (d, e) = (along(i - 1), along(i));
+        let by = turn(d, e).atan2(d[0] * e[0] + d[1] * e[1]);
+        turns[i] = if by.abs() < BLUNT.to_radians() {
+            by
+        } else {
+            0.0
+        };
+    }
+    // What the border turns at a corner says nothing of the line beside it.
+    let common = |a: f64, b: f64| {
+        if a * b > 0.0 {
+            a.abs().min(b.abs())
+        } else {
+            0.0
+        }
+    };
+    if n > 3 {
+        turns[0] = common(turns[1], turns[2]).copysign(turns[1]);
+        turns[n - 1] = common(turns[n - 2], turns[n - 3]).copysign(turns[n - 2]);
+    }
+    (0..n - 1)
+        .map(|i| {
+            let [x, y] = along(i);
+            x.hypot(y) / 8.0 * common(turns[i], turns[i + 1])
+        })
+        .collect()
+}
+
+/// How far a curve on the surface and its stretch of the border lie apart.
+struct Gap {
+    /// At most, along the stretch's sides as at its points.
+    farthest: f64,
+    /// At the stretch's points.
+    at_points: f64,
+    /// Between them along the surface, without the way from the surface to
+    /// the mesh's flat triangles and a round line's bulge from its straight
+    /// sides.
+    sideways: f64,
+    /// Whether the surface's own distance is most of the one at the points,
+    /// where that is largest.
+    surface: bool,
+}
+
+impl Gap {
+    fn of(net: &Net, curve: &Curve, size: Flat, part: &[Station]) -> Self {
+        let samples = (24 * curve.poles.len()).max(1000);
+        let line: Vec<Point> = (0..=samples)
+            .map(|i| {
+                let q = curve.at(i as f64 / samples as f64);
+                net.at([q[0] / size[0], q[1] / size[1]])[0]
+            })
+            .collect();
+        let sides: Vec<Point> = part.iter().map(|s| s.place).collect();
+        let mut out = Self {
+            farthest: 0.0,
+            at_points: 0.0,
+            sideways: 0.0,
+            surface: false,
+        };
+        for s in part {
+            let far = nearest_on(&line, s.place).2;
+            if far > out.at_points {
+                out.at_points = far;
+                out.surface = net.nearest(s.place, s.uv, 25).1.powi(2) > 0.5 * far * far;
+            }
+        }
+        let bulges = bulges(part);
+        for p in &line {
+            let (i, f, far) = nearest_on(&sides, *p);
+            out.farthest = out.farthest.max(far);
+            if far > out.sideways {
+                let (a, b) = (part[i], part[i + 1]);
+                let place = add_scaled(a.place, sub(b.place, a.place), f);
+                let uv = [0, 1].map(|d| a.uv[d] + f * (b.uv[d] - a.uv[d]));
+                let off = net.nearest(place, uv, 25).1;
+                let sideways = (far * far - off * off).max(0.0).sqrt();
+                out.sideways = out.sideways.max(sideways - bulges[i]);
+            }
+        }
+        out.farthest = out.farthest.max(out.at_points);
+        out
+    }
+}
+
+const FAILED: &str = "no smooth curve follows the region's border; fit the surface without \
+                      trimming it, or repair the mesh's border first";
+
+/// The curves along a border.
+struct Drawn {
+    /// Each with the part of it that makes an edge.
+    curves: Vec<(Curve, f64, f64)>,
+    /// Points along them.
+    line: Vec<Flat>,
+    /// As in [`Border`].
+    farthest: f64,
+    deviation: f64,
+    miss: Miss,
+    /// Whether they leave the tolerance between the border's points where
+    /// they keep it, or nearly, at them.
+    between: bool,
+}
+
+/// The curves along the border from corner to corner, or one all the way
+/// round.
+fn follow(net: &Net, chain: &[Station], size: Flat, tolerance: f64) -> Result<Drawn, String> {
+    let mut chain = chain.to_vec();
+    let flat: Vec<Flat> = chain.iter().map(|s| s.flat).collect();
+    let found = corners(&flat);
+    if let Some(&first) = found.first() {
+        chain.rotate_left(first);
+    }
+    let found: Vec<usize> = found.iter().map(|i| i - found[0]).collect();
+    let n = chain.len();
+    let mut out = Drawn {
+        curves: Vec::new(),
+        line: Vec::new(),
+        farthest: 0.0,
+        deviation: 0.0,
+        miss: Miss::Curve,
+        between: false,
+    };
+    let mut stretch = |from: usize, to: usize, closed: bool| -> Result<Curve, String> {
+        // Up to its last point; a closed one's first is that again.
+        let part: Vec<Station> = (from..=to).map(|i| chain[i % n]).collect();
+        let fitted = &part[..part.len() - usize::from(closed)];
+        let flat: Vec<Flat> = fitted.iter().map(|s| s.flat).collect();
+        let metrics: Vec<Metric> = flat
+            .iter()
+            .map(|q| Metric::at(net, [q[0] / size[0], q[1] / size[1]], size))
+            .collect();
+        let off: Vec<f64> = fitted
+            .iter()
+            .map(|s| norm(sub(s.place, net.at(s.uv)[0])))
+            .collect();
+        let (curve, why) = smooth(&flat, &metrics, &off, closed, tolerance).ok_or(FAILED)?;
+        let gap = Gap::of(net, &curve, size, &part);
+        out.farthest = out.farthest.max(gap.farthest);
+        out.between |= gap.sideways > tolerance
+            && (gap.at_points <= tolerance || gap.sideways > 1.5 * gap.at_points);
+        let largest = gap.at_points.max(gap.sideways);
+        if largest > out.deviation {
+            out.deviation = largest;
+            out.miss = if gap.sideways > 1.5 * gap.at_points {
+                Miss::Curve
+            } else if gap.surface {
+                Miss::Surface
+            } else if why == Miss::Surface {
+                Miss::Curve
+            } else {
+                why
+            };
+        }
+        Ok(curve)
+    };
+    let mut curves = Vec::new();
+    if found.is_empty() {
+        let curve = stretch(0, n, true)?;
+        curves.push((curve.clone(), 0.0, 0.5));
+        curves.push((curve, 0.5, 1.0));
+    } else {
+        for (k, from) in found.iter().enumerate() {
+            let to = found.get(k + 1).copied().unwrap_or(n);
+            let curve = stretch(*from, to, false)?;
+            if found.len() == 1 {
+                // One corner: the way round in two edges.
+                curves.push((curve.clone(), 0.0, 0.5));
+                curves.push((curve, 0.5, 1.0));
+            } else {
+                curves.push((curve, 0.0, 1.0));
+            }
+        }
+    }
+    for (curve, from, to) in &curves {
+        let steps = 8 * curve.poles.len();
+        out.line
+            .extend((0..steps).map(|i| curve.at(from + (to - from) * i as f64 / steps as f64)));
+    }
+    if crosses_itself(&out.line, 1) {
+        return Err(
+            "the smooth curve along the region's border crosses itself; fit the surface without \
+             trimming it, or repair the mesh's border first"
+                .to_owned(),
+        );
+    }
+    out.curves = curves;
+    Ok(out)
+}
+
 /// The face of the surface within the region's outer border, and that
 /// border in the surface's parameters.
 pub(super) fn trimmed(
@@ -420,108 +678,71 @@ pub(super) fn trimmed(
     size: Flat,
     tolerance: f64,
 ) -> Result<(Border, Outline), String> {
-    const FAILED: &str = "no smooth curve follows the region's border; fit the surface without \
-                          trimming it, or repair the mesh's border first";
     // The outer border: the one round the largest area.
-    let outline = |lp: &[u32]| -> Vec<Flat> {
+    let outline = |lp: &Vec<u32>| -> Vec<Station> {
         lp.iter()
-            .map(|&v| [0, 1].map(|k| uv[v as usize][k] * size[k]))
+            .map(|&v| {
+                let (place, uv) = (points[v as usize], uv[v as usize]);
+                Station {
+                    flat: [uv[0] * size[0], uv[1] * size[1]],
+                    place,
+                    uv,
+                }
+            })
             .collect()
     };
-    let enclosed = |p: &[Flat]| -> f64 {
+    let enclosed = |p: &[Station]| -> f64 {
         (0..p.len())
-            .map(|i| 0.5 * turn(p[i], p[(i + 1) % p.len()]))
+            .map(|i| 0.5 * turn(p[i].flat, p[(i + 1) % p.len()].flat))
             .sum()
     };
-    let (outer, mut flat) = sheet
+    let mut chain = sheet
         .loops
         .iter()
-        .map(|lp| (lp, outline(lp)))
-        .max_by(|a, b| enclosed(&a.1).total_cmp(&enclosed(&b.1)))
+        .map(outline)
+        .max_by(|a, b| enclosed(a).total_cmp(&enclosed(b)))
         .ok_or("the region is closed: it has no border to trim to")?;
-    let mut outer = outer.clone();
     // Vertices on one place count once.
-    let mut last = flat[flat.len() - 1];
-    let long = size[0].max(size[1]);
-    let keep: Vec<bool> = flat
-        .iter()
-        .map(|p| {
-            let apart = (p[0] - last[0]).hypot(p[1] - last[1]) > 1e-9 * long;
-            if apart {
-                last = *p;
-            }
-            apart
-        })
-        .collect();
-    let mut kept = keep.iter();
-    flat.retain(|_| *kept.next().unwrap_or(&true));
-    let mut kept = keep.iter();
-    outer.retain(|_| *kept.next().unwrap_or(&true));
-    if flat.len() < 3 {
+    let mut last = chain[chain.len() - 1].flat;
+    let least = 1e-9 * size[0].max(size[1]);
+    chain.retain(|s| {
+        let apart = (s.flat[0] - last[0]).hypot(s.flat[1] - last[1]) > least;
+        if apart {
+            last = s.flat;
+        }
+        apart
+    });
+    if chain.len() < 3 {
         return Err(FAILED.to_owned());
     }
-    let found = corners(&flat);
-    if let Some(&first) = found.first() {
-        flat.rotate_left(first);
-        outer.rotate_left(first);
-    }
-    let found: Vec<usize> = found.iter().map(|i| i - found[0]).collect();
-    let n = flat.len();
-    let mut curves: Vec<(Curve, f64, f64)> = Vec::new();
-    let mut deviation: f64 = 0.0;
-    let mut miss = Miss::Curve;
-    let mut stretch = |from: usize, to: usize, closed: bool| -> Option<Curve> {
-        let part: Vec<Flat> = (from..to).map(|i| flat[i % n]).collect();
-        let metrics: Vec<Metric> = part
-            .iter()
-            .map(|q| Metric::at(net, [q[0] / size[0], q[1] / size[1]], size))
-            .collect();
-        let off: Vec<f64> = (from..to)
-            .map(|i| {
-                let v = outer[i % n] as usize;
-                norm(sub(points[v], net.at(uv[v])[0]))
-            })
-            .collect();
-        let (curve, largest, why) = smooth(&part, &metrics, &off, closed, tolerance)?;
-        if largest > deviation {
-            (deviation, miss) = (largest, why);
-        }
-        Some(curve)
-    };
-    if found.is_empty() {
-        for (from, to) in [(0.0, 0.5), (0.5, 1.0)] {
-            curves.push((stretch(0, n, true).ok_or(FAILED)?, from, to));
-        }
-    } else {
-        for (k, from) in found.iter().enumerate() {
-            let to = found.get(k + 1).copied().unwrap_or(n);
-            let curve = stretch(*from, to + 1, false).ok_or(FAILED)?;
-            if found.len() == 1 {
-                // One corner: the way round in two edges.
-                let again = Curve {
-                    closed: false,
-                    knots: curve.knots.clone(),
-                    poles: curve.poles.clone(),
-                };
-                curves.push((curve, 0.0, 0.5));
-                curves.push((again, 0.5, 1.0));
-            } else {
-                curves.push((curve, 0.0, 1.0));
+    // Through the border's points; where that leaves its sides, along these.
+    let mut drawn = follow(net, &chain, size, tolerance);
+    let good = drawn.as_ref().is_ok_and(|d| d.deviation <= tolerance);
+    if !good {
+        let (fine, long) = finer(&chain, net, size);
+        // Points close together that the curve misses are a rough scan's: it
+        // stays smooth.
+        let between = drawn.as_ref().is_ok_and(|d| d.between);
+        if between || long {
+            let again = follow(net, &fine, size, tolerance);
+            let better = match (&drawn, &again) {
+                (Ok(a), Ok(b)) => b.deviation < a.deviation,
+                (Err(_), Ok(_)) => true,
+                _ => false,
+            };
+            if better {
+                drawn = again;
             }
         }
     }
-    let mut drawn: Vec<Flat> = Vec::new();
-    for (curve, from, to) in &curves {
-        let steps = 8 * curve.poles.len();
-        drawn.extend((0..steps).map(|i| curve.at(from + (to - from) * i as f64 / steps as f64)));
-    }
-    if crosses_itself(&drawn, 1) {
-        return Err(
-            "the smooth curve along the region's border crosses itself; fit the surface without \
-             trimming it, or repair the mesh's border first"
-                .to_owned(),
-        );
-    }
+    let Drawn {
+        curves,
+        line: drawn,
+        farthest,
+        deviation,
+        miss,
+        ..
+    } = drawn?;
     let mut body = BoundaryBody::default();
     let count = curves.len();
     for (curve, from, _) in &curves {
@@ -551,6 +772,7 @@ pub(super) fn trimmed(
     );
     let border = Border {
         body,
+        farthest,
         deviation,
         miss,
     };
@@ -558,11 +780,23 @@ pub(super) fn trimmed(
 }
 
 impl Border {
+    /// What the trimmed border is, in words.
+    pub fn describe(&self, tolerance: f64) -> String {
+        let farthest = rounded(self.farthest);
+        let why = if self.farthest > tolerance && self.deviation <= tolerance {
+            ": it keeps the tolerance at the mesh's points; between them the mesh's \
+             straight sides cut across the curve"
+        } else {
+            ""
+        };
+        format!("Trimmed to a smooth curve within {farthest} mm of the region's border{why}")
+    }
+
     /// Why the trimmed border lies farther from the mesh's than the
     /// tolerance; None when it does not.
     pub fn beyond(&self, tolerance: f64) -> Option<String> {
         (self.deviation > tolerance).then(|| {
-            let deviation = rounded(self.deviation);
+            let farthest = rounded(self.farthest);
             let why = match self.miss {
                 Miss::Surface => "most of that is the surface's own distance from the mesh",
                 Miss::Jagged => "the mesh's border is too jagged for a smooth curve",
@@ -571,7 +805,7 @@ impl Border {
                 }
             };
             format!(
-                "the trimmed border lies up to {deviation} mm from the mesh's, more than the \
+                "the trimmed border lies up to {farthest} mm from the mesh's, more than the \
                  tolerance {tolerance} mm: {why}"
             )
         })

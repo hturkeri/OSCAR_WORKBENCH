@@ -993,3 +993,110 @@ fn a_chosen_base_does_not_double_the_sheet() {
         assert!(area < 1.15 * 1240.0, "{base:?}: {area}");
     }
 }
+
+/// A flat region of the outline, `sides` points to each of its sides in
+/// turn: triangles from its middle.
+fn fan(outline: &[[f64; 2]], sides: &[usize]) -> TriangleMesh {
+    let mut mesh = TriangleMesh::default();
+    let n = outline.len();
+    for (i, a) in outline.iter().enumerate() {
+        let (b, count) = (outline[(i + 1) % n], sides[i % sides.len()]);
+        for k in 0..count {
+            let f = k as f64 / count as f64;
+            mesh.vertices
+                .push([a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]), 0.0]);
+        }
+    }
+    let count = mesh.vertices.len() as u32;
+    let sum = outline
+        .iter()
+        .fold([0.0; 2], |s, p| [s[0] + p[0], s[1] + p[1]]);
+    mesh.vertices
+        .push([sum[0] / n as f64, sum[1] / n as f64, 0.0]);
+    for i in 0..count {
+        mesh.triangles.push([count, i, (i + 1) % count]);
+    }
+    mesh
+}
+
+/// How far the trimmed face's edges lie from the region's outer border.
+fn off_border(f: &Freeform, mesh: &TriangleMesh) -> f64 {
+    let sheet = map::Sheet::of(mesh).unwrap();
+    let points = sheet.points(mesh);
+    let lp = &sheet.loops[0];
+    let near = |p: Point| {
+        (0..lp.len())
+            .map(|i| {
+                let (a, b) = (
+                    points[lp[i] as usize],
+                    points[lp[(i + 1) % lp.len()] as usize],
+                );
+                let (d, r) = (sub(b, a), sub(p, a));
+                let s = (dot(d, r) / dot(d, d)).clamp(0.0, 1.0);
+                norm(add_scaled(r, d, -s))
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    border_points(f).into_iter().map(near).fold(0.0, f64::max)
+}
+
+/// Between the few points of a long side the trimmed border keeps to the
+/// side, and where it does not, the distance told is the true one.
+#[test]
+fn a_border_of_few_points_is_followed_between_them() {
+    let options = Options {
+        trim: true,
+        ..automatic(0.02)
+    };
+    let leaning = [[0.0, 0.0], [60.0, 0.0], [120.0, 60.0], [60.0, 60.0]];
+    let chamfered = |c: f64| {
+        [
+            [c, 0.0],
+            [80.0 - c, 0.0],
+            [80.0, c],
+            [80.0, 50.0 - c],
+            [80.0 - c, 50.0],
+            [c, 50.0],
+            [0.0, 50.0 - c],
+            [0.0, c],
+        ]
+    };
+    let round = |n: usize| -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|k| TAU * k as f64 / n as f64)
+            .map(|a| [30.0 * a.cos(), 30.0 * a.sin()])
+            .collect()
+    };
+    let grid = |sides: usize, shear: f64| {
+        let place = move |u: f64, v: f64| [60.0 * u + shear * 60.0 * v, 60.0 * v, 0.0];
+        sampled(&place, even(60, sides))
+    };
+    let mut cases: Vec<(String, TriangleMesh, Option<usize>)> = Vec::new();
+    for sides in [&[1][..], &[2], &[4], &[30, 2], &[30, 1], &[60, 3]] {
+        cases.push((format!("leaning {sides:?}"), fan(&leaning, sides), Some(4)));
+    }
+    for (cells, shear) in [(1, 3.0), (1, 1.0), (2, 3.0), (3, 3.0), (6, 3.0)] {
+        let name = format!("grid 60 by {cells}, shear {shear}");
+        cases.push((name, grid(cells, shear), Some(4)));
+    }
+    for (c, sides) in [(2.0, &[1][..]), (2.0, &[4]), (5.0, &[1]), (15.0, &[60, 3])] {
+        let name = format!("chamfered {c} {sides:?}");
+        cases.push((name, fan(&chamfered(c), sides), Some(8)));
+    }
+    // Round ones may keep to their sides or not.
+    for n in [8, 12, 16, 24, 36, 48, 72, 100] {
+        cases.push((format!("round {n}"), fan(&round(n), &[1]), None));
+    }
+    for (name, mesh, edges) in cases {
+        let f = fit_freeform(&mesh, &options).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let border = f.border.as_ref().unwrap();
+        let (told, off) = (border.farthest, off_border(&f, &mesh));
+        let count = f.boundary().unwrap().edges.len();
+        println!("{name}: {count} edges, told {told:.5}, true {off:.5}");
+        assert!(off <= told + 1e-3, "{name}: {off} told as {told}");
+        if let Some(edges) = edges {
+            assert!(told <= 0.02, "{name}: {told}");
+            assert_eq!(count, edges, "{name}");
+        }
+    }
+}
