@@ -173,6 +173,9 @@ void addLine(PrintOverlay& overlay, const std::vector<std::array<double, 3>>& po
 
 // Off the face it lies on, so the depth test keeps it in sight.
 constexpr double kLift = 0.02;
+// Before the lit and unlit bands too, which the view draws 0.05 mm off the
+// face and nearer still by their polygon offset (view/PrintOverlay.cpp).
+constexpr double kBandLift = 0.12;
 
 void addHighlight(const QJsonObject& surface, const SurfaceColors& colors, const QString& unit, PrintOverlay& overlay) {
   const char* const bands[2] = {"dark", "light"};
@@ -195,7 +198,7 @@ void addHighlight(const QJsonObject& surface, const SurfaceColors& colors, const
       const QJsonArray normals = curve.value(QStringLiteral("normals")).toArray();
       std::vector<std::array<double, 3>> line;
       for (int i = 0; 3 * i + 2 < points.size() && 3 * i + 2 < normals.size(); ++i) {
-        line.push_back(along(pointAt(points, i), pointAt(normals, i), kLift));
+        line.push_back(along(pointAt(points, i), pointAt(normals, i), kBandLift));
       }
       const std::size_t count = line.size();
       addLine(overlay, line, std::vector<QRgb>(count, colors.scale[2].rgb()));

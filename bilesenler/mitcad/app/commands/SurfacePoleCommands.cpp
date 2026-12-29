@@ -755,7 +755,7 @@ CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, con
     }
     const QJsonArray moves = joined(movesOf(*net, state));
     if (moves.isEmpty()) {
-      return Built::failure(QObject::tr("Move a control point: drag it, or pick it and type a distance."), kFace);
+      return Built::asking(QObject::tr("Move a control point: drag it, or pick it and type a distance."), kFace);
     }
     definition.insert(QStringLiteral("type"), QStringLiteral("edit_surface"));
     addMadeOn(*net, state, definition);
@@ -837,7 +837,7 @@ CommandDef rebuildCommand(const CommandContext& context) {
       return result;
     }
     if (definition.isEmpty()) {
-      return Built::failure(QObject::tr("Give the face a degree or a number of patches."), kFit[0]);
+      return Built::asking(QObject::tr("Give the face a degree or a number of patches."), kFit[0]);
     }
     definition.insert(QStringLiteral("type"), QStringLiteral("rebuild_surface"));
     definition.insert(QStringLiteral("body"), face.first().owner);

@@ -2,6 +2,10 @@
 // Face Blend (the SURFACE tab's CREATE group; commands.md "Face Blend and
 // Deform Body", app/COMMANDS.md the same): a ball rolled between two faces,
 // or two chains of faces, that need not share an edge.
+#include <algorithm>
+#include <utility>
+#include <vector>
+
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
@@ -111,7 +115,7 @@ CommandDef faceBlendCommand(const CommandContext& context) {
           .withStepMinimum(0.0, true)
           .withVisible(constant),
       listInput(kLaw, QObject::tr("Radii"),
-                {valueInput(kPosition, QObject::tr("Position"), ValueKind::Unitless, QStringLiteral("0"))
+                {valueInput(kPosition, QObject::tr("Position"), ValueKind::Unitless, QStringLiteral("0.5"))
                      .withStepMinimum(0.0)
                      .withTooltip(QObject::tr("Where along the ball's path, 0 at its start to 1 at its end")),
                  valueInput(kRadius, QObject::tr("Radius"), ValueKind::Length, QStringLiteral("5 mm"))
@@ -140,6 +144,7 @@ CommandDef faceBlendCommand(const CommandContext& context) {
   def.enabled = [&context] { return hasBodies(context); };
   def.init = [](CommandState& state, const CommandContext&) {
     if (state.rows(kLaw) >= 2) {
+      state.setText(lawKey(0, kPosition), QStringLiteral("0"));
       state.setText(lawKey(1, kPosition), QStringLiteral("1"));
     }
   };
@@ -155,20 +160,24 @@ CommandDef faceBlendCommand(const CommandContext& context) {
     }
     QJsonObject definition{{QStringLiteral("type"), QStringLiteral("face_blend")}, {kFirst, first}, {kSecond, second}};
     if (state.choice(kSize) == kLaw) {
-      QJsonArray law;
-      double before = -1.0;
+      // In the order of their positions, as the feature has them: a row is
+      // added below the others wherever it lies.
+      std::vector<std::pair<double, QString>> radii;
       for (int i = 0; i < state.rows(kLaw); ++i) {
         const double position = state.value(lawKey(i, kPosition));
         if (!(position >= 0.0 && position <= 1.0)) {
           return Built::failure(QObject::tr("Radius %1: the position must be from 0 to 1.").arg(i + 1),
                                 lawKey(i, kPosition));
         }
-        if (position <= before) {
-          return Built::failure(QObject::tr("Radius %1: the positions must rise from row to row.").arg(i + 1),
-                                lawKey(i, kPosition));
+        if (std::any_of(radii.begin(), radii.end(), [position](const auto& other) { return other.first == position; })) {
+          return Built::failure(QObject::tr("Position %1 is given twice.").arg(number(position)), lawKey(i, kPosition));
         }
-        before = position;
-        law.append(QJsonObject{{kPosition, position}, {kRadius, state.expression(lawKey(i, kRadius))}});
+        radii.emplace_back(position, state.expression(lawKey(i, kRadius)));
+      }
+      std::sort(radii.begin(), radii.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      QJsonArray law;
+      for (const auto& [position, radius] : radii) {
+        law.append(QJsonObject{{kPosition, position}, {kRadius, radius}});
       }
       definition.insert(kLaw, law);
       if (state.checked(kSmooth)) {

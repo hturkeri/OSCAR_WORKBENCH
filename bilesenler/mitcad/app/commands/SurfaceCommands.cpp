@@ -2876,8 +2876,7 @@ CommandDef matchSurfaceCommand(const CommandContext& context) {
       checkInput(kMatchPart, QObject::tr("Match a Part"), false)
           .withTooltip(QObject::tr("Match only a part of the face's edges; the rest goes back to where it was")),
       valueInput(kMatchStart, QObject::tr("Start (%)"), ValueKind::Unitless, QStringLiteral("25"))
-          .withTooltip(QObject::tr("Where the matched part starts. 0 % is the end of the edges from which they run with the face "
-                                  "on their left, seen from the front of the face"))
+          .withTooltip(QObject::tr("Where the matched part starts, from the end that has the face on the left of its edges"))
           .withVisible(part),
       valueInput(kMatchEnd, QObject::tr("End (%)"), ValueKind::Unitless, QStringLiteral("75"))
           .withTooltip(QObject::tr("Where the matched part ends, counted from the same end as Start"))
@@ -2886,8 +2885,7 @@ CommandDef matchSurfaceCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("On: the part meets the target's edges between other places"))
           .withVisible(part),
       valueInput(kMatchTargetStart, QObject::tr("Target Start (%)"), ValueKind::Unitless, QStringLiteral("0"))
-          .withTooltip(QObject::tr("Where the part met starts. 0 % is the end of the target's edges that lies nearer the 0 % end "
-                                  "of the face's edges"))
+          .withTooltip(QObject::tr("Where the part met starts, from the end nearer the 0 % end of the face's edges"))
           .withVisible(targetPart),
       valueInput(kMatchTargetEnd, QObject::tr("Target End (%)"), ValueKind::Unitless, QStringLiteral("100"))
           .withTooltip(QObject::tr("Where the part met ends, counted from the same end as Target Start"))

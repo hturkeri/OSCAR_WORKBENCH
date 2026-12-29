@@ -909,6 +909,13 @@ const Choices kFitControls = {
     {QStringLiteral("simple"), QStringLiteral("Up to 12, Flat Regions")},
 };
 
+// Their labels for the catalogues (mitcad#2737).
+[[maybe_unused]] const char* const kFitChoiceNames[] = {
+    QT_TRANSLATE_NOOP("Choice", "Chosen"),       QT_TRANSLATE_NOOP("Choice", "Chosen, Refined"),
+    QT_TRANSLATE_NOOP("Choice", "Up to 12, Flat Regions"),
+    QT_TRANSLATE_NOOP("Choice", "Mean Plane"),   QT_TRANSLATE_NOOP("Choice", "Its Triangles"),
+};
+
 const Choices kFitBases = {
     {QStringLiteral("auto"), QStringLiteral("Auto")},         {QStringLiteral("plane"), QStringLiteral("Mean Plane")},
     {QStringLiteral("cylinder"), QStringLiteral("Cylinder")}, {QStringLiteral("cone"), QStringLiteral("Cone")},

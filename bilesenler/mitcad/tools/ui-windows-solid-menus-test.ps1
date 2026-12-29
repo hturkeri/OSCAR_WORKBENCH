@@ -62,7 +62,7 @@ $assemble = ('New Component | Replace Component...' +
 $menus = [ordered]@{
   'SOLID/MODIFY' = 'Press Pull | Fillet | Chamfer | Router Edge | Shell | Draft' +
     ' | - | Offset Face | Move Face | Replace Face | Fill Cavity | Split Face | Delete Face' +
-    ' | - | Combine | Split Body | Panelize | Scale | Convert Mesh' +
+    ' | - | Combine | Split Body | Panelize | Scale | Convert Mesh | Make Parametric' +
     ' | Mesh > [Mesh Section | Repair Mesh | Decimate Mesh | Remove Region | Segment Mesh | Fit Surface' +
     ' | Smooth Mesh | Combine Meshes | Offset Mesh | Align Mesh | Plane Cut]' +
     ' | - | Move/Copy | Clone Body | Align' +

@@ -60,8 +60,7 @@ QVector<InputDef> networkBorderInputs() {
                      {QStringLiteral("g1"), QStringLiteral("G1 (tangent)")},
                      {QStringLiteral("g2"), QStringLiteral("G2 (curvature)")}},
                     kG0)
-            .withTooltip(QObject::tr("How the surface meets the face beside this curve, or the plane of its sketch "
-                                     "(G1); the curves that cross it must leave it along that face"))
+            .withTooltip(QObject::tr("How the surface meets the face beside this curve, or the plane of its sketch (G1)"))
             .withVisible([border](const CommandState& state) { return border.pick(state) != nullptr; }));
     inputs.append(selectionInput(border.input(kFaceField), QObject::tr("Face Beside"), SelectKind::Face, 0, 1)
                       .withTooltip(QObject::tr("For an edge between two faces: the face the surface continues"))

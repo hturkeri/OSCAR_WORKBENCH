@@ -121,6 +121,26 @@ wait-idle 60
 key escape
 wait-log '^Command Zebra cancelled' 20
 wait-idle 60
+
+# --- 6. Highlight Lines turned by 30 degrees, kept, and kept again as opened:
+# the script's caller looks at the angle in the saved file.
+mark
+command inspect.highlight_lines
+wait-log '^Command Highlight Lines started' 20
+wait-idle 60
+type-in '^Panel Highlight Lines input angle at ' '30 deg'
+wait-idle 60
+mark
+button '^OK$'
+wait-log '^Kept Highlight Lines as Highlight1' 30
+wait-idle 60
+mark
+dblclick-logged '^Browser Root/Analysis/Highlight1 at '
+wait-log '^Editing analysis Highlight1 with Highlight Lines' 20
+wait-log '^Inspect Highlight Lines: ' 60
+wait-idle 60
+button '^OK$'
+wait-idle 60
 mark
 command file.save
 wait-log 'Saved .*surface-part[.]mitcad' 30

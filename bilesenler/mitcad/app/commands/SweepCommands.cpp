@@ -595,8 +595,7 @@ QVector<InputDef> endInputs(bool last) {
       // Smooth at a chain of edges: the face beside the edges to continue;
       // none, each edge's one face (LoftEnds.cpp).
       selectionInput(endKey(last, "face"), QObject::tr("Face"), SelectKind::Face, 0, 1)
-          .withTooltip(QObject::tr("The face the section lies on, to leave at right angles, or the face beside "
-                                   "the edges to continue; none: the section's own"))
+          .withTooltip(QObject::tr("The face to leave at right angles, or the one beside the edges to continue; none: its own"))
           .withVisible([last](const CommandState& state) {
             return endCondition(state, last) == kPerpendicular || loftEndContinuesEdges(state, last);
           }),

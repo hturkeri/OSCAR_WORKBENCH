@@ -114,7 +114,7 @@ QJsonObject pullOf(const CommandState& state, Built& error) {
   for (int i = 0; i < state.rows(kPoints); ++i) {
     const CommandState row = state.row(kPoints, i);
     if (row.items(kPoint).isEmpty()) {
-      error = Built::failure(QObject::tr("Select the point %1 pulls.").arg(i + 1), rowKey(kPoints, i, kPoint));
+      error = Built::asking(QObject::tr("Select the point %1 pulls.").arg(i + 1), rowKey(kPoints, i, kPoint));
       return {};
     }
     const QJsonArray offset = lengths(state, kPoints, i, kOffsets);
@@ -135,7 +135,7 @@ QJsonObject pullOf(const CommandState& state, Built& error) {
     points.append(point);
   }
   if (points.isEmpty()) {
-    error = Built::failure(QObject::tr("Add a point to pull."), kPoints);
+    error = Built::asking(QObject::tr("Add a point to pull."), kPoints);
     return {};
   }
   return {{QStringLiteral("type"), kPull}, {kPoints, points}};
@@ -145,13 +145,13 @@ QJsonObject pullOf(const CommandState& state, Built& error) {
 QJsonObject alongOf(const CommandState& state, Built& error) {
   const QString type = state.choice(kShape);
   if (state.items(kAxis).isEmpty()) {
-    error = Built::failure(QObject::tr("Select the axis the body is deformed along."), kAxis);
+    error = Built::asking(QObject::tr("Select the axis the body is deformed along."), kAxis);
     return {};
   }
   QJsonObject shape{{QStringLiteral("type"), type}, {kAxis, axisReference(state.items(kAxis).first())}};
   if (type == kBend) {
     if (state.items(kToward).isEmpty()) {
-      error = Built::failure(QObject::tr("Select the direction the body bends toward."), kToward);
+      error = Built::asking(QObject::tr("Select the direction the body bends toward."), kToward);
       return {};
     }
     shape.insert(kToward, state.items(kToward).first().reference());
@@ -197,8 +197,8 @@ CommandDef deformBodyCommand(const CommandContext& context) {
                  offsetInput(0, QObject::tr("X Distance")), offsetInput(1, QObject::tr("Y Distance")),
                  offsetInput(2, QObject::tr("Z Distance")),
                  checkInput(kExact, QObject::tr("Set Total Distance"), false)
-                     .withTooltip(QObject::tr("Moves the point this far in the direction of the three distances; "
-                                              "it may be an expression with parameters")),
+                     .withTooltip(QObject::tr("Moves the point this far along the three distances; it may be an "
+                                              "expression")),
                  valueInput(kDistance, QObject::tr("Total Distance"), ValueKind::Length, QStringLiteral("5 mm"))
                      .withVisible([](const CommandState& row) { return row.checked(kExact); }),
                  valueInput(kRadius, QObject::tr("Radius"), ValueKind::Length, QStringLiteral("20 mm"))
@@ -212,13 +212,12 @@ CommandDef deformBodyCommand(const CommandContext& context) {
                 QObject::tr("Add Point"), QObject::tr("Point %1"))
           .withVisible([](const CommandState& state) { return isShape(state, kPull); }),
       selectionInput(kAxis, QObject::tr("Axis"), kLineKinds | SelectKind::Face, 1, 1)
-          .withTooltip(QObject::tr("The deformation runs along it: an axis, a straight or circular edge, a sketch "
-                                   "line or a cylindrical face"))
+          .withTooltip(QObject::tr("An axis, a straight or circular edge, a sketch line or a cylindrical face to deform "
+                                   "along"))
           .withAccepts(isAxial)
           .withVisible(along),
       selectionInput(kToward, QObject::tr("Toward"), kLineKinds, 1, 1)
-          .withTooltip(QObject::tr("The direction the body bends to: an axis, a straight edge or a sketch line; a "
-                                   "negative angle bends it the other way"))
+          .withTooltip(QObject::tr("An axis, a straight edge or a sketch line to bend toward; a negative angle bends away"))
           .withAccepts(isStraightLine)
           .withVisible([](const CommandState& state) { return isShape(state, kBend); }),
       valueInput(kAngle, QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("30 deg"))
@@ -229,8 +228,8 @@ CommandDef deformBodyCommand(const CommandContext& context) {
                                    "it was"))
           .withVisible([](const CommandState& state) { return isShape(state, kTaper) || isShape(state, kStretch); }),
       checkInput(kLimited, QObject::tr("Limit the Range"), false)
-          .withTooltip(QObject::tr("Deforms a part along the axis only; what lies before it stays, what lies behind "
-                                   "it moves as its end does"))
+          .withTooltip(QObject::tr("Deforms only this part; what lies before it stays, what lies behind moves with its "
+                                   "end"))
           .withVisible(along),
       valueInput(kFrom, QObject::tr("From"), ValueKind::Length, QStringLiteral("0 mm"))
           .withTooltip(QObject::tr("Along the axis, from its point"))
