@@ -849,6 +849,24 @@ fn long_strips_keep_their_corners() {
     }
 }
 
+/// Unrolled, a tube slit along a helix is a leaning strip: two of its corners
+/// turn by 44 degrees or by 13 only.
+#[test]
+fn leaning_strips_keep_their_blunt_corners() {
+    for (turn, shift) in [(350.0, 180.0), (350.0, 720.0)] {
+        let mesh = sampled(&slit_tube(turn, shift), even(89, 60));
+        let options = Options {
+            trim: true,
+            ..automatic(0.02)
+        };
+        let f = fit_freeform(&mesh, &options).unwrap();
+        let deviation = f.border.as_ref().unwrap().deviation;
+        println!("slit leaning by {shift}: border {deviation:.5}");
+        assert!(deviation <= 0.02, "{shift}: {deviation}");
+        assert_eq!(f.boundary().unwrap().edges.len(), 4, "{shift}");
+    }
+}
+
 /// A border's miss is put down to teeth only where it has them.
 #[test]
 fn only_a_jagged_border_is_called_so() {

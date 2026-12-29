@@ -255,6 +255,9 @@ fn corners(points: &[Flat]) -> Vec<usize> {
         d.min(total - d)
     };
     let sharp = 45f64.to_radians();
+    // From one vertex to the next a blunt corner stands out as well: the
+    // obtuse ones of a leaning strip.
+    let mut least_turn = 12f64.to_radians();
     let mut out: Vec<usize> = Vec::new();
     let mut short = 0.8 * total / n as f64;
     while short < reach {
@@ -271,16 +274,16 @@ fn corners(points: &[Flat]) -> Vec<usize> {
                     break;
                 }
                 let t = sense * turns[j];
-                if t < -0.5 * sharp {
+                if t < -0.25 * turns[i].abs() {
                     return false;
                 }
-                if t >= sharp && apart(i, j) > short {
+                if t >= 0.5 * turns[i].abs() && apart(i, j) > short {
                     // The next corner; a round border turns all along.
-                    return least < 0.5 * turns[i].abs() || turns[i].abs() > 1.3 * sharp;
+                    return least < 0.25 * turns[i].abs() || turns[i].abs() > 1.3 * sharp;
                 }
                 least = least.min(t.abs());
             }
-            least < 0.5 * turns[i].abs()
+            least < 0.25 * turns[i].abs()
         };
         for i in 0..n {
             let size = turns[i].abs();
@@ -299,7 +302,7 @@ fn corners(points: &[Flat]) -> Vec<usize> {
                 }
                 true
             };
-            if size >= sharp
+            if size >= least_turn
                 && out.iter().all(|&j| apart(i, j) > short)
                 && leads(1)
                 && leads(n - 1)
@@ -310,6 +313,7 @@ fn corners(points: &[Flat]) -> Vec<usize> {
             }
         }
         short *= 1.6;
+        least_turn = sharp;
     }
     let turns = turning(reach);
     let mut order: Vec<usize> = (0..n).collect();
