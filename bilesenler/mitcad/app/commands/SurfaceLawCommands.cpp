@@ -89,6 +89,10 @@ Selection faceItems(const QJsonObject& of, const CommandContext& context) {
   return item.isValid() ? Selection{item} : Selection{};
 }
 
+// Where a row added to a law starts: between the two ends the law starts
+// with, not on one of them.
+const QString kNewRowAt = QStringLiteral("0.5");
+
 } // namespace
 
 QVector<InputDef> lawInputs(const QString& prefix, const QString& label, const QString& valueLabel, ValueKind kind,
@@ -96,7 +100,7 @@ QVector<InputDef> lawInputs(const QString& prefix, const QString& label, const Q
                             const std::function<bool(const CommandState&)>& shown) {
   return {
       listInput(pointsOf(prefix), label,
-                {valueInput(kAt, QObject::tr("Position"), ValueKind::Unitless, QStringLiteral("0"))
+                {valueInput(kAt, QObject::tr("Position"), ValueKind::Unitless, kNewRowAt)
                      .withStepMinimum(0.0)
                      .withTooltip(positionTip),
                  valueInput(kValue, valueLabel, kind, defaultText)},
@@ -109,8 +113,10 @@ QVector<InputDef> lawInputs(const QString& prefix, const QString& label, const Q
 
 void startLaw(CommandState& state, const QString& prefix) {
   const QString list = pointsOf(prefix);
+  const QString first = CommandState::rowKey(list, 0, kAt);
   const QString second = CommandState::rowKey(list, 1, kAt);
-  if (state.rows(list) == 2 && state.text(second) == state.text(CommandState::rowKey(list, 0, kAt))) {
+  if (state.rows(list) == 2 && state.text(second) == state.text(first)) {
+    state.setText(first, QStringLiteral("0"));
     state.setText(second, QStringLiteral("1"));
   }
 }
@@ -387,7 +393,7 @@ bool addChain(QJsonObject& definition, const CommandState& state, const CommandC
               const QString& missing, Built& error) {
   const Selection& items = state.items(id);
   if (items.isEmpty()) {
-    error = Built::failure(missing, id);
+    error = Built::asking(missing, id);
     return false;
   }
   // Curves of a planar or a 3D sketch have the same form here.
@@ -396,7 +402,7 @@ bool addChain(QJsonObject& definition, const CommandState& state, const CommandC
                                    : edgePathOf(items, false, error, id, context);
   if (!path.isObject()) {
     if (error.error.isEmpty()) {
-      error = Built::failure(missing, id);
+      error = Built::asking(missing, id);
     }
     return false;
   }
@@ -433,7 +439,8 @@ CommandDef sectionSurfaceCommand(const CommandContext& context) {
     return selectionInput(id, label, SelectKind::SketchCurve | SelectKind::Edge, 0, 0)
         .withTooltip(tip)
         .withoutMeshes()
-        .withFreeEdges();
+        .withFreeEdges()
+        .withEmptyText(QObject::tr("None"));
   };
   const auto arcs = isChoice(kShape, kArc);
   const auto conics = isChoice(kShape, kConic);

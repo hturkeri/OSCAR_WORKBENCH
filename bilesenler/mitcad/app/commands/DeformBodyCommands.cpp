@@ -114,7 +114,7 @@ QJsonObject pullOf(const CommandState& state, Built& error) {
   for (int i = 0; i < state.rows(kPoints); ++i) {
     const CommandState row = state.row(kPoints, i);
     if (row.items(kPoint).isEmpty()) {
-      error = Built::failure(QObject::tr("Select the point %1 pulls.").arg(i + 1), rowKey(kPoints, i, kPoint));
+      error = Built::asking(QObject::tr("Select the point %1 pulls.").arg(i + 1), rowKey(kPoints, i, kPoint));
       return {};
     }
     const QJsonArray offset = lengths(state, kPoints, i, kOffsets);
@@ -135,7 +135,7 @@ QJsonObject pullOf(const CommandState& state, Built& error) {
     points.append(point);
   }
   if (points.isEmpty()) {
-    error = Built::failure(QObject::tr("Add a point to pull."), kPoints);
+    error = Built::asking(QObject::tr("Add a point to pull."), kPoints);
     return {};
   }
   return {{QStringLiteral("type"), kPull}, {kPoints, points}};
@@ -145,13 +145,13 @@ QJsonObject pullOf(const CommandState& state, Built& error) {
 QJsonObject alongOf(const CommandState& state, Built& error) {
   const QString type = state.choice(kShape);
   if (state.items(kAxis).isEmpty()) {
-    error = Built::failure(QObject::tr("Select the axis the body is deformed along."), kAxis);
+    error = Built::asking(QObject::tr("Select the axis the body is deformed along."), kAxis);
     return {};
   }
   QJsonObject shape{{QStringLiteral("type"), type}, {kAxis, axisReference(state.items(kAxis).first())}};
   if (type == kBend) {
     if (state.items(kToward).isEmpty()) {
-      error = Built::failure(QObject::tr("Select the direction the body bends toward."), kToward);
+      error = Built::asking(QObject::tr("Select the direction the body bends toward."), kToward);
       return {};
     }
     shape.insert(kToward, state.items(kToward).first().reference());
