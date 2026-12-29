@@ -55,12 +55,14 @@ struct Sample {
 // One face's triangles halved until the distance is resolved.
 class FaceSamples {
 public:
-  FaceSamples(const detail::MeshedFace& face, const detail::NearestOnFaces& reference)
+  FaceSamples(const detail::MeshedFace& face, const detail::NearestOnFaces& reference, double spacing)
       : m_face(face), m_reference(reference) {
     for (const gp_Pnt2d& uv : face.uv) {
       m_samples.push_back(measured(uv));
     }
-    m_pending = face.triangles;
+    for (const std::array<int, 3>& t : face.triangles) {
+      slice(t, spacing);
+    }
   }
 
   Sample measured(const gp_Pnt2d& uv) const {
@@ -131,6 +133,70 @@ public:
 
 private:
   const Sample& at(int i) const { return m_samples[static_cast<std::size_t>(i)]; }
+
+  // The points that part a side into pieces no longer than the spacing,
+  // its ends too, from `from` on.
+  std::vector<int> along(int from, int to, double spacing) {
+    const std::pair<int, int> key = std::minmax(from, to);
+    std::vector<int>& row = m_rows[key];
+    if (row.empty()) {
+      const Sample a = at(key.first);
+      const Sample b = at(key.second);
+      constexpr double kMostParts = 100.0;
+      const int parts =
+          static_cast<int>(std::clamp(std::ceil(a.point.Distance(b.point) / spacing), 1.0, kMostParts));
+      row.push_back(key.first);
+      for (int i = 1; i < parts; ++i) {
+        const double share = static_cast<double>(i) / parts;
+        m_samples.push_back(measured(gp_Pnt2d(a.uv.XY() * (1.0 - share) + b.uv.XY() * share)));
+        row.push_back(static_cast<int>(m_samples.size()) - 1);
+      }
+      row.push_back(key.second);
+    }
+    std::vector<int> out = row;
+    if (from != key.first) {
+      std::reverse(out.begin(), out.end());
+    }
+    return out;
+  }
+
+  // A triangle to start from. One with two long sides and a short one (a
+  // strip along a round wall) is cut across into slices: halving its sides
+  // again and again would make them ever narrower too.
+  void slice(const std::array<int, 3>& t, double spacing) {
+    constexpr double kLong = 4.0;
+    std::array<double, 3> lengths{};
+    for (std::size_t k = 0; k < 3; ++k) {
+      lengths[k] = at(t[k]).point.Distance(at(t[(k + 1) % 3]).point);
+    }
+    const auto k = static_cast<std::size_t>(std::min_element(lengths.begin(), lengths.end()) - lengths.begin());
+    const double other = std::min(lengths[(k + 1) % 3], lengths[(k + 2) % 3]);
+    if (!(other > kLong * std::max(lengths[k], 0.5 * spacing)) || lengths[k] < 1e-6 * spacing) {
+      m_pending.push_back(t);
+      return;
+    }
+    // From the short side a b to the corner c.
+    const std::vector<int> left = along(t[k], t[(k + 2) % 3], spacing);
+    const std::vector<int> right = along(t[(k + 1) % 3], t[(k + 2) % 3], spacing);
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (i + 1 < left.size() || j + 1 < right.size()) {
+      const bool on_left =
+          j + 1 >= right.size() ||
+          (i + 1 < left.size() && (i + 1) * (right.size() - 1) <= (j + 1) * (left.size() - 1));
+      if (on_left) {
+        if (left[i + 1] != right[j]) {
+          m_pending.push_back({left[i], right[j], left[i + 1]});
+        }
+        ++i;
+      } else {
+        if (right[j + 1] != left[i]) {
+          m_pending.push_back({left[i], right[j], right[j + 1]});
+        }
+        ++j;
+      }
+    }
+  }
 
   // Whether the triangle is far narrower than its longest side, in space or
   // on the surface at its middle (beside a pole one may be without the
@@ -230,6 +296,7 @@ private:
   std::vector<std::array<int, 3>> m_pending;
   std::vector<std::array<int, 3>> m_kept;
   std::map<std::pair<int, int>, int> m_middles;
+  std::map<std::pair<int, int>, std::vector<int>> m_rows;
 };
 
 // A place on a measured face with what is made as large as possible there.
@@ -461,14 +528,15 @@ SurfaceDeviation surface_deviation(const Shape& body, const std::vector<int>& fa
   sampled.reserve(meshed.size());
   for (const detail::MeshedFace& face : meshed) {
     throw_if_cancelled();
-    sampled.emplace_back(face, nearest);
+    sampled.emplace_back(face, nearest, out.spacing);
   }
   // The points there would be after another round, its triangles halved and
-  // measured: three middles a triangle at most, and three of each quarter.
+  // measured: the middles of the three sides within each and of the six
+  // halves of its own sides, those shared with a neighbour.
   const auto next_total = [&sampled] {
     std::size_t count = 0;
     for (const FaceSamples& face : sampled) {
-      count += face.samples().size() + 9 * face.pending();
+      count += face.samples().size() + 6 * face.pending();
     }
     return count;
   };
