@@ -19,6 +19,7 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRep_Tool.hxx>
 #include <Geom2d_Curve.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -43,6 +44,8 @@ namespace mitcad::geometry {
 namespace {
 
 constexpr double kSameWay = 1.0e-9;
+// Strips are joined where they lie no farther apart than this (mm).
+constexpr double kMeet = 1.0e-4;
 
 // An edge as its chain runs along it, measured by its length, and the
 // directions the strip leaves it in.
@@ -146,7 +149,7 @@ struct Meeting {
   gp_Pnt target;      // where the last line ends
   gp_Vec slope;       // past the end: the far border's direction there, per mm outwards
   // Where the two borders pass each other in space, what is left to the
-  // place between them; fades within the zone.
+  // place between them; fades within the zone, before the edge's other end.
   gp_Vec rest;
 };
 
@@ -517,10 +520,10 @@ public:
       at.push_back(foot(m_length));
     }
     if (m_first.reach > 0.0) {
-      at.push_back(m_first.reach);
+      at.push_back(rest_reach(m_first));
     }
     if (m_last.reach > 0.0) {
-      at.push_back(m_length - m_last.reach);
+      at.push_back(m_length - rest_reach(m_last));
     }
     return at;
   }
@@ -536,15 +539,19 @@ public:
       point = lawful(m_spec, m_chain, m_link, std::clamp(there, 0.0, m_length), m_side);
     }
     if (m_first.reach > 0.0) {
-      point.Translate(m_first.rest * fading(s, m_first.reach));
+      point.Translate(m_first.rest * fading(s, rest_reach(m_first)));
     }
     if (m_last.reach > 0.0) {
-      point.Translate(m_last.rest * fading(m_length - s, m_last.reach));
+      point.Translate(m_last.rest * fading(m_length - s, rest_reach(m_last)));
     }
     return point;
   }
 
 private:
+  // How far from its end a corner's rest is felt: nothing of it is left at
+  // the edge's other end, where the next corner has its own.
+  double rest_reach(const Meeting& meeting) const { return std::min(meeting.reach, m_length); }
+
   // Past the edge's end: on as the border ran, bent to the corner's point.
   static gp_Pnt past(const Meeting& meeting, const gp_Pnt& end, double by) {
     const double x = by / meeting.shift;
@@ -626,6 +633,25 @@ occ::handle<Geom_BSplineSurface> strip(const RuledSpec& spec, const RailChain& c
   return made;
 }
 
+// Refuses strips that would lie open along the line they share at a
+// corner: both are straight there, so their ends tell.
+void check_meeting(const Geom_BSplineSurface& before, const Geom_BSplineSurface& after) {
+  double u1 = 0, u2 = 0, v1 = 0, v2 = 0;
+  before.Bounds(u1, u2, v1, v2);
+  const double end = u2;
+  after.Bounds(u1, u2, v1, v2);
+  for (const double v : {v1, v2}) {
+    const gp_Pnt p = before.Value(end, v);
+    const double gap = p.Distance(after.Value(u1, v));
+    if (!(gap <= kMeet)) {
+      const std::string text = "ruled surface: the strips do not meet at a corner with these widths and angles; use "
+                               "round corners, or change the width or the angle there";
+      throw std::invalid_argument(
+          placed_error(text, text + "; they stay " + std::to_string(gap) + " mm apart", {point_place(p)}));
+    }
+  }
+}
+
 // Where along an edge a law in proportion bends.
 std::vector<double> bends(const RuledSpec& spec, const RailChain& chain, const Link& link, const FarBorder& border) {
   const double length = link.rail->length();
@@ -697,6 +723,7 @@ ShapePtr detail::law_extension(const Shape& body, const RuledSpec& spec) {
         chain.links.front().halved =
             std::min(end.tangent.Dot(begin.tangent), end.normal.Dot(begin.normal)) < 1.0 - kSameWay;
       }
+      std::vector<std::size_t> mitred; // the edges whose end is a mitre
       for (std::size_t i = 0; (count > 1 || chain.links.front().halved) && i + (chain.closed ? 0 : 1) < count; ++i) {
         Link& before = chain.links[i];
         Link& after = chain.links[(i + 1) % count];
@@ -712,6 +739,7 @@ ShapePtr detail::law_extension(const Shape& body, const RuledSpec& spec) {
         if (cosine > 1.0 - kSameWay || spec.corners == RuledCorners::Mitre) {
           const double width = law_at(spec.distance_law, spec.distance, share);
           mitre(spec, chain, before, end, d1, after, begin, d2, width, 1.0);
+          mitred.push_back(i);
           if (spec.both_sides) {
             mitre(spec, chain, before, end, d1.Reversed(), after, begin, d2.Reversed(), width, -1.0);
           }
@@ -738,7 +766,10 @@ ShapePtr detail::law_extension(const Shape& body, const RuledSpec& spec) {
           }
         }
       }
-      for (const Link& link : chain.links) {
+      // Each side's strips at both ends of its edges.
+      std::vector<std::array<std::array<occ::handle<Geom_BSplineSurface>, 2>, 2>> ends(count);
+      for (std::size_t i = 0; i < count; ++i) {
+        const Link& link = chain.links[i];
         // A free edge has no name: the strip is named after its face.
         const std::string& edge = copy->edge_name(link.edge);
         const std::string& source = edge.empty() ? detail::primary_name(*copy, link.face) : edge;
@@ -749,8 +780,20 @@ ShapePtr detail::law_extension(const Shape& body, const RuledSpec& spec) {
           const FarBorder border(spec, chain, link, side);
           const std::vector<double> at = bends(spec, chain, link, border);
           for (std::size_t k = 0; k + 1 < at.size(); ++k) {
-            faces.emplace_back(detail::whole_face(strip(spec, chain, link, border, at[k], at[k + 1]), "ruled surface"),
+            const occ::handle<Geom_BSplineSurface> made = strip(spec, chain, link, border, at[k], at[k + 1]);
+            if (k == 0) {
+              ends[i][of_side(side)][0] = made;
+            }
+            ends[i][of_side(side)][1] = made;
+            faces.emplace_back(detail::whole_face(made, "ruled surface"),
                                face_name(spec.feature, side > 0.0 ? "ruled" : "opposite", source));
+          }
+        }
+      }
+      for (const std::size_t i : mitred) {
+        for (const std::size_t side : {0, 1}) {
+          if (!ends[i][side][1].IsNull()) {
+            check_meeting(*ends[i][side][1], *ends[(i + 1) % count][side][0]);
           }
         }
       }
