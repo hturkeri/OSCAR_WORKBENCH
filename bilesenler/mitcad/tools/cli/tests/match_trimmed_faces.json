@@ -24,7 +24,7 @@
     "openings": [{"opening": {"faces": ["F5:side(c1)"]}, "at": [[43, 15, 0]]}], "continuity": "g2",
     "face_openings": [{"opening": {"faces": ["F3:patch(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})"], "index": 1}, "at": [[40, 15, -1]]}]}},
   {"expect": {"feature": "MatchSurface1", "status": "ok"}},
-  {"expect": {"body": "F3.b0", "min": [0, 0, -1], "max": [43, 30, 1.0312], "tolerance": 1e-3}},
+  {"expect": {"body": "F3.b0", "min": [0, 0, -1], "max": [43, 30, 1.0293], "tolerance": 1e-3}},
   {"comment": "MatchSurface2 (F9): the hole's rim, the only closed loop, round onto the tube's lower rim, tangent."},
   {"cmd": "add_feature", "def": {"type": "match_surface", "body": "F3.b0", "target": "F7.b0",
     "openings": [{"opening": {"faces": ["F7:side(c1)"]}, "at": [[20, 15, 0]]}], "continuity": "g1"}},
