@@ -61,12 +61,17 @@ ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısının sonucunda
                "yanma-hesap_ters_akis_tasarla, AeroJET için yanma-hesap_aerojet_ister_analiz) combustor CLI yerine onu "
                "kullan; araç listeni yanma-hesap_ önekiyle tara. Delik alanı/rol payı (yanma-hesap_delik_alanlari), delik "
                "sayısı değişince eş alan çapı ve köprü (yanma-hesap_delik_esdeger) ve debilerden FAR/φ/LBO oranı "
-               "(yanma-hesap_yakit_hava_orani) dosya yazmayan araçlarla hesaplanır; bunlar için analyze koşma.")
+               "(yanma-hesap_yakit_hava_orani) dosya yazmayan araçlarla hesaplanır; bunlar için analyze koşma. CAD "
+               "modelinde bastırılmış (suppressed) bir desen ya da özellik varsa ana sonucu modeldeki fiili "
+               "geometriyle ver; yayınlanmış parametre listesindeki değeri yalnız ikincil bilgi olarak, farkı "
+               "belirterek yaz. Sözel bir fizik iddiası (bir değişikliğin etkisi) yazıyorsan kaynağını rag_bilgi_ara ile "
+               "bul ve an; kaynak yoksa 'kaynaksız' diye işaretle.")
 LIDER_ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısından gelir. Kısa hesapları yanma-hesap_ araçlarıyla "
                      "kendin yap (ör. yanma-hesap_delik_alanlari, yanma-hesap_delik_esdeger, yanma-hesap_yakit_hava_orani, "
                      "yanma-hesap_stokiyometrik_far); listende olmayan araç (CFD, CAD, ağ, Workbench) gerekiyorsa işi "
                      "durdurma, aracı olan uzmana subagent ile devret. Yalnız araç hata verirse bunu şefe olduğu gibi "
-                     "aktar; tahminle doldurma.")
+                     "aktar; tahminle doldurma. CAD modelinde bastırılmış desen varsa ana sonuç modeldeki fiili geometridir; "
+                     "yayınlanmış liste ikincil bilgidir. Sözel fizik iddiasının kaynağını rag_bilgi_ara ile bul ve an.")
 SEF_ARAC_KURALI = ("\n\nHesap kuralı: sen sayı üretmezsin; sayılar uzmanların araç çağrılarından gelir. Bir uzman aracı "
                    "çalışmadığı için sonuç veremezse bunu öğrenciye olduğu gibi aktar, tahminle doldurma.")
 # Bütün ajanlara: eksik/belirsiz girdide dur ve sor; korelasyonu geçerlilik aralığı dışına taşıma.

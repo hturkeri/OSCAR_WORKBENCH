@@ -23,8 +23,10 @@ class DelikOranAraclari(unittest.TestCase):
 
     def test_r02_il4_dahil(self):
         r = A.delik_alanlari("R02", bastirilmis_dahil=True)
-        self.assertAlmostEqual(r["toplam_alan_mm2"], 2506.74, delta=0.5)
-        self.assertAlmostEqual(r["toplam_bastirilmis_haric_mm2"], 2181.02, delta=0.5)
+        # ana sonuç her zaman modeldeki fiili geometri; yayınlanmış liste ikincil
+        self.assertAlmostEqual(r["toplam_alan_mm2"], 2181.02, delta=0.5)
+        self.assertAlmostEqual(r["ikincil_yayinlanmis_liste"]["toplam_alan_mm2"], 2506.74, delta=0.5)
+        self.assertNotIn("ikincil_yayinlanmis_liste", A.delik_alanlari("R02"))
         self.assertTrue(r["notlar"][0].startswith("UYARI"))
 
     def test_yanma_odasi_kucuk_debide_olceklenir(self):

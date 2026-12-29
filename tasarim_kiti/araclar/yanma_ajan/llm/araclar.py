@@ -249,7 +249,8 @@ def delik_alanlari(model: str = "R02", x_birincil_mm: float = 40.5, x_ikincil_mm
     y = Path(model) if model.endswith(".mitcad") else Path(REVIZYON_KLASORU) / f"AeroJET-CC-{model.upper()}.mitcad"
     if not y.exists():
         y = MODELLER / y.name
-    satir, toplam, roller, notlar = [], 0.0, {"birincil": 0.0, "ikincil": 0.0, "seyreltme": 0.0, "sogutma": 0.0}, []
+    bos = lambda: {"birincil": 0.0, "ikincil": 0.0, "seyreltme": 0.0, "sogutma": 0.0}
+    satir, notlar, model_rol, liste_rol = [], [], bos(), bos()
     for r in io.hole_rows(io.read(y)):
         if r["d_mm"] <= d_sogutma_mm:
             rol = "sogutma"
@@ -260,30 +261,35 @@ def delik_alanlari(model: str = "R02", x_birincil_mm: float = 40.5, x_ikincil_mm
         else:
             rol = "seyreltme"
         alan = r["N"] * math.pi * r["d_mm"] ** 2 / 4
-        dahil = bastirilmis_dahil or not r["desen_bastirilmis"]
+        modelde = not r["desen_bastirilmis"]
         if r["desen_bastirilmis"]:
-            notlar.append(f"{r['ad']} deseni modelde bastırılmış (modelde 1 delik); "
-                          + ("toplama dahil edildi" if dahil else "toplamdan çıkarıldı"))
+            notlar.append(f"{r['ad']} deseni modelde bastırılmış (modelde 1 delik); ana toplamdan çıkarıldı"
+                          + (", yayınlanmış liste toplamında var" if bastirilmis_dahil else ""))
         if abs(r["d_mm"] - d_sogutma_mm) < 1e-9:
             notlar.append(f"{r['ad']} çapı soğutma eşiğinde (d = {r['d_mm']} mm, kural ≤ → soğutma)")
-        if dahil:
-            toplam += alan
-            roller[rol] += alan
+        liste_rol[rol] += alan
+        if modelde:
+            model_rol[rol] += alan
         satir.append({"ad": r["ad"], "x_mm": r["x_mm"], "d_mm": r["d_mm"], "N": r["N"], "rol": rol,
-                      "alan_mm2": round(alan, 2), "toplama_dahil": dahil})
-    haric = sum(r["N"] * math.pi * r["d_mm"] ** 2 / 4 for r in satir
-                if not any(n.startswith(r["ad"] + " deseni") for n in notlar))
-    if bastirilmis_dahil and round(haric, 2) != round(toplam, 2):
-        notlar.insert(0, f"UYARI: bastırılmış desenler toplama katıldı; model bu delikleri içermiyor. Modeldeki "
-                         f"(bastırılmış hariç) toplam {haric:.2f} mm²; geometri için o değeri kullan.")
-    return {"model": y.name, "siralar": satir, "toplam_alan_mm2": round(toplam, 2),
-            "toplam_bastirilmis_haric_mm2": round(haric, 2),
-            "sektor_basina_mm2": round(toplam / n_sektor, 2),
-            "rol_alanlari_mm2": {k: round(v, 2) for k, v in roller.items()},
-            "rol_paylari": {k: round(v / toplam, 4) for k, v in roller.items()} if toplam else {},
+                      "alan_mm2": round(alan, 2), "modelde_var": modelde})
+    toplam, liste = sum(model_rol.values()), sum(liste_rol.values())
+    out = {"model": y.name, "siralar": satir,
+           "ana_sonuc": "Modeldeki fiili geometri (bastırılmış CAD desenleri hariç).",
+           "toplam_alan_mm2": round(toplam, 2),
+           "sektor_basina_mm2": round(toplam / n_sektor, 2),
+           "rol_alanlari_mm2": {k: round(v, 2) for k, v in model_rol.items()},
+           "rol_paylari": {k: round(v / toplam, 4) for k, v in model_rol.items()} if toplam else {}}
+    if bastirilmis_dahil and round(liste, 2) != round(toplam, 2):
+        notlar.insert(0, "UYARI: yayınlanmış delik listesi modelde bulunmayan (bastırılmış) desenleri içeriyor; "
+                         "ana sonuç modeldeki fiili geometridir, liste toplamı yalnız ikincil bilgidir.")
+        out["ikincil_yayinlanmis_liste"] = {
+            "toplam_alan_mm2": round(liste, 2), "sektor_basina_mm2": round(liste / n_sektor, 2),
+            "rol_paylari": {k: round(v / liste, 4) for k, v in liste_rol.items()}}
+    out.update({
             "kural": f"d ≤ {d_sogutma_mm} soğutma; x ≤ {x_birincil_mm} birincil; x ≤ {x_ikincil_mm} ikincil; kalan seyreltme",
             "notlar": notlar,
-            "uyari": "Geometrik alan payıdır, hava debisi payı değildir (Cd, annulus basıncı, swirler/dome havası yok)."}
+            "uyari": "Geometrik alan payıdır, hava debisi payı değildir (Cd, annulus basıncı, swirler/dome havası yok)."})
+    return out
 
 
 def delik_esdeger(N_eski: int, d_eski_mm: float, N_yeni: int, R_mm: float, n_sektor: int = 8,

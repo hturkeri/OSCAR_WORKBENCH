@@ -136,6 +136,21 @@ class Ajanlar(unittest.TestCase):
         self.assertIn("İkinci denetimde yalnız değişen bölümlere", A["denetci"]["metin"])
         self.assertIn("kanit: <araç adı>(<argümanlar>) → <çıktı>", A["lider-tasarim"]["metin"])
 
+    def test_sef_denetciyi_bir_kez_sonda_cagirir(self):
+        """Luna denemesi: denetçi sonuçlar gelmeden ~12 kez çağrıldı; ara rapor da yayımlandı."""
+        m = self.kur.AJANLAR["sef"]["metin"]
+        self.assertIn("yalnız bir kez, bütün liderlerin sonuçları geldikten sonra", m)
+        self.assertIn("Denetimden önce öğrenciye rapor yazma", m)
+
+    def test_denetci_sozel_iddiayi_kaynakla_denetler(self):
+        m = self.kur.AJANLAR["denetci"]["metin"]
+        self.assertIn("rag_bilgi_ara", m)
+        self.assertIn("kaynaksız", m)
+
+    def test_bastirilmis_desen_ana_sonuc_degil(self):
+        for m in (self.kur.AJANLAR["denetci"]["metin"], self.kur.ARAC_KURALI, self.kur.LIDER_ARAC_KURALI):
+            self.assertIn("fiili geometri", m)
+
     def test_lider_araci_yok_diye_durmaz(self):
         """3. denemede lider, tüm ajanlara eklenen 'araç listende yoksa DUR' kuralı yüzünden devretmedi."""
         with tempfile.TemporaryDirectory() as t:

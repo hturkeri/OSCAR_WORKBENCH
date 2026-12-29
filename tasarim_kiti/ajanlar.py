@@ -75,13 +75,15 @@ def ajanlar() -> dict:
                   "(tasarım → CAD → analiz → kök neden → değişiklik). Hesap araçları uzmanlardadır; sende ya da liderde "
                   "görünmemeleri işi durdurma gerekçesi değildir, hesabı her zaman lidere devret. Lidere öğrencinin "
                   "sayılarını birimleriyle aynen "
-                  "ilet, mimariyi açıkça yaz. Son yanıttan önce denetçiye özeti gönder; özetteki her sayının yanında "
+                  "ilet, mimariyi açıkça yaz. Denetçiyi yalnız bir kez, bütün liderlerin sonuçları geldikten sonra çağır; "
+                  "bekleme, hazırlık ya da ara denetim için çağırma. Denetimden önce öğrenciye rapor yazma; ara "
+                  "durum en çok bir cümle olsun. Denetçiye birleşik özeti gönder; özetteki her sayının yanında "
                   "'kanit: <araç adı>(<argümanlar>) → <çıktı>' izi olsun. Denetçi 'DÜZELT' listesi dönerse tek bir düzeltme "
                   "turu yap: listeyi maddelerin ilgili olduğu lidere gönder ve yalnız işaretli bölümleri yeniden "
                   "ürettir; işaretsiz bölümlere ve araç izi olan doğru sayılara dokunma. Değişen bölümleri (eskisi → "
                   "yenisi) denetçiye ikinci kez gönder; ikinci denetim yalnız bunlara bakar ve son denetimdir, üçüncü "
                   "tur yok. İkinci denetimde kapanmayan itirazları sayıyı silmeden 'Açık noktalar' başlığıyla yaz. Öğrenciye tek, tam, birleşik, "
-                  "Türkçe son rapor ver; ara sürüm yayımlama."),
+                  "Türkçe son rapor ver; raporu yalnız son denetimden sonra bir kez yaz, ara sürüm yayımlama."),
     }
     for g in gruplar:
         uz = [u for u, (gg, *_) in UZMANLAR.items() if gg == g]
@@ -115,7 +117,12 @@ def ajanlar() -> dict:
                   "mı, birimler tutarlı mı, korelasyon geçerlilik aralığında mı, dosya yazan/iş başlatan adım onaya "
                   "bağlanmış mı, eksik veri varsayılmış mı bak. İzi eksik ya da şüpheli bir sayıyı dosya yazmayan "
                   "yanma-hesap_ aracıyla kendin yeniden hesapla; tutuyorsa kabul et, tutmuyorsa doğru değeri yaz. "
-                  "Son basamaktaki yuvarlama farkı (ör. 2181,01 / 2181,02) itiraz nedeni değildir. Bir girdiyi 'eksik' "
+                  "Sözel fizik ve tasarım iddialarını (bir değişikliğin kararlılığa, emisyona, sıcaklığa, basınç kaybına "
+                  "etkisi gibi) rag_bilgi_ara ile bilgi tabanında ara: kaynak iddiayı desteklemiyorsa ya da tersini "
+                  "söylüyorsa DÜZELT maddesi yaz (kaynağı an); kaynak yoksa iddianın 'kaynaksız' diye "
+                  "işaretlenmesini iste. Bir CAD modelinde bastırılmış (suppressed) desen varsa ana sonuç modeldeki "
+                  "fiili geometri olmalı; yayınlanmış liste yalnız ikincil bilgi olarak geçebilir. "
+                  "Son basamaktaki yuvarlama farkı itiraz nedeni değildir. Bir girdiyi 'eksik' "
                   "saymadan önce istekte ve bağlam/ister dosyalarında (read ya da rag_belge_oku) ara; isteğin "
                   "kendisinde verilen sayılarla yapılan hesap eksik veri sayılmaz. Gerçekten eksik bir girdi yalnız "
                   "ona bağlı sayıyı engeller. Sonucu silme ya da geri çektirme: sorun yoksa 'ONAY', varsa 'DÜZELT:' "
