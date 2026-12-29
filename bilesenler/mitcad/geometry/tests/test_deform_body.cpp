@@ -25,9 +25,12 @@
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom2d_Curve.hxx>
@@ -36,6 +39,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <gp_Ax2.hxx>
 
 #include "border_measure.hpp"
@@ -490,6 +494,86 @@ void test_ends_that_cross_are_refused() {
   CHECK(bent(named(both.Shape()), 270.0, 80.0, 120.0).empty());
 }
 
+// The two ends of an extrusion are one shape at two places, and so are the
+// copies of a pattern: each is made anew by itself.
+void test_shapes_at_several_places() {
+  const gp_Ax1 up(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+  const auto shares = [](const g::Shape& body) {
+    for (int a = 0; a < body.face_count(); ++a) {
+      for (int b = 0; b < a; ++b) {
+        if (body.face(a).IsPartner(body.face(b))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  const TopoDS_Face base = BRepBuilderAPI_MakeFace(gp_Pln(), -10.0, 10.0, -6.0, 6.0).Face();
+  const TopoDS_Shape prism = BRepPrimAPI_MakePrism(base, gp_Vec(0, 0, 60)).Shape();
+  const TopoDS_Shape bored =
+      BRepAlgoAPI_Cut(prism, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, -20, 30), gp_Dir(0, 1, 0)), 2.5, 40.0).Shape()).Shape();
+  const TopoDS_Face strip = BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0), gp_Dir(1, 0, 0))), 5.0, 9.0, -30.0, 0.0).Face();
+  const TopoDS_Shape part = BRepPrimAPI_MakeRevol(strip, up, 2.0 * kPi / 3.0).Shape();
+  for (const auto& [shape, what] : {std::pair(prism, "an extrusion"), std::pair(bored, "a bored extrusion"), std::pair(part, "a part turn")}) {
+    const g::ShapePtr body = named(shape);
+    CHECK(shares(*body) || shape.IsSame(bored));
+    const double volume = solid_volume(*body);
+    for (const auto& [kind, amount, times] : {std::tuple(Kind::Twist, 40.0 * kPi / 180.0, 1.0), std::tuple(Kind::Stretch, 1.5, 1.5),
+                                              std::tuple(Kind::Taper, 0.8, (1.0 + 0.8 + 0.64) / 3.0), std::tuple(Kind::Bend, 40.0 * kPi / 180.0, 0.0)}) {
+      g::Deformation d = along(kind, amount, up);
+      if (kind == Kind::Bend) {
+        d.toward = gp_Dir(1, 0, 0);
+      }
+      const g::ShapePtr result = g::deform_body(*body, d);
+      check_kept(*body, *result, what);
+      if (times > 0.0 && (kind != Kind::Taper || !shape.IsSame(bored))) {
+        CHECK_NEAR_TOL(solid_volume(*result), times * volume, 1.0e-5);
+      }
+    }
+  }
+  // Copies beside each other in one body.
+  const TopoDS_Shape one = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 10.0, 10.0, 40.0).Solid();
+  gp_Trsf aside;
+  aside.SetTranslation(gp_Vec(30, 0, 0));
+  TopoDS_Compound two;
+  BRep_Builder builder;
+  builder.MakeCompound(two);
+  builder.Add(two, one);
+  builder.Add(two, one.Moved(TopLoc_Location(aside)));
+  const g::ShapePtr both = named(two);
+  const g::ShapePtr longer = g::deform_body(*both, along(Kind::Stretch, 1.5, up));
+  check_kept(*both, *longer, "two copies");
+  CHECK_NEAR_TOL(solid_volume(*longer), 12000.0, 1.0e-6);
+  double farthest = 0.0;
+  for (int v = 0; v < longer->vertex_count(); ++v) {
+    farthest = std::max(farthest, BRep_Tool::Pnt(longer->vertex(v)).X());
+  }
+  CHECK_NEAR(farthest, 40.0);
+}
+
+// Two fins 5 mm apart on a plate of 1000 mm, one pulled through the other,
+// which is kept: close against the body's size, but no joint.
+void test_close_parts_that_cross_are_refused() {
+  const auto fins = [](double length) {
+    const TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, -5), length, 60.0, 5.0).Shape();
+    const TopoDS_Shape one = BRepAlgoAPI_Fuse(plate, BRepPrimAPI_MakeBox(gp_Pnt(0.5 * length - 1, 0, -1), 1.0, 60.0, 21.0).Shape()).Shape();
+    return named(BRepAlgoAPI_Fuse(one, BRepPrimAPI_MakeBox(gp_Pnt(0.5 * length + 5, 0, -1), 1.0, 60.0, 21.0).Shape()).Shape());
+  };
+  for (const double length : {100.0, 1000.0, 4000.0}) {
+    const g::ShapePtr body = fins(length);
+    const double x = 0.5 * length;
+    g::Deformation d;
+    d.kept = {{gp_Pnt(x + 5, -10, -10), gp_Pnt(x + 15, 100, 100), 1.0}};
+    d.pulls = {{gp_Pnt(x, 30, 20), gp_Vec(11, 0, 0), 19.0, g::PullFalloff::Smooth}};
+    CHECK(refusal([&] { g::deform_body(*body, d); }).find("pass through each other") != std::string::npos);
+    // Not as far as the other fin.
+    d.pulls.front().offset = gp_Vec(3, 0, 0);
+    const g::ShapePtr clear = g::deform_body(*body, d);
+    check_kept(*body, *clear, "two fins that stay apart");
+    CHECK(clear->notes().empty());
+  }
+}
+
 void test_refusals_in_words() {
   const g::ShapePtr box = named(BRepPrimAPI_MakeBox(gp_Pnt(0, -10, -5), 100.0, 20.0, 10.0).Shape());
   const auto says = [](const std::string& text, const char* words) {
@@ -535,6 +619,8 @@ MITCAD_BUNDLED_TEST(deform_body) {
   RUN(test_a_kept_region_stays);
   RUN(test_small_pulls_fold_where_they_should);
   RUN(test_ends_that_cross_are_refused);
+  RUN(test_shapes_at_several_places);
+  RUN(test_close_parts_that_cross_are_refused);
   RUN(test_refusals_in_words);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {

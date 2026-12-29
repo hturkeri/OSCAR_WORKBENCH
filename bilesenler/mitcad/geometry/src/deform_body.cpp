@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -36,10 +35,12 @@
 #include <Geom_Plane.hxx>
 #include <Geom_Surface.hxx>
 #include <NCollection_Array1.hxx>
+#include <NCollection_DataMap.hxx>
 #include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -67,6 +68,8 @@ constexpr double kLocalFitTolerance = 4.0e-5;
 constexpr int kMostPatches = 160;
 // Space folds over where a small volume becomes less than this times itself.
 constexpr double kFolded = 1.0e-3;
+// Points that lay closer are not looked at for a crossing (mm).
+constexpr double kLeastApart = 0.01;
 
 std::string number(double value) {
   char text[32];
@@ -319,6 +322,19 @@ public:
     default:
       return true;
     }
+  }
+
+  // The size of the smallest thing the map does: infinite where it takes the
+  // whole body alike.
+  double smallest() const {
+    double size = m_start_inside || m_end_inside ? m_to - m_from : kInfinite;
+    for (const PulledPoint& pull : m_is.pulls) {
+      size = std::min(size, pull.radius);
+    }
+    for (const KeptBox& kept : m_is.kept) {
+      size = std::min(size, kept.transition);
+    }
+    return size;
   }
 
   // The size of the smallest thing the map does within `reach` of the point:
@@ -1060,8 +1076,19 @@ private:
     if (m_map.one_to_one()) {
       return;
     }
+    // Beside a joint the new faces cross by what they are off each other;
+    // everything farther apart that comes together is a crossing, however
+    // close it lay (two fins on a long plate).
+    double off = m_deviation;
+    for (int e = 0; e < result.edge_count(); ++e) {
+      off = std::max(off, BRep_Tool::Tolerance(result.edge(e)));
+    }
+    for (int v = 0; v < result.vertex_count(); ++v) {
+      off = std::max(off, BRep_Tool::Tolerance(result.vertex(v)));
+    }
+    const double least = std::min(0.01 * m_map.size(), std::max(kLeastApart, 20.0 * off));
     const detail::CrossingSearch search =
-        detail::find_crossing(result, faces, 0.01 * m_map.size(), [&](const detail::OnFace& a, const detail::OnFace& b) {
+        detail::find_crossing(result, faces, least, 0.1 * m_map.smallest(), [&](const detail::OnFace& a, const detail::OnFace& b) {
           return before(a).Distance(before(b));
         });
     if (search.found) {
@@ -1498,9 +1525,10 @@ private:
     default:
       break;
     }
-    const auto known = m_made.find(shape.TShape().get());
-    if (known != m_made.end()) {
-      return known->second.Oriented(shape.Orientation());
+    // (By its place too: the two ends of an extrusion, or the copies of a
+    // pattern, are one shape at several places.)
+    if (const TopoDS_Shape* known = m_made.Seek(shape)) {
+      return known->Oriented(shape.Orientation());
     }
     BRep_Builder builder;
     TopoDS_Shape made;
@@ -1523,7 +1551,7 @@ private:
       const auto f = static_cast<std::size_t>(m_body.face_index(shape));
       m_faces[f].made = TopoDS::Face(made);
     }
-    m_made.emplace(shape.TShape().get(), made);
+    m_made.Bind(shape, made);
     return made.Oriented(shape.Orientation());
   }
 
@@ -1553,7 +1581,7 @@ private:
   std::vector<FaceImage> m_faces;
   std::vector<EdgeImage> m_edges;
   std::vector<TopoDS_Vertex> m_vertices;
-  std::map<const void*, TopoDS_Shape> m_made;
+  NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> m_made;
   double m_deviation = 0.0;
 };
 

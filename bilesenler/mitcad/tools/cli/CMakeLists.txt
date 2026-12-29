@@ -5506,6 +5506,10 @@ endif()
 if(BUILD_TESTING)
   add_test(NAME cli.surface_self_crossing
     COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/surface_self_crossing.json")
+  # The same and the other features that make faces anew, on extruded bodies
+  # (whose ends are one shape at two places).
+  add_test(NAME cli.extruded_bodies_shaping
+    COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/extruded_bodies_shaping.json")
 endif()
 
 # Surface Deviation, Highlight Lines and Section Curvature: balls, boxes, a

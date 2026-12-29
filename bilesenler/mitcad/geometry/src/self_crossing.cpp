@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 #include <gp_Vec.hxx>
 
 #include "meshed_faces.hpp"
@@ -21,6 +23,7 @@ namespace {
 
 // The triangles: a share of the shape's extent, and an angle.
 constexpr double kMeshShare = 1.0e-3;
+constexpr double kMeshFinest = 1.0e-4;
 constexpr double kMeshAngle = 0.5;
 constexpr std::size_t kMostTriangles = 600000;
 // Crossings of triangles followed to the surfaces before the search ends.
@@ -224,13 +227,23 @@ bool brought_together(const MeshedFace& one, const MeshedFace& other, gp_Pnt2d& 
 
 } // namespace
 
-CrossingSearch find_crossing(const Shape& shape, const std::vector<int>& faces, double least,
+CrossingSearch find_crossing(const Shape& shape, const std::vector<int>& faces, double least, double fine,
                              const std::function<double(const OnFace&, const OnFace&)>& apart) {
   CrossingSearch out;
-  const double extent = faces_extent(shape, faces);
+  // (A rough box does: the tight one of a plate with a thousand holes takes
+  // longer than the search.)
+  Bnd_Box box;
+  if (faces.empty()) {
+    BRepBndLib::Add(shape.occt(), box, false);
+  }
+  for (const int f : faces) {
+    BRepBndLib::Add(shape.face(f), box, false);
+  }
+  const double extent = box.IsVoid() ? 0.0 : std::sqrt(box.SquareExtent());
+  const double deflection = std::clamp(fine, kMeshFinest * extent, kMeshShare * extent);
   std::vector<MeshedFace> meshes;
   try {
-    meshes = meshed_faces(shape, faces, TopLoc_Location(), std::max(1.0e-5, kMeshShare * extent), kMeshAngle);
+    meshes = meshed_faces(shape, faces, TopLoc_Location(), std::max(1.0e-5, deflection), kMeshAngle);
   } catch (const Cancelled&) {
     throw;
   } catch (const std::runtime_error&) {
