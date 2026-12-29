@@ -12,6 +12,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -510,6 +511,171 @@ void test_ends_that_differ() {
   CHECK(text.find("runs off the first side") != std::string::npos);
 }
 
+// The ball's path must not turn more tightly than the ball is round where
+// the sections reach toward its inside.
+void test_sheets_through_themselves_are_refused() {
+  const g::ShapePtr floor = plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0), -200, 200, -200, 200, "F1:a");
+  const auto crosses = [](const std::string& text) { return text.find("the blend would pass through itself") != std::string::npos; };
+  // A ball under a sphere: its path's radius R, R^2 = (20 + r)^2 - (25 - r)^2.
+  const occ::handle<Geom_Surface> sphere = new Geom_SphericalSurface(gp_Ax3(gp_Pnt(0, 0, 25), gp_Dir(0, 0, 1)), 20.0);
+  const g::ShapePtr ball = sheet_of({part_of(sphere, 0.0, 2 * kPi, -kPi / 2, 0.0)}, {"F2:b"});
+  for (const double r : {2.501, 2.51, 2.55, 2.57}) {
+    CHECK(crosses(refusal([&] { g::face_blend("F9", blend_of(*ball, {"F2:b"}, *floor, {"F1:a"}, r)); })));
+  }
+  for (const double r : {2.575, 2.6, 6.0}) {
+    look(*g::face_blend("F9", blend_of(*ball, {"F2:b"}, *floor, {"F1:a"}, r)).blend, ball->occt(), floor->occt(), constant(r), "under a ball");
+  }
+  // A leaning pipe through a plane: tight at the ends of the ellipse.
+  const auto pipe = [](double degrees) {
+    const double t = degrees * kPi / 180.0;
+    const occ::handle<Geom_Surface> round = new Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(std::sin(t), 0, std::cos(t))), 10.0);
+    return sheet_of({part_of(round, 0.0, 2 * kPi, -190.0, 190.0)}, {"F2:b"});
+  };
+  for (const auto& [degrees, r, bad] : {std::tuple(45.0, 20.0, false), std::tuple(45.0, 30.0, true), std::tuple(60.0, 5.0, false),
+                                        std::tuple(60.0, 12.0, true), std::tuple(70.0, 5.0, false), std::tuple(70.0, 15.0, true),
+                                        std::tuple(75.0, 5.0, true)}) {
+    const g::ShapePtr leaning = pipe(degrees);
+    g::FaceBlend blend = blend_of(*leaning, {"F2:b"}, *floor, {"F1:a"}, r);
+    blend.trim = blend.stitch = true;
+    const std::string text = refusal([&] { g::face_blend("F9", blend); });
+    CHECK(bad ? crosses(text) : text.empty());
+  }
+  // A path much smaller than the ball, with the sections outside it, is good
+  // and goes round once.
+  const occ::handle<Geom_Surface> well = new Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 10.3);
+  const g::ShapePtr wall = sheet_of({part_of(well, 0.0, 2 * kPi, 1.0, 40.0)}, {"F2:b"});
+  g::FaceBlend inside = blend_of(*wall, {"F2:b"}, *floor, {"F1:a"}, 10.0);
+  inside.first.side = g::BlendBallSide::Back;
+  inside.second.side = g::BlendBallSide::Front;
+  const g::FaceBlendResult bottom = g::face_blend("F9", inside);
+  look(*bottom.blend, wall->occt(), floor->occt(), constant(10.0), "the bottom of a well");
+  // (Pappus: the quarter circle's length times the way of its middle.)
+  CHECK_NEAR_TOL(sheet_area(bottom.blend->occt()), 2 * kPi * 10.0 * (kPi / 2 * 0.3 + 10.0), 1.0e-6);
+}
+
+void test_conics_on_freeform_faces() {
+  const g::ShapePtr wave = sheet_of({part_of(waved(0, 80, 0, 60), 0, 80, 0, 60)}, {"F1:a"});
+  const g::ShapePtr wall = plane_sheet(gp_Pnt(40, -10, 0), gp_Dir(1, 0, 0.25), gp_Dir(0, 1, 0), 0, 90, -5, 60, "F2:b");
+  for (const double r : {7.0, 11.0}) {
+    for (int i = 6; i < 20; ++i) {
+      g::FaceBlend blend = blend_of(*wave, {"F1:a"}, *wall, {"F2:b"}, r);
+      blend.first.side = blend.second.side = g::BlendBallSide::Front;
+      blend.rho = 0.05 * i;
+      const std::string text = refusal([&] { CHECK(valid(*g::face_blend("F9", blend).blend)); });
+      if (!text.empty()) {
+        std::fprintf(stderr, "radius %g, rho %g: %s\n", r, 0.05 * i, text.c_str());
+      }
+      CHECK(text.empty());
+    }
+  }
+}
+
+// Only the selected faces are cut; one across the contact's end stays.
+void test_a_wall_across_the_end_stays() {
+  const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40.0, 50.0, 30.0).Shape();
+  for (const bool open : {true, false}) {
+    BRepBuilderAPI_Sewing sewing(1.0e-6);
+    for (TopExp_Explorer it(block, TopAbs_FACE); it.More(); it.Next()) {
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(it.Current(), props);
+      if (!open || props.CentreOfMass().Z() < 29.0) {
+        sewing.Add(it.Current().Reversed());
+      }
+    }
+    sewing.Perform();
+    std::vector<g::Shape::NamedFace> names;
+    std::string floor, wall;
+    int i = 0;
+    for (TopExp_Explorer it(sewing.SewedShape(), TopAbs_FACE); it.More(); it.Next()) {
+      const std::string name = "F1:f" + std::to_string(i++);
+      names.push_back({it.Current(), {name}});
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(it.Current(), props);
+      floor = props.CentreOfMass().Z() < 0.1 ? name : floor;
+      wall = props.CentreOfMass().X() < 0.1 ? name : wall;
+    }
+    const g::Shape shell(sewing.SewedShape(), names);
+    g::FaceBlend blend = blend_of(shell, {floor}, shell, {wall}, 6.0);
+    blend.trim = blend.stitch = true;
+    const g::FaceBlendResult one = g::face_blend("F9", blend);
+    CHECK(valid(*one.first));
+    CHECK(one.first->face_count() == (open ? 6 : 7));
+    // The two walls beside the blend keep their 40 by 30.
+    CHECK_NEAR(sheet_area(one.first->occt()), 50.0 * (34.0 + 24.0 + 30.0 + 3.0 * kPi) + 2 * 1200.0 + (open ? 0.0 : 2000.0));
+  }
+}
+
+void test_faces_almost_level() {
+  const g::ShapePtr one = plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0), -100, 0, 0, 50, "F1:a");
+  const auto other = [](double degrees) {
+    const double t = degrees * kPi / 180.0;
+    return plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(-std::sin(t), 0, std::cos(t)), gp_Dir(std::cos(t), 0, std::sin(t)), 0, 100, 0, 50, "F2:b");
+  };
+  for (const double degrees : {1.0, 0.5, 0.2}) {
+    for (const double r : {20.0, 200.0, 2000.0}) {
+      const g::ShapePtr b = other(degrees);
+      const g::FaceBlendResult made = g::face_blend("F9", blend_of(*one, {"F1:a"}, *b, {"F2:b"}, r));
+      CHECK_NEAR_TOL(sheet_area(made.blend->occt()), 50.0 * r * degrees * kPi / 180.0, 1.0e-6);
+    }
+  }
+  for (const double degrees : {0.01, 0.0}) {
+    const g::ShapePtr b = other(degrees);
+    CHECK(refusal([&] { g::face_blend("F9", blend_of(*one, {"F1:a"}, *b, {"F2:b"}, 200.0)); }).find("almost without an angle") !=
+          std::string::npos);
+  }
+}
+
+// What the blend by itself is refused for is said with trimming too.
+void test_trimming_hides_no_reason() {
+  const g::ShapePtr floor = plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0), 0, 60, 0, 80, "F1:a");
+  const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(10, 10, 0), 30.0, 30.0, 30.0).Shape();
+  BRepBuilderAPI_Sewing sewing(1.0e-6);
+  for (TopExp_Explorer it(block, TopAbs_FACE); it.More(); it.Next()) {
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(it.Current(), props);
+    if (std::abs(props.CentreOfMass().X() - 10.0) < 0.1 || std::abs(props.CentreOfMass().Y() - 10.0) < 0.1) {
+      sewing.Add(it.Current());
+    }
+  }
+  sewing.Perform();
+  const auto corner = std::make_shared<g::Shape>(
+      sewing.SewedShape(), std::vector<g::Shape::NamedFace>{{TopExp_Explorer(sewing.SewedShape(), TopAbs_FACE).Current(), {"F3:s"}}});
+  std::vector<g::Shape::NamedFace> names;
+  std::vector<std::string> sharp;
+  for (int f = 0; f < corner->face_count(); ++f) {
+    sharp.push_back("F3:s" + std::to_string(f));
+    names.push_back({corner->face(f), {sharp.back()}});
+  }
+  const g::Shape walls(sewing.SewedShape(), names);
+  g::FaceBlend blend = blend_of(*floor, {"F1:a"}, walls, sharp, 4.0);
+  for (const bool trim : {false, true}) {
+    blend.trim = blend.stitch = trim;
+    CHECK(refusal([&] { g::face_blend("F9", blend); }).find("meet at an angle") != std::string::npos);
+  }
+  // A contact on the face's own border.
+  const g::ShapePtr wall = plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0), 0, 80, 3, 50, "F2:b");
+  blend = blend_of(*floor, {"F1:a"}, *wall, {"F2:b"}, 3.0);
+  blend.trim = blend.stitch = true;
+  CHECK(refusal([&] { g::face_blend("F9", blend); }).find("own border") != std::string::npos);
+}
+
+// An even law ends with the blend, also where the end is slanted: no sliver
+// of a face past it.
+void test_an_even_law_leaves_no_slivers() {
+  const g::ShapePtr wave = sheet_of({part_of(waved(0, 80, 0, 60), 0, 80, 0, 60)}, {"F1:a"});
+  const g::ShapePtr wall = plane_sheet(gp_Pnt(40, -10, 0), gp_Dir(1, 0, 0.25), gp_Dir(0, 1, 0), 0, 90, -5, 60, "F2:b");
+  g::FaceBlend blend = blend_of(*wave, {"F1:a"}, *wall, {"F2:b"}, 7.0);
+  blend.first.side = blend.second.side = g::BlendBallSide::Front;
+  blend.radii = {{0.0, 5.0}, {1.0, 9.0}};
+  CHECK(g::face_blend("F9", blend).blend->face_count() == 1);
+  blend.radii = {{0.0, 5.0}, {0.5, 9.0}, {1.0, 6.0}};
+  const g::FaceBlendResult two = g::face_blend("F9", blend);
+  CHECK(two.blend->face_count() == 2);
+  for (int f = 0; f < two.blend->face_count(); ++f) {
+    CHECK(sheet_area(two.blend->face(f)) > 50.0);
+  }
+}
+
 void test_refusals_in_words() {
   const g::ShapePtr floor = plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0), 0, 60, 0, 80, "F1:a");
   const g::ShapePtr wall = plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0), 0, 80, 10, 50, "F2:b");
@@ -572,6 +738,12 @@ MITCAD_BUNDLED_TEST(face_blend) {
   RUN(test_faces_of_one_body);
   RUN(test_wide_arcs_and_conics);
   RUN(test_ends_that_differ);
+  RUN(test_sheets_through_themselves_are_refused);
+  RUN(test_conics_on_freeform_faces);
+  RUN(test_a_wall_across_the_end_stays);
+  RUN(test_faces_almost_level);
+  RUN(test_trimming_hides_no_reason);
+  RUN(test_an_even_law_leaves_no_slivers);
   RUN(test_refusals_in_words);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {

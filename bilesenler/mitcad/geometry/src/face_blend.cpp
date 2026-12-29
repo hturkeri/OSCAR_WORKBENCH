@@ -1976,7 +1976,7 @@ private:
       widest = std::max(widest, r.radius);
     }
     const detail::CrossingSearch search =
-        detail::find_crossing(blend, 0.02 * m_size, [&](const detail::OnFace& a, const detail::OnFace& b) {
+        detail::find_crossing(blend, {}, 0.02 * m_size, [&](const detail::OnFace& a, const detail::OnFace& b) {
           double way = std::abs(a.uv.X() - b.uv.X());
           if (m_spine.closed) {
             way = std::min(way, m_spine.length - way);

@@ -20,7 +20,7 @@ namespace {
 
 // The triangles: a share of the shape's extent, and an angle.
 constexpr double kMeshShare = 1.0e-3;
-constexpr double kMeshAngle = 0.3;
+constexpr double kMeshAngle = 0.5;
 constexpr std::size_t kMostTriangles = 600000;
 // Crossings of triangles followed to the surfaces before the search ends.
 constexpr int kMostFollowed = 20000;
@@ -223,12 +223,12 @@ bool brought_together(const MeshedFace& one, const MeshedFace& other, gp_Pnt2d& 
 
 } // namespace
 
-CrossingSearch find_crossing(const Shape& shape, double least,
+CrossingSearch find_crossing(const Shape& shape, const std::vector<int>& faces, double least,
                              const std::function<double(const OnFace&, const OnFace&)>& apart) {
   CrossingSearch out;
-  const double extent = faces_extent(shape, {});
+  const double extent = faces_extent(shape, faces);
   const std::vector<MeshedFace> meshes =
-      meshed_faces(shape, {}, TopLoc_Location(), std::max(1.0e-5, kMeshShare * extent), kMeshAngle);
+      meshed_faces(shape, faces, TopLoc_Location(), std::max(1.0e-5, kMeshShare * extent), kMeshAngle);
   std::vector<Triangle> triangles;
   for (std::size_t m = 0; m < meshes.size(); ++m) {
     for (const std::array<int, 3>& corners : meshes[m].triangles) {

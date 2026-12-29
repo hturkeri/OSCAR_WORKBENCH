@@ -30,6 +30,7 @@
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomAdaptor_Surface.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_Curve.hxx>
 #include <Geom_Line.hxx>
 #include <Geom_Plane.hxx>
@@ -207,6 +208,7 @@ public:
     m_end_inside = m_to < box.high[2] - slack;
     m_step = std::min(m_step, 2.0e-4 * (m_to - m_from));
     m_inner = m_is.amount < 0.0 ? -box.low[0] : box.high[0];
+    m_seen_box = box;
     if ((m_start_inside || m_end_inside) && !m_is.smooth && m_is.kind != Kind::Bend) {
       const std::string kind = kind_name(m_is.kind);
       throw std::invalid_argument(
@@ -294,8 +296,8 @@ public:
 
   // Whether no two points of the body can come together, told without a
   // look at them: the pulls together are less steep than space itself, or
-  // the bend turns by no more than half a turn round a body thinner than
-  // its radius.
+  // the bend goes round a body thinner than its radius, by no more than half
+  // a turn or past itself.
   bool one_to_one() const {
     if (!m_is.kept.empty()) {
       return false;
@@ -310,7 +312,7 @@ public:
     }
     case Kind::Bend: {
       const double sharpest = std::abs(m_is.amount) * (m_is.smooth ? 1.875 : 1.0) / (m_to - m_from);
-      return std::abs(m_is.amount) <= M_PI && m_inner * sharpest < 1.0 - 2.0 * kFolded;
+      return m_inner * sharpest < 1.0 - 2.0 * kFolded && (std::abs(m_is.amount) <= M_PI || bent_box_is_clear());
     }
     case Kind::Stretch:
       return !m_is.smooth || (1.0 - m_is.amount) * 1.875 < 1.0 - 2.0 * kFolded;
@@ -454,6 +456,78 @@ public:
   }
 
 private:
+  // Whether the body's box, bent by more than half a turn, passes clear of
+  // itself: cut into slabs square to the axis, those more than half a turn
+  // apart are held against each other in the plane of the bend (nearer ones
+  // cannot meet while the body is thinner than the bend's radius).
+  bool bent_box_is_clear() const {
+    constexpr int kSlabs = 120;
+    struct Slab {
+      double from = 0.0, to = 0.0; // the bend's angle
+      std::array<gp_XY, 4> corners;
+    };
+    std::vector<double> cuts;
+    if (m_start_inside) {
+      cuts.push_back(m_seen_box.low[2]);
+    }
+    for (int i = 0; i <= kSlabs; ++i) {
+      cuts.push_back(m_from + (m_to - m_from) * i / kSlabs);
+    }
+    if (m_end_inside) {
+      cuts.push_back(m_seen_box.high[2]);
+    }
+    std::vector<Slab> slabs;
+    double widest = 0.0;
+    for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+      const std::array<double, 3> a = bent(cuts[i]);
+      const std::array<double, 3> b = bent(cuts[i + 1]);
+      const auto place = [&](const std::array<double, 3>& axis, double x) {
+        return gp_XY(axis[1] + x * std::cos(axis[2]), axis[0] - x * std::sin(axis[2]));
+      };
+      slabs.push_back({std::abs(a[2]), std::abs(b[2]),
+                       {place(a, m_seen_box.low[0]), place(a, m_seen_box.high[0]), place(b, m_seen_box.high[0]),
+                        place(b, m_seen_box.low[0])}});
+      if (std::abs(b[2] - a[2]) > 0.0) {
+        for (const double x : {m_seen_box.low[0], m_seen_box.high[0]}) {
+          widest = std::max(widest, place(a, x).Subtracted(place(b, x)).Modulus() * std::abs(b[2] - a[2]));
+        }
+      }
+    }
+    // What a slab's round sides stand off its corners' quadrangle, at most.
+    const double margin = 2.0 * widest + 1.0e-6 * m_size;
+    const auto apart = [&](const Slab& one, const Slab& other) {
+      for (const Slab* of : {&one, &other}) {
+        for (std::size_t k = 0; k < 4; ++k) {
+          const gp_XY side = of->corners[(k + 1) % 4] - of->corners[k];
+          const double length = side.Modulus();
+          if (length < 1.0e-12) {
+            continue;
+          }
+          const gp_XY n(side.Y() / length, -side.X() / length);
+          std::array<double, 2> low{kInfinite, kInfinite}, high{-kInfinite, -kInfinite};
+          for (std::size_t c = 0; c < 4; ++c) {
+            low[0] = std::min(low[0], n.Dot(one.corners[c]));
+            high[0] = std::max(high[0], n.Dot(one.corners[c]));
+            low[1] = std::min(low[1], n.Dot(other.corners[c]));
+            high[1] = std::max(high[1], n.Dot(other.corners[c]));
+          }
+          if (low[1] - high[0] > margin || low[0] - high[1] > margin) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    for (std::size_t i = 0; i < slabs.size(); ++i) {
+      for (std::size_t j = i + 1; j < slabs.size(); ++j) {
+        if (slabs[j].to - slabs[i].from > M_PI && !apart(slabs[i], slabs[j])) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   static double test_angle(int i, int n) { return M_PI * (i + 0.5) / n; }
 
   // How far outside the box a point lies along the axis it is farthest out
@@ -601,6 +675,7 @@ private:
   double m_size = 0.0;
   double m_step = 0.0;  // of the differences
   double m_inner = 0.0; // (Bend) how far the body reaches toward its inside
+  Box m_seen_box;       // the body in the frame's coordinates
   Box m_model_box;
 };
 
@@ -657,6 +732,17 @@ public:
     const TopoDS_Shape result = rebuilt(m_body.occt());
     regularity();
     if (!BRepCheck_Analyzer(result).IsValid()) {
+      // (Said as what it is where parts of the body came together.)
+      Shape broken(result, {});
+      std::vector<int> whole;
+      for (int f = 0; f < broken.face_count(); ++f) {
+        if (BRepCheck_Analyzer(broken.face(f)).IsValid()) {
+          whole.push_back(f); // (no other one can be cut into triangles)
+        }
+      }
+      if (!whole.empty()) {
+        check_crossing(broken, whole);
+      }
       const std::optional<detail::CheckFinding> finding = detail::check_finding(result);
       throw std::invalid_argument(placed_error(
           "the deformed body is not valid: its faces cross each other or themselves; use a smaller deformation",
@@ -970,12 +1056,12 @@ private:
 
   // Parts of the body that lay apart must not pass through each other, as the
   // straight ends beside a bend of more than half a turn do.
-  void check_crossing(Shape& result) const {
+  void check_crossing(Shape& result, const std::vector<int>& faces = {}) const {
     if (m_map.one_to_one()) {
       return;
     }
     const detail::CrossingSearch search =
-        detail::find_crossing(result, 0.01 * m_map.size(), [&](const detail::OnFace& a, const detail::OnFace& b) {
+        detail::find_crossing(result, faces, 0.01 * m_map.size(), [&](const detail::OnFace& a, const detail::OnFace& b) {
           return before(a).Distance(before(b));
         });
     if (search.found) {
@@ -1268,7 +1354,7 @@ private:
       if (off > std::max(10.0 * kDeformTolerance, 4.0 * worn)) {
         refuse_fit(off, edge_place(m_body.edge_name(e)));
       }
-      const double tolerance = std::max(Precision::Confusion(), off * 1.05);
+      const double tolerance = std::max(Precision::Confusion(), off * 1.1 + 1.0e-8);
       builder.UpdateEdge(made, tolerance);
       TopoDS_Vertex start;
       TopoDS_Vertex finish;
@@ -1356,11 +1442,14 @@ private:
     const TopLoc_Location here;
     BRep_Builder builder;
     double off = 0.0;
-    constexpr int kSteps = 200;
+    // (Often enough to see the ripples between a fitted curve's knots: the
+    // edge's tolerance covers them.)
+    const occ::handle<Geom_BSplineCurve> spline = occ::down_cast<Geom_BSplineCurve>(image);
+    const int steps = std::clamp(spline.IsNull() ? 200 : 12 * (spline->NbKnots() - 1), 200, 8000);
     if (!face.same_parameters) {
       const gp_Pln plane = occ::down_cast<Geom_Plane>(face.surface)->Pln();
-      for (int i = 0; i <= kSteps && !image.IsNull(); ++i) {
-        off = std::max(off, plane.Distance(image->Value(first + (last - first) * i / kSteps)));
+      for (int i = 0; i <= steps && !image.IsNull(); ++i) {
+        off = std::max(off, plane.Distance(image->Value(first + (last - first) * i / steps)));
       }
       return off;
     }
@@ -1387,8 +1476,8 @@ private:
       builder.Range(made, face.surface, here, a, b);
       return 0.0;
     }
-    for (int i = 0; i <= kSteps; ++i) {
-      const double t = first + (last - first) * i / kSteps;
+    for (int i = 0; i <= steps; ++i) {
+      const double t = first + (last - first) * i / steps;
       const gp_Pnt p = image->Value(t);
       for (const occ::handle<Geom2d_Curve>& on : {one, two}) {
         if (!on.IsNull()) {
