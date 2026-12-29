@@ -478,16 +478,19 @@ fn nearest_on(line: &[Point], p: Point) -> (usize, f64, f64) {
 fn bulges(part: &[Station]) -> Vec<f64> {
     let n = part.len();
     let along = |i: usize| [0, 1].map(|d| part[i + 1].flat[d] - part[i].flat[d]);
-    let mut turns = vec![0.0; n];
-    for i in 1..n - 1 {
+    let turning = |i: usize| {
+        if i == 0 || i == n - 1 {
+            return 0.0;
+        }
         let (d, e) = (along(i - 1), along(i));
         let by = turn(d, e).atan2(d[0] * e[0] + d[1] * e[1]);
-        turns[i] = if by.abs() < BLUNT.to_radians() {
+        if by.abs() < BLUNT.to_radians() {
             by
         } else {
             0.0
-        };
-    }
+        }
+    };
+    let mut turns: Vec<f64> = (0..n).map(turning).collect();
     // What the border turns at a corner says nothing of the line beside it.
     let common = |a: f64, b: f64| {
         if a * b > 0.0 {
