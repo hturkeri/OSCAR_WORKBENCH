@@ -46214,12 +46214,11 @@ other's continued except near mitred corners: faces `<feature>:opposite(<edge>)`
 `<feature>:opposite_corner(<vertex>)`.
 
 The strip's lines are straight and square to the edges, each as long as
-the law says there. Neighbouring strips share their edge. Near a mitred
-corner, within twice the strip's width (or twice the length its border runs
-past or stops short of the edge's end, where that is more), the lines lean
-to meet the neighbour's; on an edge too short for the zones at its two ends
-they lean all along it. The strip's far border still keeps the width and
-the angle there, measured square to the edge:
+the law says there. Neighbouring strips share their edge. On an edge with a
+mitred corner the lines lean to meet the neighbour's, evenly less from the
+corner to where a `linear` law bends or to the edge's other end. The
+strip's far border still keeps the width and the angle, measured square to
+the edge:
 
 - On the outside of a corner, right up to the edge's end.
 - On the inside, up to where the two borders cross; the rest of the edge
@@ -46227,8 +46226,14 @@ the angle there, measured square to the edge:
   cross but pass each other in space (an angle or a width that changes with
   an angle other than the tangent one, a curved face, different faces beside
   the two edges), no strips can both meet and keep their laws: they are
-  brought together evenly, and the width and the angle leave the laws inside
-  the zone. `corners: "round"` has no zone, and keeps them everywhere.
+  brought together evenly, and the width and the angle leave the laws within
+  twice the strip's width of the corner (or twice the length its border
+  stops short of the edge's end, where that is more; at most the edge).
+  `corners: "round"` keeps them everywhere.
+
+Strips on both sides of mitred corners whose width or angle changes do not
+run into each other smoothly along the whole edge; Thicken refuses them
+together. Make each side a feature of its own (`flip`) to thicken it.
 
 One closed edge with a corner where it closes is mitred (or rounded) there
 too when a law is given, in two faces; without a law its strip stays open
@@ -46240,7 +46245,8 @@ Refused: both a value and its law, or neither; an `angle_law` in another
 mode; `reverse_laws` without a law; fewer than two positions, positions
 out of order or outside 0 to 1; a width of 0 or less; a closed chain whose
 law is not the same at 0 and at 1; a strip that folds over itself (wider
-than the edges' curve inwards); a direction that runs along an edge, or an
+than the edges' curve inwards); strips that do not meet within 0.0001 mm at
+a corner; a direction that runs along an edge, or an
 angle measured from one that lies in the face's plane at an edge. Without the new fields the feature is made
 as before.
 

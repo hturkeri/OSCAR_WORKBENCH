@@ -138,14 +138,14 @@ private:
 
 // How a strip meets its neighbour at an end of an edge. Its far border
 // keeps the laws measured square to the edge as far as the edge goes; the
-// strip's lines run square to the edge except in a zone at the corner,
-// where they lean so that the last one ends in the neighbour's first.
+// strip's lines lean towards the corner so that the last one ends in the
+// neighbour's first.
 struct Meeting {
   // How far past the edge's end (mm along the edge) the last line ends;
   // negative at an inside corner, where the neighbour cuts the strip off
   // before the end.
   double shift = 0.0;
-  double reach = 0.0; // mm: the zone; 0 is none
+  double reach = 0.0; // mm: the zone of `rest`; 0 is none
   gp_Pnt target;      // where the last line ends
   gp_Vec slope;       // past the end: the far border's direction there, per mm outwards
   // Where the two borders pass each other in space, what is left to the
@@ -460,36 +460,55 @@ void mitre(const RuledSpec& spec, const RailChain& chain, Link& before, const Ra
   meet(after, after.first[of_side(side)], past2, false);
 }
 
-// The far ends of a strip's lines by where they leave the edge.
+// Where along an edge a law in proportion bends, in mm.
+std::vector<double> law_bends(const RuledSpec& spec, const RailChain& chain, const Link& link) {
+  const double length = link.rail->length();
+  std::vector<double> at;
+  for (const std::optional<Law>* law : {&spec.distance_law, &spec.angle_law}) {
+    if (!*law || (*law)->smooth) {
+      continue;
+    }
+    for (const LawPoint& point : (*law)->points) {
+      const double s = point.at * chain.length - link.start;
+      const double turn = std::abs((*law)->slope_after(point.at) - (*law)->slope_before(point.at)) / chain.length;
+      if (s > 1.0e-5 * length && s < (1.0 - 1.0e-5) * length && turn > 1.0e-7 &&
+          std::none_of(at.begin(), at.end(), [&](double t) { return std::abs(t - s) < 1.0e-5 * length; })) {
+        at.push_back(s);
+      }
+    }
+  }
+  return at;
+}
+
+// The far ends of a strip's lines by where they leave the edge. The lines
+// lean evenly from a corner to where a law bends, or to the other end: the
+// strip then stays as plain as its laws, and the kernel can put a wall on it.
 class FarBorder {
 public:
   FarBorder(const RuledSpec& spec, const RailChain& chain, const Link& link, double side)
       : m_spec(spec), m_chain(chain), m_link(link), m_side(side), m_length(link.rail->length()),
-        m_first(link.first[of_side(side)]), m_last(link.last[of_side(side)]),
-        // Without room for both zones the lean runs evenly over the edge.
-        m_even((m_first.shift != 0.0 || m_last.shift != 0.0) && m_first.reach + m_last.reach > m_length) {
+        m_first(link.first[of_side(side)]), m_last(link.last[of_side(side)]), m_first_to(m_length), m_last_to(m_length) {
     for (const Meeting* meeting : {&m_first, &m_last}) {
       if (meeting->shift > 0.0) {
         const gp_Pnt end = lawful(spec, chain, link, meeting == &m_first ? 0.0 : m_length, side);
         m_ends[meeting == &m_first ? 0 : 1] = end;
       }
     }
+    // The bends nearest the corners, where there is room before them.
+    for (const double s : law_bends(spec, chain, link)) {
+      if (s >= 2.0 * std::abs(m_first.shift)) {
+        m_first_to = std::min(m_first_to, s);
+      }
+      if (m_length - s >= 2.0 * std::abs(m_last.shift)) {
+        m_last_to = std::min(m_last_to, m_length - s);
+      }
+    }
   }
 
   // How far along the edge a line from `s` ends.
   double station(double s) const {
-    if (m_even) {
-      const double x = s / m_length;
-      return s - m_first.shift * (1.0 - x) + m_last.shift * x;
-    }
-    double at = s;
-    if (m_first.shift != 0.0) {
-      at -= m_first.shift * fading(s, m_first.reach);
-    }
-    if (m_last.shift != 0.0) {
-      at += m_last.shift * fading(m_length - s, m_last.reach);
-    }
-    return at;
+    return s - m_first.shift * std::max(0.0, 1.0 - s / m_first_to) +
+           m_last.shift * std::max(0.0, 1.0 - (m_length - s) / m_last_to);
   }
 
   // Where the line leaves that ends at a station; outside the edge where
@@ -512,18 +531,24 @@ public:
 
   // Where the border is once differentiable only.
   std::vector<double> joints() const {
+    // Not where nothing happens: a flat strip stays free of knots.
+    constexpr double kNothing = 1.0e-9;
+    const auto bent = [](const Meeting& meeting, const gp_Pnt& end) {
+      return meeting.shift > 0.0 &&
+             (gp_Vec(end, meeting.target) - meeting.slope * meeting.shift).Magnitude() > kNothing;
+    };
     std::vector<double> at;
-    if (m_first.shift > 0.0) {
+    if (bent(m_first, m_ends[0])) {
       at.push_back(foot(0.0));
     }
-    if (m_last.shift > 0.0) {
+    if (bent(m_last, m_ends[1])) {
       at.push_back(foot(m_length));
     }
-    if (m_first.reach > 0.0) {
-      at.push_back(rest_reach(m_first));
+    if (m_first.rest.Magnitude() > kNothing) {
+      at.push_back(foot(m_first.reach));
     }
-    if (m_last.reach > 0.0) {
-      at.push_back(m_length - rest_reach(m_last));
+    if (m_last.rest.Magnitude() > kNothing) {
+      at.push_back(foot(m_length - m_last.reach));
     }
     return at;
   }
@@ -538,20 +563,20 @@ public:
     } else {
       point = lawful(m_spec, m_chain, m_link, std::clamp(there, 0.0, m_length), m_side);
     }
+    // Nothing of a corner's rest is left at the edge's other end, where the
+    // next corner has its own.
+    const double from = station(0.0);
+    const double to = station(m_length);
     if (m_first.reach > 0.0) {
-      point.Translate(m_first.rest * fading(s, rest_reach(m_first)));
+      point.Translate(m_first.rest * fading(there - from, std::min(m_first.reach, to) - from));
     }
     if (m_last.reach > 0.0) {
-      point.Translate(m_last.rest * fading(m_length - s, rest_reach(m_last)));
+      point.Translate(m_last.rest * fading(to - there, to - std::max(m_length - m_last.reach, from)));
     }
     return point;
   }
 
 private:
-  // How far from its end a corner's rest is felt: nothing of it is left at
-  // the edge's other end, where the next corner has its own.
-  double rest_reach(const Meeting& meeting) const { return std::min(meeting.reach, m_length); }
-
   // Past the edge's end: on as the border ran, bent to the corner's point.
   static gp_Pnt past(const Meeting& meeting, const gp_Pnt& end, double by) {
     const double x = by / meeting.shift;
@@ -566,7 +591,8 @@ private:
   double m_length;
   const Meeting& m_first;
   const Meeting& m_last;
-  bool m_even;
+  double m_first_to; // mm from its end: how far the lean of each corner goes
+  double m_last_to;
   std::array<gp_Pnt, 2> m_ends;
 };
 
@@ -652,21 +678,14 @@ void check_meeting(const Geom_BSplineSurface& before, const Geom_BSplineSurface&
   }
 }
 
-// Where along an edge a law in proportion bends.
-std::vector<double> bends(const RuledSpec& spec, const RailChain& chain, const Link& link, const FarBorder& border) {
+// Where along an edge its strip is cut: where a law in proportion bends.
+std::vector<double> cuts(const RuledSpec& spec, const RailChain& chain, const Link& link, const FarBorder& border) {
   const double length = link.rail->length();
   std::vector<double> at{0.0};
-  for (const std::optional<Law>* law : {&spec.distance_law, &spec.angle_law}) {
-    if (!*law || (*law)->smooth) {
-      continue;
-    }
-    for (const LawPoint& point : (*law)->points) {
-      const double s = border.foot(point.at * chain.length - link.start);
-      const double turn = std::abs((*law)->slope_after(point.at) - (*law)->slope_before(point.at)) / chain.length;
-      if (s > 1.0e-5 * length && s < (1.0 - 1.0e-5) * length && turn > 1.0e-7 &&
-          std::none_of(at.begin(), at.end(), [&](double t) { return std::abs(t - s) < 1.0e-5 * length; })) {
-        at.push_back(s);
-      }
+  for (const double bend : law_bends(spec, chain, link)) {
+    const double s = border.foot(bend);
+    if (s > 1.0e-5 * length && s < (1.0 - 1.0e-5) * length) {
+      at.push_back(s);
     }
   }
   // A strip round to its own start is two faces, which can meet there.
@@ -778,7 +797,7 @@ ShapePtr detail::law_extension(const Shape& body, const RuledSpec& spec) {
             continue;
           }
           const FarBorder border(spec, chain, link, side);
-          const std::vector<double> at = bends(spec, chain, link, border);
+          const std::vector<double> at = cuts(spec, chain, link, border);
           for (std::size_t k = 0; k + 1 < at.size(); ++k) {
             const occ::handle<Geom_BSplineSurface> made = strip(spec, chain, link, border, at[k], at[k + 1]);
             if (k == 0) {

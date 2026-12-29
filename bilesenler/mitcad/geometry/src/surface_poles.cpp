@@ -237,6 +237,10 @@ std::optional<IsoLine> iso_line(const Geom2d_Curve& curve, double first, double 
   return keeps_u ? IsoLine{true, ma.X(), ma.Y(), mb.Y()} : IsoLine{false, ma.Y(), ma.X(), mb.X()};
 }
 
+// The tolerance for an edge measured to have this gap: a narrow peak
+// between the places looked at may be higher.
+double covering(double gap) { return gap * 1.05 + std::min(gap, 1.0e-6); }
+
 // The largest gap between an edge's curve and its curve on the surface.
 double curve_gap(const Geom_Curve& curve, const occ::handle<Geom2d_Curve>& on, const Geom_BSplineSurface& surface,
                  double first, double last) {
@@ -247,15 +251,21 @@ double curve_gap(const Geom_Curve& curve, const occ::handle<Geom2d_Curve>& on, c
       on, first, last, std::vector<double>(surface.UKnots().begin(), surface.UKnots().end()),
       period(u1, u2, surface.IsUPeriodic()), std::vector<double>(surface.VKnots().begin(), surface.VKnots().end()),
       period(v1, v2, surface.IsVPeriodic()));
-  if (const auto spline = occ::down_cast<Geom2d_BSplineCurve>(on)) {
-    for (const double knot : spline->Knots()) {
+  const auto add = [&](const NCollection_Array1<double>& knots) {
+    for (const double knot : knots) {
       if (knot > first && knot < last) {
         breaks.push_back(knot);
       }
     }
-    std::sort(breaks.begin(), breaks.end());
+  };
+  if (const auto spline = occ::down_cast<Geom2d_BSplineCurve>(on)) {
+    add(spline->Knots());
   }
-  return detail::largest_along(breaks, 240, [&](double t) {
+  if (const auto* spline = dynamic_cast<const Geom_BSplineCurve*>(&curve)) {
+    add(spline->Knots()); // the gap peaks between the fitted curve's own
+  }
+  std::sort(breaks.begin(), breaks.end());
+  return detail::largest_along(breaks, 2000, [&](double t) {
     const gp_Pnt2d uv = on->Value(t);
     return curve.Value(t).Distance(surface.Value(uv.X(), uv.Y()));
   });
@@ -290,6 +300,9 @@ void refuse_flattened(const TopoDS_Face& old, const FaceNet& face, const Geom_BS
   const std::size_t nv = vs.size();
   std::vector<bool> over(us.size() * nv, true);
   std::vector<gp_Vec> normals(us.size() * nv);
+  // Against the old normal, as a share of its area: below zero the face
+  // shows its other side.
+  std::vector<double> shares(us.size() * nv, 1.0);
   double area = 0.0;
   double was_area = 0.0;
   double least = 1.0;
@@ -310,6 +323,9 @@ void refuse_flattened(const TopoDS_Face& old, const FaceNet& face, const Geom_BS
       const double size = normals[k].Magnitude();
       area += size * width;
       was_area += was.Magnitude() * width;
+      if (was.Magnitude() > 0.0) {
+        shares[k] = normals[k].Dot(was) / was.SquareMagnitude();
+      }
       if (size > 0.0 && was.Magnitude() > 0.0) {
         const double turn = normals[k].Dot(was) / (size * was.Magnitude());
         least = std::min(least, turn);
@@ -351,6 +367,139 @@ void refuse_flattened(const TopoDS_Face& old, const FaceNet& face, const Geom_BS
     }
     return true;
   };
+  const auto refuse = [&](const gp_Pnt2d& uv) {
+    const gp_Pnt2d at = map(uv);
+    throw std::invalid_argument(placed_error("the moves fold the face back onto itself; move the control points "
+                                             "less far",
+                                             "the moves fold the face back onto itself",
+                                             {point_place(surface.Value(at.X(), at.Y()))}));
+  };
+  // A curved face does not turn back at once but round an edge as good as
+  // sharp: from `a` to `b`, one of them showing the other side, the place
+  // where it turns is looked at. Whether it is rounder than `sharpest`.
+  double sharpest = 0.0;
+  {
+    gp_Pnt corners[2];
+    for (const int way : {1, 2, 3}) {
+      double low = 1.0e300;
+      double high = -1.0e300;
+      for (const gp_Pnt& pole : surface.Poles()) {
+        low = std::min(low, pole.Coord(way));
+        high = std::max(high, pole.Coord(way));
+      }
+      corners[0].SetCoord(way, low);
+      corners[1].SetCoord(way, high);
+    }
+    sharpest = 1.0e-3 * corners[0].Distance(corners[1]);
+  }
+  const auto turned_sharply = [&](gp_Pnt2d a, gp_Pnt2d b) {
+    const gp_Pnt2d start = a;
+    const gp_Vec2d way(a, b);
+    const auto along = [&](double t) { return start.Translated(way * t); };
+    const auto side = [&](double t) {
+      const gp_Pnt2d uv = along(t);
+      return after(uv.X(), uv.Y()).Dot(before(uv.X(), uv.Y())) < 0.0;
+    };
+    double from = 0.0;
+    double to = 1.0;
+    const bool first = side(from);
+    for (int round = 0; round < 50; ++round) {
+      const double middle = 0.5 * (from + to);
+      (side(middle) == first ? from : to) = middle;
+    }
+    // The least stretch round the place over which a surface turns by a
+    // tenth of a radian: its radius there.
+    const auto radius = [&](const auto& normal, const auto& point) {
+      for (double half = 1.0e-9; half < 1.0; half *= 2.0) {
+        const gp_Pnt2d p = along(std::max(0.0, from - half));
+        const gp_Pnt2d q = along(std::min(1.0, to + half));
+        const gp_Vec np = normal(p.X(), p.Y());
+        const gp_Vec nq = normal(q.X(), q.Y());
+        if (np.Magnitude() <= 0.0 || nq.Magnitude() <= 0.0) {
+          continue;
+        }
+        const double angle = np.Angle(nq);
+        if (angle > 0.1) {
+          return point(p).Distance(point(q)) / angle;
+        }
+      }
+      return std::numeric_limits<double>::infinity();
+    };
+    const auto now = [&](const gp_Pnt2d& uv) {
+      const gp_Pnt2d at = map(uv);
+      return surface.Value(at.X(), at.Y());
+    };
+    const auto was = [&](const gp_Pnt2d& uv) { return face.source->Value(uv.X(), uv.Y()); };
+    return radius(after, now) < sharpest && !(radius(before, was) < sharpest);
+  };
+  std::vector<std::pair<double, std::size_t>> lows;
+  for (std::size_t i = 0; i < us.size(); ++i) {
+    for (std::size_t j = 0; j < nv; ++j) {
+      const std::size_t k = i * nv + j;
+      if (!over[k]) {
+        continue;
+      }
+      bool lowest = shares[k] > 0.0 && shares[k] < 0.5;
+      for (const auto& [ni, nj] : {std::pair(i + 1, j), std::pair(i, j + 1), std::pair(i - 1, j), std::pair(i, j - 1)}) {
+        if (ni >= us.size() || nj >= nv || !over[ni * nv + nj]) {
+          continue; // one before the first is past the last
+        }
+        const double beside = shares[ni * nv + nj];
+        lowest = lowest && shares[k] <= beside;
+        if (shares[k] * beside < 0.0 && turned_sharply({us[i], vs[j]}, {us[ni], vs[nj]})) {
+          refuse({us[i], vs[j]});
+        }
+      }
+      if (lowest) {
+        lows.emplace_back(shares[k], k);
+      }
+    }
+  }
+  // Between the places looked at: from those that come nearest to it.
+  std::sort(lows.begin(), lows.end());
+  lows.resize(std::min<std::size_t>(lows.size(), 16));
+  for (const auto& [share, k] : lows) {
+    const gp_Pnt2d start(us[k / nv], vs[k % nv]);
+    gp_Pnt2d best = start;
+    double least_share = share;
+    double step_u = (us.back() - us.front()) / static_cast<double>(us.size());
+    double step_v = (vs.back() - vs.front()) / static_cast<double>(nv);
+    for (int round = 0; round < 24 && least_share >= 0.0; ++round) {
+      bool moved = false;
+      for (const auto& [du, dv] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+        const gp_Pnt2d there(std::clamp(best.X() + du * step_u, u1, u2), std::clamp(best.Y() + dv * step_v, v1, v2));
+        const gp_Vec was = before(there.X(), there.Y());
+        if (was.Magnitude() <= 0.0 || (inside && inside->Perform(there) == TopAbs_OUT)) {
+          continue;
+        }
+        const double here = after(there.X(), there.Y()).Dot(was) / was.SquareMagnitude();
+        if (here < least_share) {
+          least_share = here;
+          best = there;
+          moved = true;
+        }
+      }
+      if (!moved) {
+        step_u *= 0.5;
+        step_v *= 0.5;
+      }
+    }
+    if (!(least_share < 0.0)) {
+      continue;
+    }
+    if (turned_sharply(start, best)) {
+      refuse(best);
+    }
+    // The edge it turns round is sharper on one side than on another.
+    const double wide_u = (us.back() - us.front()) / static_cast<double>(us.size());
+    const double wide_v = (vs.back() - vs.front()) / static_cast<double>(nv);
+    for (const auto& [du, dv] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+      const gp_Pnt2d there(std::clamp(best.X() + du * wide_u, u1, u2), std::clamp(best.Y() + dv * wide_v, v1, v2));
+      if (after(there.X(), there.Y()).Dot(before(there.X(), there.Y())) > 0.0 && turned_sharply(there, best)) {
+        refuse(best);
+      }
+    }
+  }
   for (std::size_t i = 0; i < us.size(); ++i) {
     for (std::size_t j = 0; j < nv; ++j) {
       const std::size_t k = i * nv + j;
@@ -366,11 +515,7 @@ void refuse_flattened(const TopoDS_Face& old, const FaceNet& face, const Geom_BS
         const gp_Pnt2d from(us[i], vs[j]);
         const gp_Pnt2d to(us[ni], vs[nj]);
         if (folded(after, from, to) && !folded(before, from, to)) {
-          const gp_Pnt2d at = map(from);
-          throw std::invalid_argument(placed_error("the moves fold the face back onto itself; move the control points "
-                                                   "less far",
-                                                   "the moves fold the face back onto itself",
-                                                   {point_place(surface.Value(at.X(), at.Y()))}));
+          refuse(from);
         }
       }
     }
@@ -551,7 +696,7 @@ ShapePtr on_surface(const Shape& body, int f, const FaceNet& face, const occ::ha
           if (seam) {
             gap = std::max(gap, curve_gap(*curve, b, *surface, first, last));
           }
-          tolerance = std::max(tolerance, gap * 1.05);
+          tolerance = std::max(tolerance, covering(gap));
         }
       }
       on_face(edge, a, b, tolerance);
@@ -616,7 +761,7 @@ ShapePtr on_surface(const Shape& body, int f, const FaceNet& face, const occ::ha
       if (seam) {
         gap = std::max(gap, curve_gap(*curve, b, *surface, first, last));
       }
-      const double tolerance = std::max(Precision::Confusion(), gap * 1.05);
+      const double tolerance = std::max(Precision::Confusion(), covering(gap));
       builder.MakeEdge(made, curve, tolerance);
       on_face(made, a, b, tolerance);
     }

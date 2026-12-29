@@ -18,6 +18,8 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -25,6 +27,7 @@
 #include <BRepGProp.hxx>
 #include <BRepLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -1171,6 +1174,106 @@ void test_a_net_of_other_patches_is_not_taken_for_the_old() {
   CHECK(valid(*g::edit_surface(*quartic.body, "", edit)));
 }
 
+// A sheet of about 100 by 80 mm with `height` mm of waves in it, 22 by 18
+// patches.
+g::ShapePtr waves(double height) {
+  NCollection_Array2<gp_Pnt> poles(1, 25, 1, 21);
+  for (int i = 1; i <= 25; ++i) {
+    for (int j = 1; j <= 21; ++j) {
+      const double u = (i - 1) / 24.0;
+      const double v = (j - 1) / 20.0;
+      poles(i, j) = gp_Pnt(100 * u, 80 * v, height * std::sin(2.6 * u + 0.4) * std::cos(2.1 * v));
+    }
+  }
+  const auto even = [](int spans) {
+    NCollection_Array1<double> knots(1, spans + 1);
+    NCollection_Array1<int> mults(1, spans + 1);
+    for (int i = 0; i <= spans; ++i) {
+      knots(i + 1) = double(i) / spans;
+      mults(i + 1) = i == 0 || i == spans ? 4 : 1;
+    }
+    return std::pair(knots, mults);
+  };
+  const auto [ku, mu] = even(22);
+  const auto [kv, mv] = even(18);
+  return sheet_of(new Geom_BSplineSurface(poles, ku, kv, mu, mv, 3, 3), 0.0, 1.0, 0.0, 1.0);
+}
+
+void test_a_curved_face_folded_onto_itself_is_refused() {
+  // The control point slid along the face past the next ones: only a flat
+  // face turns back at once, others round an edge of 0.00001 to 0.1 mm.
+  for (const double height : {0.0, 0.01, 1.0, 12.0}) {
+    const g::ShapePtr sheet = waves(height);
+    const auto slid = [&](const gp_Vec& by) { return g::edit_surface(*sheet, "", edit_of(*sheet, {move(12, 10, by)})); };
+    for (const double by : {5.0, 8.0}) {
+      CHECK(valid(*slid(gp_Vec(by, 0, 0))));
+    }
+    for (const double by : {15.0, 20.0, 60.0, 150.0}) {
+      CHECK(throws_with([&] { slid(gp_Vec(by, 0, 0)); }, "fold the face back onto itself"));
+    }
+    // A tall, thin peak is no fold.
+    CHECK(valid(*slid(gp_Vec(0, 0, 80))));
+  }
+}
+
+void test_a_side_in_one_point_keeps_its_tangents() {
+  const occ::handle<Geom_Surface> ball = new Geom_SphericalSurface(gp_Ax3(), 25.0);
+  const g::ShapePtr octant = sheet_of(ball, 0.0, 0.5 * kPi, 0.0, 0.5 * kPi);
+  const g::ShapePtr wedge = sheet_of(ball, 0.0, 1.2, -0.5 * kPi, 0.5 * kPi);
+  for (const g::ShapePtr& sheet : {octant, wedge}) {
+    for (const int degree : {3, 4, 5}) {
+      for (const int spans : {16, 20, 31}) {
+        const g::RebuiltSurface made =
+            g::rebuild_surface(*sheet, "", net_fit(degree, degree, spans, spans), BorderHold::G1, {});
+        CHECK(valid(*made.body) && made.deviation < 1e-3);
+        // Beside the pole, against the sphere's own normal.
+        const occ::handle<Geom_Surface> on = BRep_Tool::Surface(face_of(*made.body));
+        double u1 = 0, u2 = 0, v1 = 0, v2 = 0;
+        on->Bounds(u1, u2, v1, v2);
+        double worst = 0.0;
+        for (int i = 0; i <= 20; ++i) {
+          for (const double in : {1e-4, 1e-3, 1e-2}) {
+            gp_Pnt p;
+            gp_Vec du, dv;
+            on->D1(u1 + (u2 - u1) * i / 20.0, v2 - (v2 - v1) * in, p, du, dv);
+            worst = std::max(worst, du.Crossed(dv).Angle(gp_Vec(gp_Pnt(0, 0, 0), p)) * kDegrees);
+          }
+        }
+        CHECK(worst < kAngle);
+      }
+    }
+  }
+}
+
+void test_a_tube_with_a_hole_is_refitted_at_any_size() {
+  // Edges once a rounding farther off than their tolerance said.
+  struct Case {
+    double hole, angle;
+    int u, v;
+  };
+  for (const Case& c : {Case{24, 0, 24, 12}, Case{26, 0.3, 32, 16}, Case{30, 0, 24, 12}, Case{32, 0.3, 24, 12},
+                        Case{34, 0, 16, 4}, Case{34, kPi / 4, 16, 4}, Case{34, kPi / 2, 16, 4}}) {
+    const gp_Dir way(std::cos(c.angle), std::sin(c.angle), 0);
+    const TopoDS_Shape cut =
+        BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(20.0, 60.0).Shape(),
+                        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 30).Translated(gp_Vec(way) * -50.0), way),
+                                                 c.hole / 2, 100.0)
+                            .Shape())
+            .Shape();
+    for (TopExp_Explorer f(cut, TopAbs_FACE); f.More(); f.Next()) {
+      const BRepAdaptor_Surface on(TopoDS::Face(f.Current()));
+      if (on.GetType() == GeomAbs_Cylinder && std::abs(on.Cylinder().Radius() - 20.0) < 1e-9) {
+        const g::ShapePtr tube = sheet_of({TopoDS::Face(BRepBuilderAPI_Copy(f.Current()).Shape())});
+        const g::RebuiltSurface made = g::rebuild_surface(*tube, "", net_fit(3, 3, c.u, c.v), BorderHold::Free, {});
+        const Kept kept = kept_edges(*made.body);
+        std::printf("tube with a hole of %.0f mm: edges %.2e mm off, %.2e mm above their tolerance\n", c.hole, kept.gap,
+                    kept.above);
+        CHECK(valid(*made.body) && kept.gap <= 1e-5 && kept.above <= 0.0);
+      }
+    }
+  }
+}
+
 } // namespace
 } // namespace test
 
@@ -1201,6 +1304,9 @@ MITCAD_BUNDLED_TEST(surface_poles) {
   RUN(test_slips_at_a_joined_edge_do_not_add_up);
   RUN(test_a_face_without_area_or_folded_is_refused);
   RUN(test_a_net_of_other_patches_is_not_taken_for_the_old);
+  RUN(test_a_curved_face_folded_onto_itself_is_refused);
+  RUN(test_a_side_in_one_point_keeps_its_tangents);
+  RUN(test_a_tube_with_a_hole_is_refitted_at_any_size);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {
     std::fprintf(stderr, "an input changed: %s\n", change.c_str());

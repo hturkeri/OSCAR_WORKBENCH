@@ -651,10 +651,15 @@ struct Across {
   double curvature = 0.0;
 };
 
-std::optional<Across> across_border(const Geom_Surface& surface, const gp_Pnt2d& uv, const gp_Vec2d& along_uv) {
+std::optional<Across> across_border(const Geom_Surface& surface, const gp_Pnt2d& uv, const gp_Vec2d& along_uv,
+                                    const gp_Vec2d& range, double size) {
   Across out;
   gp_Vec du, dv, duu, dvv, duv;
   surface.D2(uv.X(), uv.Y(), out.point, du, dv, duu, dvv, duv);
+  // At a side in one point what is left of a derivative is rounding.
+  if (std::min(du.Magnitude() * range.X(), dv.Magnitude() * range.Y()) <= 1.0e-7 * size) {
+    return std::nullopt;
+  }
   gp_Vec normal = du.Crossed(dv);
   if (normal.Magnitude() <= 1.0e-9 * du.Magnitude() * dv.Magnitude() || normal.Magnitude() < 1.0e-14) {
     return std::nullopt;
@@ -745,12 +750,18 @@ std::pair<double, double> nearest_on(const Geom_Surface& surface, const Track& t
   return {nearest, best};
 }
 
+// How far inside a side in one point its normals are taken, as a share of
+// the surface.
+constexpr double kInside = 1.0e-3;
+
 // Throws in words where an edge of the face misses on the fit what it is
 // to keep. Each point of the new edge is held against the nearest one of
 // the old.
 void check_borders(const std::vector<FaceEdge>& edges, const FaceNet& face, const Geom_BSplineSurface& net,
                    const BorderHolds& holds, BorderHold trims) {
   const double size = net_size(net);
+  const std::array<bool, 4> points = collapsed_sides(net);
+  const gp_Vec2d range(face.u2 - face.u1, face.v2 - face.v1);
   double gap = 0.0;
   double angle = 0.0;
   double curvature = 0.0; // as a share of what may differ
@@ -775,8 +786,15 @@ void check_borders(const std::vector<FaceEdge>& edges, const FaceNet& face, cons
       gp_Pnt2d uv, at;
       gp_Vec2d along, there;
       edge.curve->D1(t, uv, along);
+      if (edge.side >= 0 && points[static_cast<std::size_t>(edge.side)]) {
+        // A side in one point has its normals just inside it.
+        const double in = edge.side == kUStart || edge.side == kVStart ? kInside : -kInside;
+        uv.Translate(edge.side < 2 ? gp_Vec2d(in * range.X(), 0.0) : gp_Vec2d(0.0, in * range.Y()));
+        return std::pair(across_border(*face.source, uv, along, range, size),
+                         across_border(net, uv, along, range, size));
+      }
       track.curve->D1(nearest_on(*face.source, track, net.Value(uv.X(), uv.Y()), t).first, at, there);
-      return std::pair(across_border(*face.source, at, there), across_border(net, uv, along));
+      return std::pair(across_border(*face.source, at, there, range, size), across_border(net, uv, along, range, size));
     };
     angle = std::max(angle, largest_along(breaks, kLeast, [&](double t) {
       const auto [was, is] = both(t);

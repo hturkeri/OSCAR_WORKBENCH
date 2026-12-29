@@ -34,6 +34,7 @@
 #include <gp_Ax2.hxx>
 #include <gp_Ax2d.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
 
 #include "mitcad/geometry/input_check.hpp"
@@ -351,6 +352,29 @@ void test_laws_that_bend_across_curved_trims() {
   }
 }
 
+void test_a_roof_over_a_hole_is_thickened() {
+  // The ridge runs into a round hole.
+  BRepBuilderAPI_MakeFace plate(gp_Pln(), 0, 60, 0, 40);
+  const TopoDS_Edge round = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(30, 20, 0), gp_Dir(0, 0, 1)), 8.0)).Edge();
+  plate.Add(TopoDS::Wire(BRepBuilderAPI_MakeWire(round).Wire().Reversed()));
+  const geo::ShapePtr flat = sheet({plate.Face()});
+  const geo::ShapePtr roof =
+      geo::variable_offset("F5", *flat, "", law(Law{{{0.0, 1.0}, {0.5, 5.0}, {1.0, 1.0}}, false}, false));
+  for (const double wall : {0.5, 2.0}) {
+    const geo::ShapePtr solid = geo::thicken("F9", *roof, wall, false);
+    const double skin = std::abs(wall) * area(roof->occt());
+    std::printf("  roof over a hole, wall %.1f: volume %.3f of %.3f\n", wall, volume(solid->occt()), skin);
+    CHECK(valid(*solid) && std::abs(std::abs(volume(solid->occt())) - skin) < 0.02 * skin);
+  }
+}
+
+void test_a_distance_close_to_the_radius_is_told_as_that() {
+  const geo::ShapePtr tube = sheet(new Geom_CylindricalSurface(gp_Ax3(), 20.0), 0.2, 2.2, 0.0, 40.0);
+  const auto inside = [&](double by) { return geo::variable_offset("F5", *tube, "", corners(-by, -by, -by, -by)); };
+  CHECK(refused([&] { inside(19.99); }, "19.99 mm comes too close to the radius of 20 mm"));
+  CHECK(refused([&] { inside(20.0); }, "20 mm is not less than the radius of 20 mm"));
+}
+
 void test_a_narrow_bend_is_not_folded() {
   // A long panel with a bead 60 wide, its knots close together there only.
   std::vector<double> xs;
@@ -400,6 +424,8 @@ MITCAD_BUNDLED_TEST(variable_offset) {
   RUN(test_a_freeform_and_a_trimmed_face);
   RUN(test_the_range_is_the_trim_curves_own);
   RUN(test_laws_that_bend_across_curved_trims);
+  RUN(test_a_roof_over_a_hole_is_thickened);
+  RUN(test_a_distance_close_to_the_radius_is_told_as_that);
   RUN(test_a_narrow_bend_is_not_folded);
   RUN(test_offsets_are_refused_in_words);
 #undef RUN

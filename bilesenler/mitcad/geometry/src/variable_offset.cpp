@@ -590,9 +590,12 @@ ShapePtr variable_offset(const std::string& feature, const Shape& body, const st
       }
     }
     if (tightest.share > 1.0 - 1.0e-3) {
-      const std::string text = "variable offset: the distance of " + number(tightest.distance) +
-                               " mm is not less than the radius of " + number(tightest.radius) +
-                               " mm the face is curved with there, so the offset would fold over itself";
+      const bool over = tightest.share >= 1.0;
+      const std::string text =
+          "variable offset: the distance of " + number(tightest.distance) +
+          (over ? " mm is not less than the radius of " : " mm comes too close to the radius of ") +
+          number(tightest.radius) + " mm the face is curved with there, so the offset would " +
+          (over ? "fold over itself" : "shrink to almost nothing");
       std::vector<ErrorPlace> places = here;
       places.push_back(point_place(tightest.at));
       throw std::invalid_argument(placed_error(text, text + ", on face " + name, places));

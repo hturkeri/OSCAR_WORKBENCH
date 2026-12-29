@@ -344,27 +344,6 @@ void test_an_edge_between_two_faces() {
   CHECK(strip->face_names(0).front() == "F5:ruled(" + edge + ")");
 }
 
-// Lines on the plane z = 0 that leave an edge square to it, of those that
-// start more than `zone` mm from its ends: the most any leans.
-double leaning(const geo::Shape& strips, double length, double zone) {
-  double worst = 0.0;
-  for (int f = 0; f < strips.face_count(); ++f) {
-    const BRepAdaptor_Surface surface(strips.face(f));
-    const double u1 = surface.FirstUParameter(), u2 = surface.LastUParameter();
-    for (int i = 0; i <= 200; ++i) {
-      const double u = u1 + (u2 - u1) * i / 200.0; // mm along the edge
-      if (std::min(u, length - u) < zone) {
-        continue;
-      }
-      gp_Pnt p;
-      gp_Vec along, out;
-      surface.D1(u, surface.FirstVParameter(), p, along, out);
-      worst = std::max(worst, std::abs(along.Normalized().Dot(out.Normalized())));
-    }
-  }
-  return worst;
-}
-
 void test_the_width_square_to_the_edge_holds_up_to_a_corner() {
   // A steep law round one corner of a square plate, outwards; the strip on
   // the other side is cut off by its neighbour.
@@ -383,12 +362,75 @@ void test_the_width_square_to_the_edge_holds_up_to_a_corner() {
     off.print(role);
     CHECK(off.measured > 150 && off.width < 1e-5 && off.angle < 1e-4);
   }
-  // Inside, the borders cross where one is as wide as the other is short:
-  // p = 22.5 + 0.175 q and q = 22.5 - 0.175 p before and after the corner.
-  const double p = 22.5 * 1.175 / (1 + 0.175 * 0.175);
-  const double lean = leaning(*strips, 100.0, 2.0 * p + 1e-3);
-  std::printf("  lean outside the corner's zone %.1e\n", lean);
-  CHECK(lean < 1e-9);
+}
+
+// A plate with two corners of 45 degrees `length` mm apart on its lower
+// right, and strips off the three edges there.
+geo::ShapePtr short_edge(double length, bool both_sides) {
+  const double c = std::sqrt(0.5) * length;
+  const gp_Pnt at[] = {{0, 0, 0}, {60, 0, 0}, {60 + c, c, 0}, {60 + c, c + 60, 0}, {0, c + 60, 0}};
+  BRepBuilderAPI_MakeWire wire;
+  for (int i = 0; i < 5; ++i) {
+    wire.Add(BRepBuilderAPI_MakeEdge(at[i], at[(i + 1) % 5]).Edge());
+  }
+  const geo::ShapePtr plate = sheet({BRepBuilderAPI_MakeFace(gp_Pln(), wire.Wire()).Face()});
+  geo::RuledSpec spec = spec_at({gp_Pnt(30, 0, 0), gp_Pnt(60 + c / 2, c / 2, 0), gp_Pnt(60 + c, c + 30, 0)}, RuledMode::Angle);
+  spec.distance_law = Law{{{0.0, 5.0}, {1.0, 5.5}}, false};
+  spec.angle_law = Law{{{0.0, 1.0}, {1.0, 1.2}}, false};
+  spec.both_sides = both_sides;
+  spec.flip = !both_sides;
+  return geo::ruled_surface(*plate, spec);
+}
+
+void test_strips_on_a_short_edge_meet_at_both_corners() {
+  // The strips inside the corners: what one corner leaves to the place
+  // between two borders once was felt at the other (0.0076 mm open at 4 mm).
+  for (const double length : {4.0, 5.0, 7.0, 9.0, 9.9, 20.0}) {
+    for (const bool both : {false, true}) {
+      const geo::ShapePtr strips = short_edge(length, both);
+      CHECK(valid(*strips) && strips->face_count() == (both ? 6 : 3));
+      std::printf("  short edge of %.1f mm, %s: %d free edges\n", length, both ? "both sides" : "inside", free_edges(*strips));
+      CHECK(free_edges(*strips) == (both ? 10 : 8));
+      CHECK(geo::open_boundary_edges(*strips).size() == 1);
+    }
+  }
+}
+
+// The three edges of a plate as in a box's top, at an angle of 1 rad.
+geo::RuledSpec framed(double w1, double w2, bool both_sides) {
+  geo::RuledSpec spec = spec_at({gp_Pnt(30, 0, 0), gp_Pnt(60, 15, 0), gp_Pnt(30, 30, 0)}, RuledMode::Angle);
+  spec.distance_law = Law{{{0.0, w1}, {1.0, w2}}, false};
+  spec.angle = 1.0;
+  spec.both_sides = both_sides;
+  return spec;
+}
+
+void test_mitred_strips_are_thickened_exactly_or_refused() {
+  const geo::ShapePtr flat = sheet(new Geom_Plane(gp_Ax3()), 0.0, 60.0, 0.0, 30.0);
+  for (const bool both : {false, true}) {
+    const geo::ShapePtr strips = geo::ruled_surface(*flat, framed(5.0, 5.0, both));
+    for (const double wall : {0.05, 0.3, 1.0}) {
+      const geo::ShapePtr solid = geo::thicken("F9", *strips, wall, false);
+      double loose = 0.0; // the kernel can call a solid valid whose edges are mm off
+      for (TopExp_Explorer e(solid->occt(), TopAbs_EDGE); e.More(); e.Next()) {
+        loose = std::max(loose, BRep_Tool::Tolerance(TopoDS::Edge(e.Current())));
+      }
+      const double skin = wall * area(strips->occt());
+      std::printf("  %s, wall %.2f: volume %.3f of %.3f, edges within %.1e mm\n", both ? "both sides" : "one side", wall,
+                  volume(solid->occt()), skin, loose);
+      CHECK(valid(*solid) && loose < 1e-5);
+      CHECK(std::abs(std::abs(volume(solid->occt())) - skin) < 0.01 * skin);
+    }
+  }
+  // With an angle that changes, the two sides cannot run into each other
+  // smoothly and keep it; one side alone can be thickened.
+  geo::RuledSpec spec = framed(5.0, 5.0, true);
+  spec.angle_law = Law{{{0.0, kPi / 18}, {1.0, 8 * kPi / 18}}, false};
+  const geo::ShapePtr both = geo::ruled_surface(*flat, spec);
+  CHECK(valid(*both));
+  CHECK(refused([&] { geo::thicken("F9", *both, 0.3, false); }, "thicken them as surfaces of their own"));
+  spec.both_sides = false;
+  check_usable(geo::ruled_surface(*flat, spec), "one side with a changing angle", 0.3);
 }
 
 // A closed curve with a corner at the origin, about 90 degrees, on z = 0.
@@ -503,6 +545,8 @@ MITCAD_BUNDLED_TEST(law_extension) {
   RUN(test_a_freeform_chain_on_both_sides);
   RUN(test_an_edge_between_two_faces);
   RUN(test_the_width_square_to_the_edge_holds_up_to_a_corner);
+  RUN(test_strips_on_a_short_edge_meet_at_both_corners);
+  RUN(test_mitred_strips_are_thickened_exactly_or_refused);
   RUN(test_one_closed_edge_with_a_corner);
   RUN(test_a_closed_chain_reversed_starts_where_it_did);
   RUN(test_directions_that_change_sides_are_told);
