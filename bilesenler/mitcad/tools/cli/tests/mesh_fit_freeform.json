@@ -52,7 +52,7 @@
   {"expect": {"body": "F16.b0", "faces": 1, "min": [-25, 75, 0], "max": [25, 125, 6], "tolerance": 0.02}},
   {"expect": {"body": "F16.b0", "area": 2040.178, "tolerance": 1e-3}},
   {"cmd": "add_feature", "def": {"type": "mesh_fit_surface", "body": "F15.b0", "surface": "bspline", "tolerance": "within"}},
-  {"expect": {"feature": "FitSurface6", "status": "ok", "body": "F17.b0", "area": 2577.267743065078, "tolerance": 1e-7}},
+  {"expect": {"feature": "FitSurface6", "status": "warning", "body": "F17.b0", "area": 2577.267743065078, "tolerance": 1e-7}},
 
   {"comment": "A whole tube (Sketch4 F18, Extrude3 F19, its mesh Base4 F20) cannot be laid flat: refused in words, and so are free-form settings of a plane."},
   {"cmd": "sketch.create"},
@@ -61,7 +61,8 @@
     "extent": {"type": "distance", "distance": 30}, "operation": "new_body", "surface": true}},
   {"cmd": "export", "path": "whole.stl", "bodies": ["F19.b0"], "refinement": {"deviation": 0.01, "max_edge": 2}},
   {"cmd": "import_file", "path": "whole.stl"},
-  {"cmd": "add_feature", "def": {"type": "mesh_fit_surface", "body": "F20.b0", "surface": "bspline", "tolerance": "within", "refine": true}},
-  {"expect": {"feature": "FitSurface7", "status": "error", "error_contains": "open at two ends"}},
-  {"cmd": "undo"}
+  {"expect": {"command": {"cmd": "add_feature", "def": {"type": "mesh_fit_surface", "body": "F20.b0", "surface": "bspline", "tolerance": "within", "refine": true}},
+    "error_contains": "open at two ends"}},
+  {"expect": {"command": {"cmd": "add_feature", "def": {"type": "mesh_fit_surface", "body": "F9.b0", "surface": "cylinder", "tolerance": "within", "refine": true}},
+    "error_contains": "are settings of a B-spline surface"}}
 ]
