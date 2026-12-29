@@ -46052,6 +46052,7 @@ Control points are numbered from 0, `u` first.
 
 ```json
 {"type": "edit_surface", "body": "F2.b0", "face": "F2:offset(F1:side0)", "net": [6, 5],
+ "degree": [2, 3], "patches": [3, 2],
  "rebuild": {"v_degree": 3, "v_patches": 2},
  "moves": [{"u": 1, "v": 2, "offset": [0, 0, 5]},
            {"v": 3, "offset": [1, 0, -2], "radius": 15, "falloff": "linear"}],
@@ -46061,12 +46062,18 @@ Control points are numbered from 0, `u` first.
 - `face`: the body's only face when left out.
 - `rebuild` (`u_degree`, `v_degree`, `u_patches`, `v_patches`, each left
   out keeps the face's own): the net is rebuilt first, as Rebuild Surface
-  does, its borders kept at least G0; where that is a fit the feature's
+  does, its edges kept at least G0, trims too; where that is a fit the feature's
   information tells how far the net lies from the face.
 - `net`: the control points in u and in v of the net the moves were made
   on. When what comes before the feature changes the face, the moves are
   made on its new net; when they change the size of the net the feature
   fails and says both sizes.
+- `degree`, `patches` (optional, each in u and in v): those of the same net,
+  as the `surface_poles` query gives them. Nets of one size may differ in
+  them (6 points: 3 patches of degree 3, or 1 of degree 5), and the moves
+  would take other places of the face: with them the feature fails then and
+  says both. Give them always; without them (designs saved before) only the
+  size is compared.
 - `moves`: at least one. `u` and `v` name a control point, only `u` the row
   of every `v`, only `v` the row of every `u`. `offset` (mm) is in the
   body's coordinates. With `radius` (mm; 0, the default: none) the control
@@ -46077,7 +46084,12 @@ Control points are numbered from 0, `u` first.
 - `locks`: at a side (`u_start`, `u_end`, `v_start`, `v_end`) the rows of
   control points that stay: one for `g0` (the border), two for `g1` (also
   its tangent planes), three for `g2` (also its curvature across). Points
-  that follow a move skip locked ones.
+  that follow a move skip locked ones. The sides are those of the net: on a
+  trimmed face a side without an edge of the face is refused, since a lock
+  there holds nothing of it. `trims: true` holds the trimmed edges inside
+  the net, with their tangents and curvature: every control point that
+  shapes the face along them. A coarse net may have none left to move;
+  `rebuild` with more patches gives some.
 
 The exact net of a round face is only tangent between its arcs by where
 its control points lie: a single one moved creases the face there. A
@@ -46089,8 +46101,10 @@ collapsed to a point (a sphere's pole) moves as one point.
 Refused in words: a move of a locked control point; a lock in a closed
 direction; a control point the net does not have; moves that would take
 an edge off a face joined to it by more than 0.001 mm (lock that side, or
-unstitch first); a result that crosses itself at its border or trims; a
-solid.
+unstitch first), measured from that face, so that small moves of several
+features do not add up; moves that leave the face no area, fold it back onto
+itself or turn it over onto its other side; a result that crosses itself at
+its border or trims; a solid.
 
 ### rebuild_surface
 
@@ -46111,19 +46125,24 @@ solid.
   Edit Surface or a raised degree before) runs unevenly between its arcs
   and needs about 48 patches of degree 3 round it where the cylinder itself
   needs 16. Rebuild such a face first, then edit it.
-- `borders`: what every side keeps: `free` (the default), `g0`, `g1` or
-  `g2`, which take 1, 2 and 3 rows of control points at each open side.
-  Refused when the net has too few rows for that, or when the fit misses
-  it: 0.001 mm, 0.05 degrees, 1 % of the curvature (or 1e-4 over the size
-  of the net), each point against the nearest one of the old border.
+- `borders`: what every edge of the face keeps: `free` (the default), `g0`,
+  `g1` or `g2`, which take 1, 2 and 3 rows of control points at each open
+  side that has an edge. A trimmed edge inside the net is not held by rows:
+  it must come out right by the fit. Refused when the net has too few rows
+  for that, or when the fit misses it at a side or a trim: 0.001 mm, 0.05
+  degrees, 1 % of the curvature (or 1e-4 over the size of the net), each
+  point against the nearest one of the old edge.
 - `tolerance` (a parameter, mm; left out: any distance): refused, with the
   distance reached, when the rebuilt face lies farther than it from the
   face.
 
 The feature's information tells the net's size and the largest distance
-of the new face from the old one, measured over the face, and of its edges
-from the old ones (a trim can slide along a surface that hardly changes). An edge joined
-to another face must stay within 0.001 mm.
+between the new face and the old one, measured both ways in every patch of
+the old and of the new net, and between its edges and the old ones (a trim
+can slide along a surface that hardly changes). A face that is no net
+itself and only nearly becomes one (an offset face) tells that distance also
+where degrees alone are raised. An edge joined to another face must stay
+within 0.001 mm of that face.
 
 ### The surface_poles query
 
@@ -46132,8 +46151,8 @@ to another face must stay within 0.001 mm.
 {"query": "surface_poles", "feature": "F3"}
 ```
 
-With a body: also `rebuild`, `locks`, `net` and `moves` as an Edit Surface
-has them, and `before` (a feature: the body as it was before it). With
+With a body: also `rebuild`, `locks`, `net`, `degree`, `patches` and `moves`
+as an Edit Surface has them, and `before` (a feature: the body as it was before it). With
 `feature`, an Edit Surface: its own net and moves, on the body before it.
 
 ```json

@@ -45,8 +45,13 @@ fn is_free(hold: &BorderHold) -> bool {
     *hold == BorderHold::Free
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The locked sides of a net: at each the rows of control points that stay
-/// (one for G0, two for G1, three for G2).
+/// (one for G0, two for G1, three for G2). A side the face has no edge at,
+/// being trimmed inside its surface, is refused by the kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BorderLocks {
@@ -58,6 +63,10 @@ pub struct BorderLocks {
     pub v_start: BorderHold,
     #[serde(default, skip_serializing_if = "is_free")]
     pub v_end: BorderHold,
+    /// The face's trimmed edges inside the net stay, with their tangents
+    /// and curvature: every control point that shapes the face there.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trims: bool,
 }
 
 impl BorderLocks {
@@ -162,6 +171,10 @@ pub struct SurfaceEdit<'a> {
     pub rebuild: Option<NetFit>,
     /// The net the moves were made on: its control points in u and in v.
     pub net: [u32; 2],
+    /// That net's degrees and patches, in u and in v; none: not known, not
+    /// compared.
+    pub degree: Option<[u32; 2]>,
+    pub patches: Option<[u32; 2]>,
     pub moves: &'a [PoleMove],
     pub locks: BorderLocks,
 }
@@ -201,7 +214,8 @@ pub struct RebuiltSurface<S> {
     /// The largest distance of the rebuilt face, and of its edges, from
     /// the face's (mm).
     pub deviation: f64,
-    /// Only degrees raised or patches split: the same surface.
+    /// Only degrees raised or patches split: the same surface, within
+    /// `deviation` where the face's own had to be turned into a net.
     pub exact: bool,
     /// The new net's control points in u and in v.
     pub net: [u32; 2],

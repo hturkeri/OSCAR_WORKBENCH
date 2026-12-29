@@ -11,7 +11,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -701,6 +703,8 @@ void test_edits_are_refused_in_words() {
   lift.v_count = 2;
   lift.moves = {move(0, 0, gp_Vec(0, 0, 1))};
   CHECK(throws_with([&] { g::edit_surface(solid, "F2:side(c1)", lift); }, "solid"));
+  // With no face named too, though the box has six.
+  CHECK(throws_with([&] { g::edit_surface(g::Shape(box, {}), "", lift); }, "the body is a solid"));
   CHECK(throws_with([&] { g::edit_surface(*two_halves(), "", lift); }, "2 faces"));
 }
 
@@ -897,6 +901,274 @@ void test_a_reversed_face_keeps_its_side() {
   check_usable(fitted.body, "a refitted reversed tube");
 }
 
+// --- What an independent tester found
+
+// Cubic nets on given knots, their control points at `at` of the knots'
+// averages.
+occ::handle<Geom_BSplineSurface> cubic_on(const std::vector<double>& ku, const std::vector<double>& kv,
+                                          const std::function<gp_Pnt(double, double)>& at) {
+  const auto places = [](const std::vector<double>& knots) {
+    std::vector<double> flat(3, knots.front());
+    flat.insert(flat.end(), knots.begin(), knots.end());
+    flat.insert(flat.end(), 3, knots.back());
+    std::vector<double> out;
+    for (std::size_t i = 0; i + 4 < flat.size(); ++i) {
+      out.push_back((flat[i + 1] + flat[i + 2] + flat[i + 3]) / 3.0);
+    }
+    return out;
+  };
+  const std::vector<double> pu = places(ku);
+  const std::vector<double> pv = places(kv);
+  NCollection_Array2<gp_Pnt> poles(1, static_cast<int>(pu.size()), 1, static_cast<int>(pv.size()));
+  for (std::size_t i = 0; i < pu.size(); ++i) {
+    for (std::size_t j = 0; j < pv.size(); ++j) {
+      poles(static_cast<int>(i) + 1, static_cast<int>(j) + 1) = at(pu[i], pv[j]);
+    }
+  }
+  const auto arrays = [](const std::vector<double>& knots) {
+    const int n = static_cast<int>(knots.size());
+    std::pair<NCollection_Array1<double>, NCollection_Array1<int>> out{NCollection_Array1<double>(1, n),
+                                                                      NCollection_Array1<int>(1, n)};
+    for (int i = 1; i <= n; ++i) {
+      out.first(i) = knots[static_cast<std::size_t>(i) - 1];
+      out.second(i) = i == 1 || i == n ? 4 : 1;
+    }
+    return out;
+  };
+  const auto u = arrays(ku);
+  const auto v = arrays(kv);
+  return new Geom_BSplineSurface(poles, u.first, v.first, u.second, v.second, 3, 3);
+}
+
+// The largest gap of the edges' curves from their curves on their faces,
+// and by how much one is above its edge's tolerance.
+struct Kept {
+  double gap = 0.0;
+  double above = 0.0;
+};
+
+Kept kept_edges(const g::Shape& body) {
+  Kept out;
+  for (TopExp_Explorer f(body.occt(), TopAbs_FACE); f.More(); f.Next()) {
+    const TopoDS_Face face = TopoDS::Face(f.Current());
+    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+      const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+      if (BRep_Tool::Degenerated(edge)) {
+        continue;
+      }
+      double first = 0, last = 0;
+      const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge, first, last);
+      const occ::handle<Geom2d_Curve> on = BRep_Tool::CurveOnSurface(edge, face, first, last);
+      const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
+      double gap = 0.0;
+      for (int i = 0; i <= 5000; ++i) {
+        const double t = first + (last - first) * i / 5000.0;
+        const gp_Pnt2d uv = on->Value(t);
+        gap = std::max(gap, curve->Value(t).Distance(surface->Value(uv.X(), uv.Y())));
+      }
+      out.gap = std::max(out.gap, gap);
+      out.above = std::max(out.above, gap - BRep_Tool::Tolerance(edge));
+    }
+  }
+  return out;
+}
+
+// A ridge 2 mm wide and 1.33 mm high on a sheet of 1000 mm, between the
+// places an even grid would measure.
+void test_a_narrow_ridge_is_not_overlooked() {
+  const double at = 0.34375;
+  const double w = 0.001;
+  const std::vector<double> knots{0.0, at - 2 * w, at - w, at, at + w, at + 2 * w, 1.0};
+  const auto z = [&](double u) { return std::abs(u - at) < 0.4 * w ? 2.0 : 0.0; };
+  const TopoDS_Face ridged = BRepBuilderAPI_MakeFace(
+      cubic_on(knots, {0.0, 1.0}, [&](double u, double v) { return gp_Pnt(1000 * u, 1000 * v, z(u)); }), 1.0e-7);
+  const TopoDS_Face next = BRepBuilderAPI_MakeFace(
+      cubic_on(knots, {0.0, 1.0},
+               [&](double u, double v) { return gp_Pnt(1000 * u, 1000 * (1 + v), z(u) - 300 * v * v); }),
+      1.0e-7);
+  const g::ShapePtr sheet = sheet_of({ridged});
+  const g::NetFit fit = net_fit(3, 3, 5, 1);
+  const g::RebuiltSurface free = g::rebuild_surface(*sheet, "", fit, BorderHold::Free, {});
+  const double height = BRep_Tool::Surface(ridged)->Value(at, 0.5).Z();
+  const double peak = beside(face_of(*free.body), gp_Pnt(1000 * at, 500, height)).gap;
+  std::printf("ridge %.3f mm high: reported %.3f mm, its peak %.3f mm off\n", height, free.deviation, peak);
+  CHECK(height > 1.3 && peak > 1.2);
+  CHECK(free.deviation >= peak - 1e-6 && free.deviation <= height + 0.05);
+  CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", fit, BorderHold::Free, 0.01); }, "more than the tolerance"));
+  CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", fit, BorderHold::G0, {}); }, "would leave its borders"));
+  // Joined to a face along it, it would come off that face.
+  const auto other = std::make_shared<g::Shape>(next, std::vector<g::Shape::NamedFace>{{next, {"F3:side(c1)"}}});
+  const g::ShapePtr pair = g::stitch({sheet.get(), other.get()}, 0.001);
+  CHECK(free_edges(*pair) == 6);
+  CHECK(throws_with([&] { g::rebuild_surface(*pair, "F2:side(c1)", fit, BorderHold::Free, {}); },
+                    "would come off a face joined to it"));
+}
+
+g::ShapePtr trimmed_sheet(const occ::handle<Geom_Surface>& surface, const std::array<double, 4>& box,
+                          const gp_Pnt2d& middle, double radius) {
+  const std::array<gp_Pnt2d, 4> corners{gp_Pnt2d(box[0], box[2]), gp_Pnt2d(box[1], box[2]), gp_Pnt2d(box[1], box[3]),
+                                        gp_Pnt2d(box[0], box[3])};
+  BRepBuilderAPI_MakeWire outer;
+  for (std::size_t i = 0; i < 4; ++i) {
+    const gp_Pnt2d a = corners[i];
+    const gp_Pnt2d b = corners[(i + 1) % 4];
+    outer.Add(BRepBuilderAPI_MakeEdge(new Geom2d_Line(a, gp_Dir2d(gp_Vec2d(a, b))), surface, 0.0, a.Distance(b)).Edge());
+  }
+  const TopoDS_Wire hole =
+      BRepBuilderAPI_MakeWire(
+          BRepBuilderAPI_MakeEdge(new Geom2d_Circle(gp_Ax2d(middle, gp_Dir2d(1, 0)), radius), surface).Edge())
+          .Wire();
+  BRepBuilderAPI_MakeFace face(surface, outer.Wire(), true);
+  face.Add(TopoDS::Wire(hole.Reversed()));
+  TopoDS_Face made = face.Face();
+  BRepLib::BuildCurves3d(made, 1.0e-7);
+  BRepLib::SameParameter(made, 1.0e-7);
+  return sheet_of({made});
+}
+
+// The hole lies over a knot of the round face's net (its arcs meet there).
+void test_a_round_face_with_a_hole_is_edited_and_raised() {
+  const occ::handle<Geom_Surface> cylinder = new Geom_CylindricalSurface(gp_Ax3(), 20.0);
+  for (const double middle : {0.9, 1.5, 1.9}) {
+    const g::ShapePtr sheet = trimmed_sheet(cylinder, {0.3, 2.8, 0.0, 30.0}, gp_Pnt2d(middle, 13.0), 0.5);
+    const g::RebuiltSurface raised = g::rebuild_surface(*sheet, "", net_fit(3, 3, 0, 0), BorderHold::G2, 1e-6);
+    CHECK(raised.exact && valid(*raised.body) && free_edges(*raised.body) == 5);
+    const g::SurfacePoles net = g::surface_poles(*sheet, "", {});
+    const g::ShapePtr edited = g::edit_surface(
+        *sheet, "", edit_of(*sheet, {move(net.u_count / 2, net.v_count - 1, gp_Vec(0, 1, 0))}));
+    CHECK(valid(*edited) && free_edges(*edited) == 5);
+    for (const g::ShapePtr& made : {raised.body, edited}) {
+      const Kept kept = kept_edges(*made);
+      std::printf("round face with a hole at %.1f: edges %.2e mm off, %.2e mm above their tolerance\n", middle,
+                  kept.gap, kept.above);
+      CHECK(kept.gap <= 1e-5 && kept.above <= 0.0);
+    }
+    CHECK(border(face_of(*sheet), face_of(*raised.body), everywhere).gap <= 1e-5);
+  }
+}
+
+// Arcs whose inner knots fall on even shares of the edge.
+void test_a_raised_round_face_keeps_its_edges() {
+  for (const double radius : {20.0, 2000.0}) {
+    for (const double turn : {0.5, 0.75, 0.31, 1.0}) {
+      const g::ShapePtr arc =
+          sheet_of(new Geom_CylindricalSurface(gp_Ax3(), radius), 0.0, 2.0 * kPi * turn, 0.0, radius);
+      const g::RebuiltSurface raised = g::rebuild_surface(*arc, "", net_fit(3, 0, 0, 0), BorderHold::G0, 1e-6);
+      const Kept kept = kept_edges(*raised.body);
+      std::printf("arc of %.0f degrees, radius %g mm, raised: edges %.2e mm off\n", 360 * turn, radius, kept.gap);
+      CHECK(raised.exact && valid(*raised.body));
+      CHECK(kept.gap <= 1e-7 && kept.above <= 0.0);
+    }
+  }
+}
+
+// A hump under a round trim: the edge that counts is the trim, not the
+// sides of the surface under it.
+void test_the_trimmed_edges_are_what_is_kept() {
+  std::vector<double> knots;
+  for (int i = 0; i <= 12; ++i) {
+    knots.push_back(i / 12.0);
+  }
+  const occ::handle<Geom_BSplineSurface> surface = cubic_on(knots, knots, [](double u, double v) {
+    const double r = std::hypot(u - 0.5, v - 0.5) / 0.4;
+    return gp_Pnt(100 * u, 100 * v, r < 1 ? 8 * (1 - r * r) * (1 - r * r) : 0.0);
+  });
+  const TopoDS_Edge round = BRepBuilderAPI_MakeEdge(
+      new Geom2d_Circle(gp_Ax2d(gp_Pnt2d(0.5, 0.5), gp_Dir2d(1, 0)), 0.25), surface);
+  TopoDS_Face face = BRepBuilderAPI_MakeFace(surface, BRepBuilderAPI_MakeWire(round).Wire(), true);
+  BRepLib::BuildCurves3d(face, 1.0e-7);
+  BRepLib::SameParameter(face, 1.0e-7);
+  const g::ShapePtr disc = sheet_of({face});
+  for (const BorderHold hold : {BorderHold::G0, BorderHold::G1, BorderHold::G2}) {
+    CHECK(throws_with([&] { g::rebuild_surface(*disc, "", net_fit(3, 3, 3, 3), hold, {}); }, "borders"));
+  }
+  g::BorderHolds sides{};
+  sides[g::kUStart] = BorderHold::G2;
+  CHECK(throws_with([&] { edit_of(*disc, {}, sides); }, "no edge at the U start side"));
+  // Locked, the trim stays with its tangents and curvature, and the points
+  // that shape it cannot be moved.
+  g::SurfaceEdit edit;
+  edit.lock_trims = true;
+  const g::SurfacePoles net = g::surface_poles(*disc, "", edit);
+  edit.u_count = net.u_count;
+  edit.v_count = net.v_count;
+  edit.moves = {move(7, 7, gp_Vec(0, 0, 10), 60.0)};
+  CHECK(!net.locked[static_cast<std::size_t>(7 * net.v_count + 7)]);
+  const g::ShapePtr edited = g::edit_surface(*disc, "", edit);
+  const Border kept = border(face_of(*disc), face_of(*edited), everywhere);
+  const double went = distance(face_of(*edited), face_of(*disc));
+  std::printf("locked round trim: %.2e mm, %.2e deg, curvature %.2e of its limit; the face moved %.2f mm\n", kept.gap,
+              kept.angle, kept.curvature, went);
+  CHECK(kept.gap <= 1e-4 && kept.angle <= kAngle && kept.curvature <= 1.0);
+  CHECK(went > 2.0);
+  edit.moves = {move(7, 11, gp_Vec(0, 0, 10))};
+  CHECK(throws_with([&] { g::edit_surface(*disc, "", edit); }, "locked border or trimmed edge"));
+  // A side the face does reach is locked as ever, beside a hole.
+  const g::ShapePtr holed = trimmed_sheet(surface, {0.0, 1.0, 0.0, 1.0}, gp_Pnt2d(0.5, 0.5), 0.2);
+  const g::SurfaceEdit beside_hole = edit_of(*holed, {move(5, 7, gp_Vec(0, 0, 3))}, sides);
+  CHECK(valid(*g::edit_surface(*holed, "", beside_hole)));
+}
+
+void test_slips_at_a_joined_edge_do_not_add_up() {
+  g::ShapePtr pair = two_halves();
+  const std::string face = "F3:side(c1)";
+  const g::SurfacePoles net = g::surface_poles(*pair, face, {});
+  const int shared = net.poles.front().X() < net.poles.back().X() ? 0 : net.u_count - 1;
+  int made = 0;
+  bool refused = false;
+  while (made < 10 && !refused) {
+    try {
+      pair = g::edit_surface(*pair, face, edit_of(*pair, {move(shared, -1, gp_Vec(0, 0, 0.0004))}, {}, {}, face));
+      ++made;
+    } catch (const std::invalid_argument& error) {
+      refused = std::string(error.what()).find("would come off a face joined to it") != std::string::npos;
+      CHECK(refused);
+      break;
+    }
+  }
+  std::printf("slips of 0.0004 mm: %d taken before the joined edge would open by more than 0.001 mm\n", made);
+  CHECK(refused && made == 2);
+}
+
+void test_a_face_without_area_or_folded_is_refused() {
+  const g::ShapePtr tube = sheet_of(new Geom_CylindricalSurface(gp_Ax3(), 20.0), 0.0, 2.0 * kPi, 0.0, 60.0);
+  const auto top = [&](double by) {
+    return g::edit_surface(*tube, "", edit_of(*tube, {move(-1, 1, gp_Vec(0, 0, by))}));
+  };
+  CHECK(throws_with([&] { top(-60.0); }, "no area"));
+  CHECK(throws_with([&] { top(-90.0); }, "onto its other side"));
+  CHECK(valid(*top(-59.0)));
+  const g::ShapePtr flat = sheet_of(new Geom_Plane(gp_Ax3()), 0.0, 50.0, 0.0, 40.0);
+  const auto inner = [&](double by) {
+    return g::edit_surface(*flat, "", edit_of(*flat, {move(-1, 1, gp_Vec(0, by, 0))}, {}, net_fit(3, 3, 0, 0)));
+  };
+  CHECK(throws_with([&] { inner(90.0); }, "fold the face back onto itself"));
+  CHECK(valid(*inner(15.0)));
+  // Swung over a hinge it is no fold.
+  CHECK(valid(*g::edit_surface(*flat, "", edit_of(*flat, {move(-1, 1, gp_Vec(0, -60, 30))}))));
+}
+
+void test_a_net_of_other_patches_is_not_taken_for_the_old() {
+  // Two patches of degree 3 and one of degree 4: five control points.
+  const g::ShapePtr flat = sheet_of(new Geom_Plane(gp_Ax3()), 0.0, 30.0, 0.0, 20.0);
+  const g::RebuiltSurface cubic = g::rebuild_surface(*flat, "", net_fit(3, 3, 2, 1), BorderHold::Free, {});
+  const g::RebuiltSurface quartic = g::rebuild_surface(*flat, "", net_fit(4, 3, 1, 1), BorderHold::Free, {});
+  g::SurfaceEdit edit = edit_of(*cubic.body, {move(2, 1, gp_Vec(0, 0, 3))});
+  edit.u_degree = 3;
+  edit.v_degree = 3;
+  edit.u_spans = 2;
+  edit.v_spans = 1;
+  CHECK(valid(*g::edit_surface(*cubic.body, "", edit)));
+  CHECK(throws_with([&] { g::edit_surface(*quartic.body, "", edit); }, "degree 4 by 3 now"));
+  edit.u_degree = 0;
+  edit.v_degree = 0;
+  CHECK(throws_with([&] { g::edit_surface(*quartic.body, "", edit); }, "patches 1 by 1 now"));
+  // Not known, not compared.
+  edit.u_spans = 0;
+  edit.v_spans = 0;
+  CHECK(valid(*g::edit_surface(*quartic.body, "", edit)));
+}
+
 } // namespace
 } // namespace test
 
@@ -920,6 +1192,13 @@ MITCAD_BUNDLED_TEST(surface_poles) {
   RUN(test_a_trimmed_and_a_joined_face_are_refitted);
   RUN(test_an_edit_of_a_rebuilt_net_tells_its_deviation);
   RUN(test_a_reversed_face_keeps_its_side);
+  RUN(test_a_narrow_ridge_is_not_overlooked);
+  RUN(test_a_round_face_with_a_hole_is_edited_and_raised);
+  RUN(test_a_raised_round_face_keeps_its_edges);
+  RUN(test_the_trimmed_edges_are_what_is_kept);
+  RUN(test_slips_at_a_joined_edge_do_not_add_up);
+  RUN(test_a_face_without_area_or_folded_is_refused);
+  RUN(test_a_net_of_other_patches_is_not_taken_for_the_old);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {
     std::fprintf(stderr, "an input changed: %s\n", change.c_str());

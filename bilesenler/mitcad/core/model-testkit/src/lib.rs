@@ -9884,10 +9884,11 @@ impl Kernel for MockKernel {
             })
             .collect();
         self.specs.borrow_mut().push(format!(
-            "edit_surface({}, {}, locks {})",
+            "edit_surface({}, {}, locks {}{})",
             face.map_or_else(|| "its face".to_owned(), ToString::to_string),
             moves.join("; "),
-            edit.locks.sides().map(|hold| hold.as_str()).join(" ")
+            edit.locks.sides().map(|hold| hold.as_str()).join(" "),
+            if edit.locks.trims { " trims" } else { "" }
         ));
         let mut edited = body.clone();
         edited.history = format!("edited({})", body.history);
@@ -11458,6 +11459,18 @@ fn mock_net(
             "the net has {u_count} by {v_count} control points, the moves were made on {} by {}",
             edit.net[0], edit.net[1]
         )));
+    }
+    let now = [
+        ("degree", edit.degree, [u_degree, v_degree]),
+        ("patches", edit.patches, [u_count - u_degree, v_count - v_degree]),
+    ];
+    for (what, then, now) in now {
+        if !edit.moves.is_empty() && then.is_some_and(|then| then != now) {
+            return Err(KernelError::failed(format!(
+                "the net has {what} {} by {} now",
+                now[0], now[1]
+            )));
+        }
     }
     let poles: Vec<[f64; 3]> = (0..u_count)
         .flat_map(|u| (0..v_count).map(move |v| [f64::from(u) * 10.0, f64::from(v) * 10.0, 0.0]))

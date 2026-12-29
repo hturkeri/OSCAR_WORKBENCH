@@ -5,7 +5,8 @@
 //! this place of the timeline, first rebuilt with chosen degrees and patch
 //! counts when `rebuild` says so; when what comes before changes the
 //! face's shape the offsets are applied to its new net, when it changes
-//! the net's size the feature fails and says so. Sides may be locked. The
+//! the net's size, or the degrees and patches saved with the moves, the
+//! feature fails and says so. Sides and trimmed edges may be locked. The
 //! face keeps its trims and its name, the body its id
 //! ([`crate::surface_poles`]).
 
@@ -38,6 +39,13 @@ pub struct EditSurfaceDef<P = ParamId> {
     pub rebuild: Option<NetFit>,
     /// The net the moves were made on: its control points in u and in v.
     pub net: [u32; 2],
+    /// Its degrees and its patches in u and in v: a net of the same size
+    /// with others has its control points in other places. None (designs
+    /// saved before): not compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<[u32; 2]>,
     pub moves: Vec<PoleMove>,
     #[serde(default, skip_serializing_if = "BorderLocks::is_none")]
     pub locks: BorderLocks,
@@ -55,6 +63,8 @@ impl<P> EditSurfaceDef<P> {
             face: clone,
             rebuild: copy,
             net: copy,
+            degree: copy,
+            patches: copy,
             moves: clone,
             locks: copy,
             values: phantom,
@@ -66,6 +76,8 @@ impl<P> EditSurfaceDef<P> {
         SurfaceEdit {
             rebuild: self.rebuild,
             net: self.net,
+            degree: self.degree,
+            patches: self.patches,
             moves: &self.moves,
             locks: self.locks,
         }

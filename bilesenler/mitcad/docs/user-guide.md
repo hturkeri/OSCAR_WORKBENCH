@@ -21507,6 +21507,12 @@ the tangents there, and G2 also the curvature. Locked points are squares
 in the view, and you cannot move them. If a side is joined to another
 face, lock it: MitCad refuses a move that would open the joint.
 
+On a trimmed face the sides are those of the surface under it. A side that
+the face does not reach has no edge to keep, so MitCad refuses a lock there.
+Turn on **Lock Trimmed Edges** to keep the edges cut into the face, with
+their tangents and curvature. If no point is left to move, turn on Rebuild
+First and enter more patches.
+
 A flat face or a cylinder has few control points. For more, turn on
 **Rebuild First** and enter degrees and patches. A degree of 3 and 2 or 3
 patches each way is a good start. Around a full cylinder, use degree 3 and
@@ -21515,8 +21521,9 @@ point.
 
 The moves stay with the feature. When you change the face earlier in the
 timeline, MitCad applies them to its new net. If the change gives the net
-another number of points, the feature fails and says so. Then edit it and
-move the points again.
+another number of points, or other degrees or patches, the feature fails and
+says so. Then edit it and move the points again. MitCad also refuses moves
+that leave the face no area, fold it onto itself or turn it over.
 
 **Rebuild Surface** replaces a face by one with the degrees and patches you
 enter. 0 keeps the face's own number. A higher degree alone does not change
@@ -21524,12 +21531,13 @@ the surface, and neither do more patches on most free-form faces. Other
 numbers fit a new surface as close as they allow. The timeline tells how far
 it lies from the old one. With Limit the Deviation, MitCad refuses a face
 that lies farther away than the tolerance. Edges Keep says what stays along
-the edges. If a rebuild is refused, enter more patches or a higher degree.
+the edges, trimmed ones too. If a rebuild is refused, enter more patches or a higher degree.
 Rebuild a round face before you edit its points: afterwards it needs about
 three times as many patches.
 
 A trimmed face keeps its trims in both commands: they lie at the same
-place on the new surface.
+place of the new surface. They move with the surface unless you lock them,
+or keep the edges.
 
 The details are in
 [commands.md](../core/model-api/src/commands.md#edit-surface-and-rebuild-surface).

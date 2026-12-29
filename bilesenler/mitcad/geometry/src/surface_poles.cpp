@@ -945,6 +945,9 @@ ShapePtr edit_surface(const Shape& body, const std::string& face, const SurfaceE
       result->add_info("The rebuilt net lies within " +
                        number(detail::largest_deviation(body.face(f), net.face)) +
                        " mm of the face before the moves");
+    } else if (net.face.conversion > 0.0) {
+      result->add_info("The face had to be turned into control points before the moves, within " +
+                       number(net.face.conversion) + " mm");
     }
     return result;
   });

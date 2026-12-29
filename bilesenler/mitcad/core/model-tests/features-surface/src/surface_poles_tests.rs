@@ -201,6 +201,46 @@ fn an_edit_fails_in_words_when_the_net_before_it_changes_size() {
     assert!(failure(&doc, "F3").contains("the moves were made on 4 by 4"));
 }
 
+/// Three patches of degree 3 one way and five of degree 1 make nets of six
+/// control points: the size alone does not tell them apart.
+#[test]
+fn moves_saved_with_degree_and_patches_fail_on_a_net_of_the_same_size() {
+    let mut doc = sheet();
+    let mut def = edit();
+    def["rebuild"] = json!({"u_degree": 3, "u_patches": 3});
+    def["net"] = json!([6, 4]);
+    def["degree"] = json!([3, 3]);
+    def["patches"] = json!([3, 1]);
+    def["locks"] = json!({"u_start": "g1", "trims": true});
+    add(&mut doc, def.clone()).unwrap();
+    ok(&doc, "F3");
+    assert!(spec(&doc, "edit_surface").ends_with("locks g1 free free free trims)"));
+    let saved = query(&doc, &json!({"query": "feature", "uid": "F3"})).unwrap()["def"].clone();
+    assert_eq!(saved["degree"], json!([3, 3]));
+    assert_eq!(saved["patches"], json!([3, 1]));
+    assert_eq!(saved["locks"], json!({"u_start": "g1", "trims": true}));
+    let text = doc.to_json();
+    assert_eq!(
+        Document::from_json(&text, MockKernel::default())
+            .unwrap()
+            .to_json(),
+        text
+    );
+    let edited = |doc: &mut Document<MockKernel>, def: &Value| {
+        let edit = json!({"cmd": "edit_feature", "uid": "F3", "def": def});
+        command(doc, &edit).unwrap();
+    };
+    def["rebuild"] = json!({"u_degree": 5, "u_patches": 1});
+    edited(&mut doc, &def);
+    assert!(failure(&doc, "F3").contains("degree 5 by 3 now"));
+    // Without them, as designs saved before have it, the size decides.
+    let fields = def.as_object_mut().unwrap();
+    fields.remove("degree");
+    fields.remove("patches");
+    edited(&mut doc, &def);
+    ok(&doc, "F3");
+}
+
 #[test]
 fn a_rebuild_tells_how_far_the_face_went() {
     let mut doc = sheet();

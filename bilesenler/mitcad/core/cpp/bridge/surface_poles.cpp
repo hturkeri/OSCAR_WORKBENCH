@@ -49,6 +49,11 @@ geometry::SurfaceEdit surface_edit(const SurfaceEditData& edit) {
   }
   out.u_count = count(edit.u_count);
   out.v_count = count(edit.v_count);
+  out.u_degree = count(edit.degree[0]);
+  out.v_degree = count(edit.degree[1]);
+  out.u_spans = count(edit.patches[0]);
+  out.v_spans = count(edit.patches[1]);
+  out.lock_trims = edit.lock_trims;
   out.moves.reserve(edit.moves.size());
   for (const PoleMoveData& move : edit.moves) {
     geometry::PoleMove converted;

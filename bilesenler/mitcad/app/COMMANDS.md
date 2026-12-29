@@ -38643,7 +38643,8 @@ inputs:
 | Move | Control Point, Row Along U or Row Along V: what a pick or a drag moves |
 | X, Y, Z Distance | shown while control points are picked, with arrows at their middle |
 | Falloff Radius, Falloff | the control points near the moved ones follow, Smooth or Linear |
-| Locked Sides | U Start, U End, V Start, V End: Free, G0, G1 or G2 |
+| Locked Sides | U Start, U End, V Start, V End: Free, G0, G1 or G2; a side the face is trimmed off is refused |
+| Lock Trimmed Edges | shown for a trimmed face: its trims stay, with their tangents and curvature |
 | Rebuild First | other degrees and patches before the moves |
 
 While the panel is open the face's control net, with the moves made, lies
@@ -38655,12 +38656,13 @@ hidden inputs `picked` and `drag` (`MainWindow::registerSurfacePoleActions`).
 Picking other points keeps the typed distances as a move and sets them back
 to 0; the note row says how many moves were made, with Undo Last Move and
 Undo All Moves. OK makes one feature of them all, moves of the same points
-joined into one. The net is read again (the `surface_poles` query) with
+joined into one. The feature keeps the size, the degrees and the patches of
+the net the moves were made on. The net is read again (the `surface_poles` query) with
 the handles, where the face, the moves, the locks or the rebuild changed.
 
 **Rebuild Surface** refits a face: U and V Degree (1 to 9), U and V Patches
 (1 to 100), 0 for the face's own, which a row under the face tells; Edges
-Keep (Free, G0, G1, G2; G0 at first); Limit the Deviation with its
+Keep (Free, G0, G1, G2; G0 at first), at the trims too; Limit the Deviation with its
 Tolerance (0.01 mm at first). The feature's information tells how far the
 face went.
 

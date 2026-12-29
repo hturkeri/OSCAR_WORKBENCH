@@ -34,6 +34,10 @@ pub(crate) struct PolesQuery {
     #[serde(default)]
     net: Option<[u32; 2]>,
     #[serde(default)]
+    degree: Option<[u32; 2]>,
+    #[serde(default)]
+    patches: Option<[u32; 2]>,
+    #[serde(default)]
     moves: Vec<PoleMove>,
     #[serde(default)]
     locks: BorderLocks,
@@ -92,6 +96,8 @@ pub(crate) fn query<K: Kernel>(doc: &Document<K>, query: &PolesQuery) -> Result<
             || query.face.is_some()
             || query.rebuild.is_some()
             || query.net.is_some()
+            || query.degree.is_some()
+            || query.patches.is_some()
             || !query.moves.is_empty()
             || !query.locks.is_none()
             || query.before.is_some()
@@ -123,6 +129,8 @@ pub(crate) fn query<K: Kernel>(doc: &Document<K>, query: &PolesQuery) -> Result<
     let edit = SurfaceEdit {
         rebuild: query.rebuild,
         net: query.net.unwrap_or_default(),
+        degree: query.degree,
+        patches: query.patches,
         moves: &query.moves,
         locks: query.locks,
     };

@@ -60,7 +60,7 @@ namespace {
 const QString kFace = QStringLiteral("face");
 const QString kPicked = QStringLiteral("picked"); // hidden: the picks (forms::pickedText)
 const QString kDrag = QStringLiteral("drag");     // hidden: a point dragged (forms::dragText)
-const QString kMoves = QStringLiteral("moves");   // state object {"moves": [...], "net": [u, v]}
+const QString kMoves = QStringLiteral("moves");   // state object {"moves": [...]} with kMadeOn
 const QString kNow = QStringLiteral("now");       // state object: the picked face's own net
 const QString kTakes = QStringLiteral("takes");
 const QString kPoint = QStringLiteral("point");
@@ -69,6 +69,9 @@ const QString kAlongV = QStringLiteral("along_v");
 const QString kRadius = QStringLiteral("radius");
 const QString kFalloff = QStringLiteral("falloff");
 const QString kRebuild = QStringLiteral("rebuild");
+const QString kTrims = QStringLiteral("trims");
+// What the moves were made on, as the model's fields name it.
+const std::array<QString, 3> kMadeOn{QStringLiteral("net"), QStringLiteral("degree"), QStringLiteral("patches")};
 const QString kFree = QStringLiteral("free");
 const std::array<QString, 3> kDistances{QStringLiteral("move_x"), QStringLiteral("move_y"), QStringLiteral("move_z")};
 const std::array<QString, 4> kSides{QStringLiteral("u_start"), QStringLiteral("u_end"), QStringLiteral("v_start"),
@@ -150,7 +153,7 @@ void readNow(const SelectionItem& face, CommandState& state, const CommandContex
   }
   // The counts alone: the points would be carried with every state.
   QJsonObject kept;
-  for (const char* field : {"degree", "patches", "net"}) {
+  for (const char* field : {"degree", "patches", "net", "trimmed"}) {
     if (now.contains(QLatin1String(field))) {
       kept.insert(QLatin1String(field), now.value(QLatin1String(field)));
     }
@@ -217,6 +220,7 @@ struct Net {
   QString asked;
   int u = 0;
   int v = 0;
+  QJsonObject madeOn; // kMadeOn of this net
   bool uClosed = false;
   bool vClosed = false;
   std::vector<forms::Point> before;
@@ -368,17 +372,34 @@ QJsonArray joined(const QJsonArray& moves) {
   return result;
 }
 
+// The moves with the net they were made on: its size, and its degrees and
+// patches, which tell apart nets of one size.
+void keepMoves(const Net& net, const QJsonArray& moves, CommandState& state) {
+  QJsonObject kept = net.madeOn;
+  kept.insert(QStringLiteral("moves"), moves);
+  state.setObject(kMoves, kept);
+}
+
+// The net the moves kept were made on (a design saved before may have its
+// size alone), or the one shown.
+void addMadeOn(const Net& net, const CommandState& state, QJsonObject& fields) {
+  const QJsonObject kept = state.object(kMoves);
+  const QJsonObject& from = kept.value(kMadeOn[0]).toArray().size() == 2 ? kept : net.madeOn;
+  for (const QString& field : kMadeOn) {
+    if (from.value(field).isArray()) {
+      fields.insert(field, from.value(field));
+    }
+  }
+}
+
 // The typed distances kept as moves, and back at 0: before other points
 // are picked, or the same ones picked otherwise.
 void keepTyped(const Net& net, CommandState& state, const std::vector<QJsonObject>& targets) {
   const forms::Point by = typedMove(state);
   if (by != forms::Point{} && !targets.empty()) {
-    QJsonObject kept = state.object(kMoves);
-    QJsonArray moves = kept.value(QStringLiteral("moves")).toArray();
+    QJsonArray moves = state.object(kMoves).value(QStringLiteral("moves")).toArray();
     addMoves(moves, targets, by, state);
-    kept.insert(QStringLiteral("moves"), moves);
-    kept.insert(QStringLiteral("net"), QJsonArray{net.u, net.v});
-    state.setObject(kMoves, kept);
+    keepMoves(net, moves, state);
   }
   for (const QString& key : kDistances) {
     state.setText(key, QStringLiteral("0 mm"));
@@ -410,6 +431,9 @@ QJsonObject editFields(const CommandState& state, Built& error) {
       locks.insert(side, state.choice(side));
     }
   }
+  if (state.checked(kTrims)) {
+    locks.insert(kTrims, true);
+  }
   if (!locks.isEmpty()) {
     fields.insert(QStringLiteral("locks"), locks);
   }
@@ -427,8 +451,7 @@ void readNet(Net& net, const CommandState& state, const CommandContext& context)
   request.insert(QStringLiteral("query"), QStringLiteral("surface_poles"));
   const QJsonArray moves = joined(movesOf(net, state));
   if (!moves.isEmpty()) {
-    const QJsonArray size = state.object(kMoves).value(QStringLiteral("net")).toArray();
-    request.insert(QStringLiteral("net"), size.size() == 2 ? size : QJsonArray{net.u, net.v});
+    addMadeOn(net, state, request);
     request.insert(QStringLiteral("moves"), moves);
   }
   const QString asked = compact(request);
@@ -453,6 +476,9 @@ void readNet(Net& net, const CommandState& state, const CommandContext& context)
     read.asked = asked;
     read.u = size.at(0).toInt();
     read.v = size.at(1).toInt();
+    for (const QString& field : kMadeOn) {
+      read.madeOn.insert(field, answer.value(field));
+    }
     read.uClosed = closed.at(0).toBool();
     read.vClosed = closed.at(1).toBool();
     read.before = points("poles");
@@ -540,7 +566,8 @@ CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, con
   const auto lock = [hasFace](std::size_t side, const QString& label) {
     return choiceInput(kSides[side], label, kHolds, kFree)
         .withVisible(hasFace)
-        .withTooltip(QObject::tr("What this side keeps: its control points there stay, drawn as squares"));
+        .withTooltip(QObject::tr("What this side keeps: its control points there stay, drawn as squares. A side the face "
+                                "is trimmed off has no edge to keep"));
   };
   const auto rebuild = [](const CommandState& state) { return state.checked(kRebuild); };
   const std::array<InputDef, 4> fit = fitInputs(rebuild);
@@ -563,12 +590,9 @@ CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, con
             keepTyped(*net, state, pickedTargets(*net, state));
             const forms::Point& from = net->moved[net->slot(at->first, at->second)];
             const forms::Point by{drag->at[0] - from[0], drag->at[1] - from[1], drag->at[2] - from[2]};
-            QJsonObject kept = state.object(kMoves);
-            QJsonArray moves = kept.value(QStringLiteral("moves")).toArray();
+            QJsonArray moves = state.object(kMoves).value(QStringLiteral("moves")).toArray();
             addMoves(moves, {targetOf(*net, drag->vertex, state.choice(kTakes))}, by, state);
-            kept.insert(QStringLiteral("moves"), moves);
-            kept.insert(QStringLiteral("net"), QJsonArray{net->u, net->v});
-            state.setObject(kMoves, kept);
+            keepMoves(*net, moves, state);
             forms::Picked picked;
             picked.vertices = {drag->vertex};
             state.setText(kPicked, forms::pickedText(picked));
@@ -650,6 +674,12 @@ CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, con
       lock(1, QObject::tr("U End")),
       lock(2, QObject::tr("V Start")),
       lock(3, QObject::tr("V End")),
+      checkInput(kTrims, QObject::tr("Lock Trimmed Edges"), false)
+          .withVisible([](const CommandState& state) {
+            return state.checked(kTrims) || state.object(kNow).value(QStringLiteral("trimmed")).toBool();
+          })
+          .withTooltip(QObject::tr("The edges cut into the face stay, with their tangents and curvature: every "
+                                   "control point that shapes them is locked")),
       checkInput(kRebuild, QObject::tr("Rebuild First"), false)
           .withVisible(hasFace)
           .withTooltip(QObject::tr("Gives the face other degrees or patches before the moves, its edges kept")),
@@ -727,20 +757,25 @@ CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, con
     if (moves.isEmpty()) {
       return Built::failure(QObject::tr("Move a control point: drag it, or pick it and type a distance."), kFace);
     }
-    const QJsonArray size = state.object(kMoves).value(QStringLiteral("net")).toArray();
     definition.insert(QStringLiteral("type"), QStringLiteral("edit_surface"));
-    definition.insert(QStringLiteral("net"), size.size() == 2 ? size : QJsonArray{net->u, net->v});
+    addMadeOn(*net, state, definition);
     definition.insert(QStringLiteral("moves"), moves);
     return Built::of(definition);
   };
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
     loadFace(feature, state, context);
-    state.setObject(kMoves, {{QStringLiteral("moves"), feature.value(QStringLiteral("moves"))},
-                             {QStringLiteral("net"), feature.value(QStringLiteral("net"))}});
+    QJsonObject kept{{QStringLiteral("moves"), feature.value(QStringLiteral("moves"))}};
+    for (const QString& field : kMadeOn) {
+      if (feature.contains(field)) {
+        kept.insert(field, feature.value(field));
+      }
+    }
+    state.setObject(kMoves, kept);
     const QJsonObject locks = feature.value(QStringLiteral("locks")).toObject();
     for (const QString& side : kSides) {
       state.setChoice(side, locks.value(side).toString(kFree));
     }
+    state.setChecked(kTrims, locks.value(kTrims).toBool());
     const QJsonObject fit = feature.value(kRebuild).toObject();
     state.setChecked(kRebuild, feature.contains(kRebuild));
     loadFit(fit, state);
@@ -777,7 +812,7 @@ CommandDef rebuildCommand(const CommandContext& context) {
       fit[2],
       fit[3],
       choiceInput(borders, QObject::tr("Edges Keep"), kHolds, QStringLiteral("g0"))
-          .withTooltip(QObject::tr("What the face keeps along its edges; an edge joined to a face must stay")),
+          .withTooltip(QObject::tr("What the face keeps along all its edges, trimmed ones too; an edge joined to a face must stay")),
       checkInput(limited, QObject::tr("Limit the Deviation"), true)
           .withTooltip(QObject::tr("Refuses a face farther than the tolerance from the one it replaces")),
       valueInput(tolerance, QObject::tr("Tolerance"), ValueKind::Length, QStringLiteral("0.01 mm"))

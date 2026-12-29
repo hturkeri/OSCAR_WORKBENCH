@@ -26,15 +26,19 @@ pub mod ffi {
     }
 
     /// [`mitcad_model::surface_poles::SurfaceEdit`]. `locks`: u start, u
-    /// end, v start, v end, each 0 (free) or 1 to 3 (G0 to G2).
+    /// end, v start, v end, each 0 (free) or 1 to 3 (G0 to G2). `degree`
+    /// and `patches`: 0 where not known.
     #[derive(Debug, Clone)]
     struct SurfaceEditData {
         has_rebuild: bool,
         rebuild: NetFitData,
         u_count: u32,
         v_count: u32,
+        degree: [u32; 2],
+        patches: [u32; 2],
         moves: Vec<PoleMoveData>,
         locks: [u8; 4],
+        lock_trims: bool,
     }
 
     /// [`mitcad_model::surface_poles::SurfacePoles`]; the points as x, y, z
@@ -131,6 +135,8 @@ pub(super) fn edit(edit: &spec::SurfaceEdit<'_>) -> ffi::SurfaceEditData {
         rebuild: edit.rebuild.map(fit).unwrap_or_default(),
         u_count: edit.net[0],
         v_count: edit.net[1],
+        degree: edit.degree.unwrap_or_default(),
+        patches: edit.patches.unwrap_or_default(),
         moves: edit
             .moves
             .iter()
@@ -143,6 +149,7 @@ pub(super) fn edit(edit: &spec::SurfaceEdit<'_>) -> ffi::SurfaceEditData {
             })
             .collect(),
         locks: edit.locks.sides().map(hold),
+        lock_trims: edit.locks.trims,
     }
 }
 

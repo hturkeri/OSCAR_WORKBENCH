@@ -36,7 +36,7 @@ pub struct RebuildSurfaceDef<P = ParamId> {
     pub u_patches: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v_patches: Option<u32>,
-    /// What every side of the face keeps.
+    /// What every edge of the face keeps, its trims too.
     #[serde(default, skip_serializing_if = "is_free")]
     pub borders: BorderHold,
     /// The farthest the rebuilt face may lie from the face (mm, more than
@@ -125,7 +125,14 @@ impl<K: Kernel> Evaluate<K> for RebuildSurfaceDef {
             .rebuild_surface(&shape, face.as_ref(), self.fit(), self.borders, tolerance)
             .map_err(kernel_error)?;
         let [u, v] = rebuilt.net;
-        ctx.inform(if rebuilt.exact {
+        ctx.inform(if rebuilt.exact && rebuilt.deviation > 0.0 {
+            // An offset face, say, is no net of control points itself.
+            format!(
+                "the face has {u} by {v} control points and lies at most {} mm from the face \
+                 as it was, which had to be turned into control points first",
+                distance(rebuilt.deviation)
+            )
+        } else if rebuilt.exact {
             format!("the face is the same surface with {u} by {v} control points")
         } else {
             format!(
