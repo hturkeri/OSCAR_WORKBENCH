@@ -441,6 +441,19 @@ struct March {
   double length = 0.0;
 };
 
+// Whether a contact left its side in the step from one section to the next
+// though the side has other faces: a long step can pass over a tight arc
+// between two of them, so it is taken again in shorter ones.
+bool leaves_a_chain(const Section& from, const Section& to, const std::array<Side, 2>& sides) {
+  for (std::size_t i = 0; i < 2; ++i) {
+    if (!from.on[i].gone && to.on[i].gone && sides[i].faces.size() > 1) {
+      return true;
+    }
+  }
+  return false;
+}
+constexpr double kLeaving = 1.0e-3; // of the radius, the step that tells it left
+
 double reach(const Section& a, const Section& b) { return a.centre.Distance(b.centre); }
 
 // Rolls the constant ball from the seed one way (`way` 1 or -1), a little
@@ -469,7 +482,8 @@ std::vector<Section> roll(const Roller& roller, const Section& seed, double way,
         roller.advance(last.centre.Translated(t * step), gp_Dir(t), r, last, false);
     const bool fine = next && next->along().Magnitude() > 0.5 &&
                       std::abs(next->along().Dot(t)) > std::cos(0.12) && reach(*next, last) < 1.5 * step &&
-                      next->angle() > kFlat && next->angle() < M_PI - 0.01;
+                      next->angle() > kFlat && next->angle() < M_PI - 0.01 &&
+                      (step <= kLeaving * r || !leaves_a_chain(last, *next, roller.sides()));
     if (!fine) {
       step *= 0.5;
       if (step < 1.0e-4 * full) {
@@ -508,46 +522,6 @@ std::vector<Section> roll(const Roller& roller, const Section& seed, double way,
   return path;
 }
 
-// Sections put between two that lie much farther apart than their
-// neighbours: a path that turns from a straight run into a tight arc is
-// walked in long steps, then in short ones, and a curve through such points
-// swings out beside the arc.
-void grade(const Roller& roller, std::vector<Section>& path) {
-  constexpr double kMost = 2.5;
-  for (int pass = 0; pass < 40; ++pass) {
-    std::vector<Section> graded;
-    bool added = false;
-    for (std::size_t i = 0; i < path.size(); ++i) {
-      graded.push_back(path[i]);
-      if (i + 1 == path.size() || path.size() > 15000) {
-        continue;
-      }
-      const double here = reach(path[i], path[i + 1]);
-      double beside = here;
-      if (i > 0) {
-        beside = std::min(beside, reach(path[i - 1], path[i]));
-      }
-      if (i + 2 < path.size()) {
-        beside = std::min(beside, reach(path[i + 1], path[i + 2]));
-      }
-      if (here <= kMost * beside || here < 1.0e-6 * roller.size()) {
-        continue;
-      }
-      const gp_Vec way(path[i].centre, path[i + 1].centre);
-      const std::optional<Section> between =
-          roller.advance(path[i].centre.Translated(way * 0.5), gp_Dir(way), path[i].radius, path[i], false);
-      if (between && reach(path[i], *between) < 0.75 * here && reach(*between, path[i + 1]) < 0.75 * here) {
-        graded.push_back(*between);
-        added = true;
-      }
-    }
-    path = std::move(graded);
-    if (!added) {
-      break;
-    }
-  }
-}
-
 March march(const Roller& roller, const Section& seed) {
   March out;
   out.path = roll(roller, seed, 1.0, out.closed);
@@ -561,7 +535,6 @@ March march(const Roller& roller, const Section& seed) {
       out.path = std::move(back);
     }
   }
-  grade(roller, out.path);
   for (std::size_t i = 0; i + 1 < out.path.size(); ++i) {
     out.length += reach(out.path[i], out.path[i + 1]);
   }
@@ -762,7 +735,8 @@ public:
         const std::optional<Section> next = advance(to, last);
         const bool fine = next && next->p[0].Distance(last.p[0]) < 3.0 * step + 0.5 * m_law(to) &&
                           next->p[1].Distance(last.p[1]) < 3.0 * step + 0.5 * m_law(to) && next->angle() > 0.5 * kFlat &&
-                          next->angle() < M_PI - 0.005;
+                          next->angle() < M_PI - 0.005 &&
+                          (step <= kLeaving * m_law(to) || !leaves_a_chain(last, *next, m_roller.sides()));
         if (!fine) {
           step *= 0.5;
           if (step < 1.0e-5 * h) {
@@ -1872,10 +1846,16 @@ private:
     for (const Cloud::Point& q : m_clouds[side].points) {
       if (q.p.Distance(at.p[side]) < 3.0 * at.radius) {
         const double hollow = m_sides[side].faces[static_cast<std::size_t>(q.face)].hollow(q.u, q.v);
-        if (hollow * at.radius > 1.0 + 1.0e-6) {
+        // (One of the same radius fills the hollow: it cannot roll in it.)
+        if (hollow * at.radius > (angle < 0.2 ? 1.0 - 1.0e-3 : 1.0 + 1.0e-6)) {
           refuse_hollow(side, hollow, at.radius, q.p);
         }
       }
+    }
+    if (angle < 0.2) {
+      refuse(std::string("the ball cannot roll on from one face of the ") + which(static_cast<int>(side)) +
+                 " side to the next, though they meet smoothly; use a slightly smaller radius",
+             "the ball's radius is " + number(at.radius) + " mm", {point_place(at.p[side])});
     }
     refuse(std::string("the ball passes over an edge where two faces of the ") + which(static_cast<int>(side)) +
                " side meet at an angle; blend up to it, or round it first",
@@ -1949,7 +1929,7 @@ private:
 
   [[noreturn]] static void refuse_hollow(std::size_t side, double hollow, double radius, const gp_Pnt& at) {
     refuse(std::string("the ball does not fit into the hollow of the ") + which(static_cast<int>(side)) +
-               " side's faces, which are rounder than it; use a smaller radius",
+               " side's faces, which are as round as it or rounder; use a smaller radius",
            "the faces' radius there is " + number(1.0 / hollow) + " mm, the ball's " + number(radius) + " mm",
            {point_place(at)});
   }
@@ -2320,9 +2300,15 @@ private:
         contacts[i].parts[p] = parts;
         for (const TopoDS_Edge& part : parts) {
           contact_parts.Add(part);
+          if (BRep_Tool::Tolerance(part) > 5.0 * kGap) {
+            // (The cut lays a border across the seam of a freeform face that
+            // closes on itself far off it at times, and the check of the
+            // result takes everything within that tolerance for good.)
+            refuse_cut(i, m_patches[p].surface->Value(0.5 * (m_patches[p].from + m_patches[p].to), i == 0 ? 0.0 : 1.0));
+          }
           const int slot = beside.FindIndex(part);
           if (slot == 0) {
-            throw std::runtime_error("the faces could not be cut along the blend: a contact lies off them");
+            refuse_cut(i, m_patches[p].surface->Value(0.5 * (m_patches[p].from + m_patches[p].to), i == 0 ? 0.0 : 1.0));
           }
           double a = 0.0, b = 0.0;
           BRep_Tool::Range(part, a, b);
@@ -2460,6 +2446,12 @@ private:
                                   " body is left beside the blend");
     }
     return out;
+  }
+
+  [[noreturn]] static void refuse_cut(std::size_t side, const gp_Pnt& at) {
+    refuse(std::string("the ") + which(static_cast<int>(side)) +
+               " side's faces could not be cut along the blend; make the blend without trimming",
+           "the blend's border could not be laid on the faces closely enough", {point_place(at)});
   }
 
   [[noreturn]] void not_cut(std::size_t side, const gp_Pnt& at) const {

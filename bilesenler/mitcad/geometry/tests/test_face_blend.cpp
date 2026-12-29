@@ -24,19 +24,25 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepTools.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAPI_Interpolate.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_SphericalSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <NCollection_HArray1.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <gce_MakeCirc.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Circ.hxx>
-#include <gce_MakeCirc.hxx>
 
 #include "border_measure.hpp"
 #include "check.hpp"
@@ -553,6 +559,134 @@ void test_sheets_through_themselves_are_refused() {
   CHECK_NEAR_TOL(sheet_area(bottom.blend->occt()), 2 * kPi * 10.0 * (kPi / 2 * 0.3 + 10.0), 1.0e-6);
 }
 
+// Two parts of the blend that meet in a narrow neck are found on a plate of
+// any size; just before they meet the blend is good and can be trimmed.
+void test_a_neck_on_plates_of_any_size() {
+  constexpr int kPoints = 96;
+  occ::handle<NCollection_HArray1<gp_Pnt>> points = new NCollection_HArray1<gp_Pnt>(1, kPoints);
+  for (int i = 0; i < kPoints; ++i) {
+    const double t = 2 * kPi * i / kPoints;
+    const double q = 20.0 * (1.0 + 0.7 * std::cos(2 * t));
+    points->SetValue(i + 1, gp_Pnt(q * std::cos(t), q * std::sin(t), 0));
+  }
+  GeomAPI_Interpolate through(points, true, 1.0e-9);
+  through.Perform();
+  const occ::handle<Geom_Curve> outline = through.Curve();
+  const g::ShapePtr neck = sheet_of(
+      {part_of(new Geom_SurfaceOfLinearExtrusion(outline, gp_Dir(0, 0, 1)), outline->FirstParameter(), outline->LastParameter(), 0, 40)}, {"F2:b"});
+  for (const double half : {100.0, 1000.0, 3000.0}) {
+    const g::ShapePtr plate = plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0), -half, half, -half, half, "F1:a");
+    for (const double r : {5.94, 6.06, 6.3}) {
+      g::FaceBlend blend = blend_of(*neck, {"F2:b"}, *plate, {"F1:a"}, r);
+      blend.first.side = g::BlendBallSide::Back;
+      blend.second.side = g::BlendBallSide::Front;
+      const std::string text = refusal([&] { CHECK(valid(*g::face_blend("F9", blend).blend)); });
+      std::printf("  plate %g, r %g: %s\n", 2 * half, r, text.substr(0, text.find('\n')).c_str());
+      CHECK(r < 6.0 ? text.empty() : text.find("pass through each other") != std::string::npos);
+    }
+    // Trimmed, the wall is cut at the ball's height, or it is refused: a cut
+    // that went wrong is not taken for good within a tolerance of its size.
+    for (const double r : {4.8, 5.94}) {
+      g::FaceBlend blend = blend_of(*neck, {"F2:b"}, *plate, {"F1:a"}, r);
+      blend.first.side = g::BlendBallSide::Back;
+      blend.second.side = g::BlendBallSide::Front;
+      blend.trim = true;
+      const std::string text = refusal([&] {
+        const g::FaceBlendResult cut = g::face_blend("F9", blend);
+        CHECK_NEAR_TOL(sheet_area(cut.first->occt()), sheet_area(neck->occt()) * (40.0 - r) / 40.0, 1.0e-5);
+        CHECK(most_tolerance(*cut.first) < 0.01);
+      });
+      std::printf("  trimmed, plate %g, r %g: %s\n", 2 * half, r, text.substr(0, text.find('\n')).c_str());
+      CHECK(text.empty() || text.find("could not be cut along the blend; make the blend without trimming") != std::string::npos);
+    }
+  }
+}
+
+void test_small_bosses_on_large_plates() {
+  for (const double side : {500.0, 2000.0, 5000.0}) {
+    const g::ShapePtr plate = plane_sheet(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0), -side / 2, side / 2, -side / 2, side / 2, "F1:a");
+    for (const double d : {20.0, 10.0, 4.0}) {
+      const occ::handle<Geom_Surface> round = new Geom_CylindricalSurface(gp_Ax3(gp_Pnt(11, 7, 0), gp_Dir(0, 0, 1)), d / 2);
+      const g::ShapePtr boss = sheet_of({part_of(round, 0.0, 2 * kPi, 0.0, d)}, {"F2:b"});
+      const double r = d / 8;
+      const g::FaceBlendResult one = g::face_blend("F9", blend_of(*boss, {"F2:b"}, *plate, {"F1:a"}, r));
+      look(*one.blend, boss->occt(), plate->occt(), constant(r), "a small boss");
+      CHECK_NEAR_TOL(sheet_area(one.blend->occt()), 2 * kPi * r * (kPi / 2 * (d / 2 + r) - r), 1.0e-5);
+    }
+  }
+}
+
+// Round the top of a box whose uprights are rounded by 5 mm: every ball
+// below that goes through the corners, a larger one is told their radius.
+void test_round_a_box_with_rounded_uprights() {
+  const TopoDS_Shape box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(60, 40, 30)).Shape();
+  BRepFilletAPI_MakeFillet rounds(box);
+  for (TopExp_Explorer it(box, TopAbs_EDGE); it.More(); it.Next()) {
+    TopoDS_Vertex a, b;
+    TopExp::Vertices(TopoDS::Edge(it.Current()), a, b);
+    if (std::abs(BRep_Tool::Pnt(a).Z() - BRep_Tool::Pnt(b).Z()) > 1.0 && rounds.Contour(TopoDS::Edge(it.Current())) == 0) {
+      rounds.Add(5.0, TopoDS::Edge(it.Current()));
+    }
+  }
+  std::vector<TopoDS_Face> faces;
+  std::vector<std::string> names;
+  std::vector<std::string> sides;
+  for (TopExp_Explorer it(rounds.Shape(), TopAbs_FACE); it.More(); it.Next()) {
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(it.Current(), props);
+    const double z = props.CentreOfMass().Z();
+    faces.push_back(TopoDS::Face(it.Current()));
+    names.push_back(z > 29.9 ? "F1:top" : z < 0.1 ? "F1:bottom" : "F1:s" + std::to_string(names.size()));
+    if (z > 0.1 && z < 29.9) {
+      sides.push_back(names.back());
+    }
+  }
+  const g::ShapePtr shell = sheet_of(faces, names);
+  for (const double r : {3.5, 4.3, 4.6, 4.8, 4.99}) {
+    g::FaceBlend blend = blend_of(*shell, {"F1:top"}, *shell, sides, r);
+    blend.trim = blend.stitch = true;
+    const std::string text = refusal([&] {
+      const g::FaceBlendResult one = g::face_blend("F9", blend);
+      CHECK(valid(*one.first) && open_edges(*one.first) == 0);
+      look(*one.first, shell->occt(), shell->occt(), constant(r), "round a box");
+    });
+    std::printf("  r %g: %s\n", r, text.c_str());
+    CHECK(text.empty());
+  }
+  for (const double r : {5.0, 5.5}) {
+    const std::string text = refusal([&] { g::face_blend("F9", blend_of(*shell, {"F1:top"}, *shell, sides, r)); });
+    std::printf("  %s\n", text.c_str());
+    CHECK(text.find("does not fit into the hollow") != std::string::npos);
+  }
+}
+
+// The walls of an extrusion: their upper and lower edges are one shape at
+// two places.
+void test_walls_of_an_extrusion() {
+  const TopoDS_Shape prism =
+      BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(gp_Pln(), 0.0, 60.0, 0.0, 40.0).Face(), gp_Vec(0, 0, 30)).Shape();
+  std::vector<TopoDS_Face> faces;
+  std::vector<std::string> names;
+  for (TopExp_Explorer it(prism, TopAbs_FACE); it.More(); it.Next()) {
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(it.Current(), props);
+    const gp_Pnt c = props.CentreOfMass();
+    faces.push_back(TopoDS::Face(it.Current()));
+    names.push_back(c.Z() < 0.1 ? "F1:bottom" : c.Z() > 29.9 ? "F1:top" : c.X() < 0.1 ? "F1:left" : c.X() > 59.9 ? "F1:right" : c.Y() < 0.1 ? "F1:front" : "F1:back");
+  }
+  const g::ShapePtr shell = sheet_of(faces, names);
+  g::FaceBlend blend = blend_of(*shell, {"F1:left"}, *shell, {"F1:front"}, 6.0);
+  blend.trim = blend.stitch = true;
+  const g::FaceBlendResult upright = g::face_blend("F9", blend);
+  look(*upright.first, shell->occt(), shell->occt(), constant(6.0), "an extrusion's upright");
+  CHECK(upright.first->face_count() == 7);
+  blend = blend_of(*shell, {"F1:left"}, *shell, {"F1:top"}, 6.0);
+  blend.trim = blend.stitch = true;
+  const g::FaceBlendResult rim = g::face_blend("F9", blend);
+  look(*rim.first, shell->occt(), shell->occt(), constant(6.0), "an extrusion's rim");
+  CHECK(rim.first->face_count() == 7);
+}
+
 void test_conics_on_freeform_faces() {
   const g::ShapePtr wave = sheet_of({part_of(waved(0, 80, 0, 60), 0, 80, 0, 60)}, {"F1:a"});
   const g::ShapePtr wall = plane_sheet(gp_Pnt(40, -10, 0), gp_Dir(1, 0, 0.25), gp_Dir(0, 1, 0), 0, 90, -5, 60, "F2:b");
@@ -739,6 +873,10 @@ MITCAD_BUNDLED_TEST(face_blend) {
   RUN(test_wide_arcs_and_conics);
   RUN(test_ends_that_differ);
   RUN(test_sheets_through_themselves_are_refused);
+  RUN(test_a_neck_on_plates_of_any_size);
+  RUN(test_small_bosses_on_large_plates);
+  RUN(test_round_a_box_with_rounded_uprights);
+  RUN(test_walls_of_an_extrusion);
   RUN(test_conics_on_freeform_faces);
   RUN(test_a_wall_across_the_end_stays);
   RUN(test_faces_almost_level);
