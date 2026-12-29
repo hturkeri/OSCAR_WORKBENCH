@@ -3,10 +3,13 @@
 // old one against the distances asked for.
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepLib.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
 #include <Geom2dAPI_Interpolate.hxx>
@@ -28,6 +31,7 @@
 #include <NCollection_HArray1.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Wire.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Ax2d.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Pln.hxx>
@@ -307,7 +311,7 @@ void test_laws_that_bend_across_curved_trims() {
                             0.1, 1.9);
     off.print("freeform ring, bent law");
     CHECK(off.distance < 1e-4 && off.back < 1e-4);
-    // All round a tube with a hole.
+    // All round a tube with a hole, and with one that cuts its seam.
     BRepBuilderAPI_MakeFace holed(sheet(cylinder, 0.0, 2 * kPi, 0.0, 40.0)->face(0));
     const TopoDS_Wire hole =
         BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(new Geom2d_Ellipse(gp_Ax2d(gp_Pnt2d(kPi, 20), gp_Dir2d(0, 1)), 7.0, 0.35), cylinder).Edge()).Wire();
@@ -323,6 +327,27 @@ void test_laws_that_bend_across_curved_trims() {
     std::printf("  tube with a hole: %d faces, distance %.2e mm, trims %.2e mm\n", sleeve->face_count(),
                 round.distance, round.back);
     CHECK(round.back < 1e-4);
+    const TopoDS_Shape drilled =
+        BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(20.0, 40.0).Shape(),
+                        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-30, 0, 20), gp_Dir(1, 0, 0)), 7.0, 60.0).Shape())
+            .Shape();
+    int rounds = 0;
+    for (TopExp_Explorer f(drilled, TopAbs_FACE); f.More(); f.Next()) {
+      const BRepAdaptor_Surface side(TopoDS::Face(f.Current()));
+      if (side.GetType() != GeomAbs_Cylinder || std::abs(side.Cylinder().Radius() - 20.0) > 1e-9) {
+        continue;
+      }
+      ++rounds;
+      const geo::ShapePtr cut = sheet({TopoDS::Face(f.Current())});
+      const geo::ShapePtr over = geo::variable_offset("F5", *cut, "", law(bent, along_v));
+      check_usable(over, "a bend across a hole over the seam", 0.0);
+      CHECK(geo::open_boundary_edges(*over).size() == 4);
+      const Off off = measure(cut->face(0), *over, [&](double x, double y) { return roof(along_v ? y : x); }, 0,
+                              2 * kPi, 0, 40);
+      std::printf("  tube drilled over its seam: %d faces, trims %.2e mm\n", over->face_count(), off.back);
+      CHECK(off.back < 1e-4);
+    }
+    CHECK(rounds == 1);
   }
 }
 

@@ -658,20 +658,23 @@ ShapePtr variable_offset(const std::string& feature, const Shape& body, const st
     if (!creased) {
       pieces.push_back(detail::retrimmed(source, fitted.surface, kWhat));
     } else {
-      // A face with a side in one point, or round to itself without holes,
-      // is cut on the surface; any other flat.
+      // A face with a side in one point, or round to itself between
+      // parameter lines, is cut on the surface; any other flat.
       bool seam = false;
       bool collapsed = false;
-      int wires = 0;
+      bool plain = true;
       for (TopExp_Explorer it(forward, TopAbs_EDGE); it.More(); it.Next()) {
         const TopoDS_Edge edge = TopoDS::Edge(it.Current());
         seam = seam || BRep_Tool::IsClosed(edge, forward);
         collapsed = collapsed || BRep_Tool::Degenerated(edge);
+        double first = 0.0, last = 0.0;
+        const occ::handle<Geom2d_Curve> on = BRep_Tool::CurveOnSurface(edge, forward, first, last);
+        const Geom2dAdaptor_Curve curve(on, first, last);
+        const gp_Vec2d way(on->Value(first), on->Value(last));
+        plain = plain && curve.GetType() == GeomAbs_Line &&
+                std::min(std::abs(way.X()) / (u2 - u1), std::abs(way.Y()) / (v2 - v1)) < 1.0e-9;
       }
-      for (TopExp_Explorer it(forward, TopAbs_WIRE); it.More(); it.Next()) {
-        ++wires;
-      }
-      if (collapsed || (seam && wires == 1)) {
+      if (collapsed || (seam && plain)) {
         pieces = smooth_pieces(detail::retrimmed(source, fitted.surface, kWhat));
       } else {
         const auto creases = [](const std::vector<detail::SplineBreak>& breaks) {
