@@ -6,7 +6,9 @@
 // length, a face put on another surface under the same trims
 // (surface_chains.cpp).
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <memory>
@@ -84,6 +86,16 @@ public:
   std::vector<double> corners() const;
   // The shares inside the edges where one's curve is not C3.
   std::vector<double> knots() const;
+  // Where the rate at which the face's curvature across the chain changes
+  // jumps: at the knots of the face that the chain crosses, and between two
+  // faces beside it.
+  struct RateJump {
+    double share = 0.0;
+    double step = 0.0; // the rate after it less the one before
+    gp_Vec normal;     // the face's there, for the step's sign
+  };
+  // The jumps larger than a part of what G3 allows for a design of the size.
+  std::vector<RateJump> rate_jumps(double size) const;
   ChainPlace place(double share) const;
   gp_Pnt point(const ChainPlace& place) const;
   // With the face's derivatives up to `order` (1 to 3); throws where the
@@ -129,6 +141,10 @@ struct BorderMiss {
   std::string text(Continuity continuity) const;
 };
 inline constexpr double kBorderGap = 1.0e-3;
+// The most two curvature rates may differ, for a design of the size.
+inline double rate_allowed(double a, double b, double size) {
+  return std::max(0.05 * std::max(std::abs(a), std::abs(b)), 1.0e-3 / (size * size));
+}
 inline constexpr double kBorderAngle = 0.05 * 3.14159265358979323846 / 180.0;
 // Compares a face's point (derivatives as the continuity needs) with the
 // chain's station nearest it; `size` is the design's, for faces nearly

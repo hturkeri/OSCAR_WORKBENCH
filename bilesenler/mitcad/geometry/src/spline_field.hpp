@@ -10,6 +10,7 @@
 
 #include <array>
 #include <functional>
+#include <stdexcept>
 #include <vector>
 
 #include <Geom_BSplineSurface.hxx>
@@ -71,6 +72,13 @@ private:
   std::vector<double> m_flat;
 };
 
+// A field's equations are too uneven to be solved: its box is far larger
+// than what the conditions are about.
+class UnevenField : public std::runtime_error {
+public:
+  UnevenField() : std::runtime_error("the smooth surface's equations could not be solved") {}
+};
+
 // A vector field over the box of two spaces.
 class SplineField {
 public:
@@ -81,6 +89,13 @@ public:
   // The field's derivative of the order along the parameter direction d.
   gp_Vec along(double u, double v, const gp_Vec2d& d, int order) const;
   gp_Vec value(double u, double v) const { return along(u, v, gp_Vec2d(1, 0), 0); }
+
+  // Ends of the box where the field is nothing, and with it one derivative
+  // less across than functions given here: of the first and the last end of
+  // u, then of v; 0 leaves an end free. The field is nothing past them too.
+  void keep_still(const std::array<int, 4>& functions);
+  // Whether the field may be anything but nothing there.
+  bool moves_at(double u, double v) const;
 
   // A condition on the field: its derivative of the order along `d` at
   // (u, v) is `value`, counted with `weight`; missed by no more than
@@ -114,6 +129,7 @@ public:
 private:
   SplineSpace m_u;
   SplineSpace m_v;
+  std::array<int, 4> m_still{};
   std::vector<std::array<double, 3>> m_c; // m_v.count() per function of u
 };
 
