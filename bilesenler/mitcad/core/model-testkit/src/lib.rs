@@ -11462,7 +11462,11 @@ fn mock_net(
     }
     let now = [
         ("degree", edit.degree, [u_degree, v_degree]),
-        ("patches", edit.patches, [u_count - u_degree, v_count - v_degree]),
+        (
+            "patches",
+            edit.patches,
+            [u_count - u_degree, v_count - v_degree],
+        ),
     ];
     for (what, then, now) in now {
         if !edit.moves.is_empty() && then.is_some_and(|then| then != now) {
