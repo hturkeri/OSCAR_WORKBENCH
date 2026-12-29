@@ -75,7 +75,7 @@ using EdgeFaceMap = NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<To
 
 std::string number(double value) {
   char text[32];
-  std::snprintf(text, sizeof text, "%.4g", value);
+  std::snprintf(text, sizeof text, "%.5g", value);
   return text;
 }
 
@@ -1411,7 +1411,8 @@ private:
       for (const int f : taken[0]) {
         if (taken[1].count(f) != 0) {
           const std::string name = side_name(*m_bodies[0], f);
-          refuse("a face is selected on both sides of the blend", "face " + name + " is on both sides", {face_place(name)});
+          const std::string words = "a face is selected on both sides of the blend";
+          throw std::invalid_argument(placed_error(words, words + " (face " + name + " is on both sides)", {face_place(name)}));
         }
       }
     }

@@ -79,7 +79,7 @@ inline constexpr double kDeformTolerance = 1.0e-3;
 // inside the body (a pull with the smooth falloff does past an offset of its
 // radius / 1.875); parts of the body that lay apart and pass through each
 // other, as the straight ends beside a bend of 270 degrees (where the body
-// has too many triangles to tell, a note says so); an even twist, taper or stretch whose range starts or
+// is too large to tell, a note says so); an even twist, taper or stretch whose range starts or
 // ends inside the body (it would crease the faces there); an image that
 // cannot be followed within the tolerance; a result that is not valid.
 ShapePtr deform_body(const Shape& body, const Deformation& deformation);

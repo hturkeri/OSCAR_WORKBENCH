@@ -70,7 +70,7 @@ constexpr double kFolded = 1.0e-3;
 
 std::string number(double value) {
   char text[32];
-  std::snprintf(text, sizeof text, "%.4g", value);
+  std::snprintf(text, sizeof text, "%.5g", value);
   return text;
 }
 
@@ -1072,8 +1072,8 @@ private:
                                          {point_place(search.found->at)}));
     }
     if (!search.finished) {
-      result.add_note("The body has too many faces to check that it does not pass through itself after the " +
-                      std::string(m_map.name()) + "; look at it before going on");
+      result.add_note("It could not be checked that the body does not pass through itself after the " +
+                      std::string(m_map.name()) + ": it is too large or too finely shaped; look at it before going on");
     }
   }
   bool in_box(const gp_Pnt& p) const { return m_map.model_box().distance(p) <= 1.0e-6 * m_map.size(); }

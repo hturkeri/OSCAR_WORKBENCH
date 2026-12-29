@@ -32,8 +32,8 @@ struct Crossing {
 
 struct CrossingSearch {
   std::optional<Crossing> found;
-  // False where the shape has too many triangles or places to look at, and
-  // none was found in those looked at.
+  // False where the shape has too many triangles or places to look at, or a
+  // face that cannot be cut into triangles, and none was found.
   bool finished = true;
 };
 

@@ -46323,7 +46323,10 @@ deformation of space (`deform_body`).
   tangent to the faces at the ball's contacts, instead of arcs; 0.5 is a
   parabola.
 - `trim`: the faces are cut along the blend, and what lies past it, seen
-  from the blend, goes. Surface bodies only. `stitch` (needs `trim`): all
+  from the blend, goes, with the faces that hang on nothing else. Only the
+  faces given are cut: another face of the body across the blend's end (a
+  box's side wall) stays whole, joined to what is left of them and open
+  toward the blend. Surface bodies only. `stitch` (needs `trim`): all
   becomes the first body; a second body is consumed.
 - Fields left out are not saved: `side` auto, no `smooth`, `reverse`,
   `rho`, `trim`, `stitch`.
@@ -46343,7 +46346,10 @@ geometry tests measure below 0.00001 mm.
 
 Refused in words: a radius with which no ball touches both faces, too
 large or too small; a ball that does not fit into a hollow of a face, or
-passes over an edge where two faces of a chain meet at an angle; faces of
+passes over an edge where two faces of a chain meet at an angle; a path
+that turns more tightly than the ball is round, over which the blend would
+pass through itself (round the narrow ends where a pipe leans through a
+plane); faces that meet at less than 0.09 degrees; faces of
 one body that would need the ball on their front and on their back; a trim
 of a solid, or where the blend does not reach across the faces; the same
 face on both sides.
@@ -46394,7 +46400,10 @@ plane stays one. A larger deviation than 0.0001 mm is told in the
 feature's information.
 
 Refused in words, with the place: a deformation that folds the body or
-turns it inside out (too tight a bend, a pull too steep for its radius);
+turns it inside out (too tight a bend, a pull too steep for its radius: a
+`smooth` one along a face folds past the radius / 1.875); parts of the body
+that come to pass through each other (the straight ends beside a bend of 270
+degrees; where a body is too large to tell, a warning says so);
 one no face follows within 0.001 mm; a bend of a full turn or more; a
 `toward` along the axis; a range that does not reach the body.
 
@@ -46409,7 +46418,8 @@ Code: `geometry/include/mitcad/geometry/face_blend.hpp`, `deform_body.hpp`
 `core/model/src/features/face_blend.rs`, `deform_body.rs`. Tests:
 `geometry.face_blend`, `geometry.deform_body`,
 `core/model-tests/features-surface/src/face_blend_tests.rs`,
-`deform_body_tests.rs`, `cli.face_blend`, `cli.deform_body`.
+`deform_body_tests.rs`, `cli.face_blend`, `cli.deform_body`,
+`cli.surface_self_crossing`.
 
 ## Highlight lines, section curvature and surface deviation
 

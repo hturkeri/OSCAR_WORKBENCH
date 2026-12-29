@@ -21612,7 +21612,12 @@ With Section set to **Conic**, the sections are flatter or sharper than an
 arc. A small Rho makes them flat, a large one sharp.
 
 If the ball is too large to fit between the faces, or too small to reach
-both, Face Blend says so. Enter another radius.
+both, Face Blend says so. Enter another radius. Do the same if the ball
+would have to turn more tightly than it is round: the blend would pass
+through itself.
+
+Trim Faces cuts only the faces you selected. A wall across the end of the
+blend stays whole.
 
 ### Deform a whole body
 
@@ -21639,7 +21644,8 @@ ends inside the body, turn on **Smooth**, or it would make a crease there.
 holes. The deformation starts softly around each box.
 
 MitCad refuses a deformation that would fold the body, for example a bend
-that is too tight. Use a smaller angle, a longer range or a larger radius.
+that is too tight. It also refuses a bend that brings the ends of the body
+through each other. Use a smaller angle, a longer range or a larger radius.
 
 The details are in
 [commands.md](../core/model-api/src/commands.md#face-blend-and-deform-body).

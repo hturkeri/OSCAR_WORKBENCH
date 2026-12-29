@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -227,8 +228,16 @@ CrossingSearch find_crossing(const Shape& shape, const std::vector<int>& faces, 
                              const std::function<double(const OnFace&, const OnFace&)>& apart) {
   CrossingSearch out;
   const double extent = faces_extent(shape, faces);
-  const std::vector<MeshedFace> meshes =
-      meshed_faces(shape, faces, TopLoc_Location(), std::max(1.0e-5, kMeshShare * extent), kMeshAngle);
+  std::vector<MeshedFace> meshes;
+  try {
+    meshes = meshed_faces(shape, faces, TopLoc_Location(), std::max(1.0e-5, kMeshShare * extent), kMeshAngle);
+  } catch (const Cancelled&) {
+    throw;
+  } catch (const std::runtime_error&) {
+    // A face that cannot be cut into triangles is no fault of the shape.
+    out.finished = false;
+    return out;
+  }
   std::vector<Triangle> triangles;
   for (std::size_t m = 0; m < meshes.size(); ++m) {
     for (const std::array<int, 3>& corners : meshes[m].triangles) {
