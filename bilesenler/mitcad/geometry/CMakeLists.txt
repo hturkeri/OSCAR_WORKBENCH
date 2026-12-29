@@ -885,6 +885,8 @@ target_sources(mitcad_geometry PRIVATE
 target_sources(mitcad_geometry PRIVATE
   src/edge_side.cpp
   src/edge_side.hpp
+  src/even_network.cpp
+  src/even_network.hpp
   src/network_borders.cpp
   src/network_borders.hpp)
 # Surface modelling: Edit Surface and Rebuild Surface, a face's control net

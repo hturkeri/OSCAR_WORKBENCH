@@ -67,6 +67,7 @@
 #include <gp_Vec2d.hxx>
 
 #include "edge_side.hpp"
+#include "even_network.hpp"
 #include "face_select.hpp"
 #include "history.hpp"
 #include "mitcad/geometry/naming.hpp"
@@ -1106,24 +1107,28 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
   }
   const auto continuous = [](const BoundaryCurve& curve) { return curve.continuity != Continuity::G0; };
   const bool continues = std::any_of(u.begin(), u.end(), continuous) || std::any_of(v.begin(), v.end(), continuous);
+  NCollection_Array1<occ::handle<Geom_Curve>> way_parts = profiles;
+  NCollection_Array1<occ::handle<Geom_Curve>> across_parts = guides;
+  std::vector<std::vector<double>> way_places = way_steps;
+  std::vector<std::vector<double>> across_places = across_steps;
   GeomFill_Gordon gordon;
   if (continues) {
     // Closed curves that are to continue a face begin at a crossing curve:
     // the seam's own course is then given.
-    NCollection_Array1<occ::handle<Geom_Curve>> way_parts = profiles;
-    NCollection_Array1<occ::handle<Geom_Curve>> across_parts = guides;
+    NCollection_Array1<occ::handle<Geom_Curve>> begun_ways = profiles;
+    NCollection_Array1<occ::handle<Geom_Curve>> begun_across = guides;
     std::vector<std::vector<double>> way_at = way_steps;
     std::vector<std::vector<double>> across_at = across_steps;
-    run_alike(way_parts, way_at);
-    run_alike(across_parts, across_at);
-    const bool ways_moved = begins_between(way_parts, way_at) && begin_alike(way_parts, way_at);
-    const bool across_moved = begins_between(across_parts, across_at) && begin_alike(across_parts, across_at);
+    run_alike(begun_ways, way_at);
+    run_alike(begun_across, across_at);
+    const bool ways_moved = begins_between(begun_ways, way_at) && begin_alike(begun_ways, way_at);
+    const bool across_moved = begins_between(begun_across, across_at) && begin_alike(begun_across, across_at);
     if (ways_moved || across_moved) {
-      gordon.Init(way_parts, across_parts, kNetwork);
+      gordon.Init(begun_ways, begun_across, kNetwork);
       gordon.Perform();
       if (gordon.IsDone()) {
-        profiles = way_parts;
-        guides = across_parts;
+        profiles = begun_ways;
+        guides = begun_across;
       }
     }
   }
@@ -1139,6 +1144,47 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
     if (std::find(changed.begin(), changed.end(), true) != changed.end()) {
       gordon.Init(profiles, guides, kNetwork);
       gordon.Perform();
+    }
+  }
+  // The network's curves for with_borders, `parts` what they were cut to.
+  const auto curves_of = [&](bool one_way, const NCollection_Array1<occ::handle<Geom_Curve>>& parts) {
+    const std::vector<BoundaryCurve>& given = one_way ? u : v;
+    std::vector<detail::NetworkCurve> curves;
+    for (std::size_t i = 0; i < given.size(); ++i) {
+      detail::NetworkCurve curve;
+      curve.curve = occ::down_cast<Geom_BSplineCurve>(parts(static_cast<int>(i) + 1));
+      curve.label = network_label(one_way, i, given[i]);
+      curve.continuity = given[i].continuity;
+      curve.side = (one_way ? u_sides : v_sides)[i];
+      curves.push_back(std::move(curve));
+    }
+    return curves;
+  };
+  // Borders are met on a surface that something smooth can be added to: one
+  // from evened curves where Gordon's is not.
+  if (continues && repeats.empty() && !(gordon.IsDone() && detail::is_even(*gordon.Surface()))) {
+    run_alike(way_parts, way_places);
+    run_alike(across_parts, across_places);
+    const auto splines = [](const NCollection_Array1<occ::handle<Geom_Curve>>& parts) {
+      std::vector<occ::handle<Geom_BSplineCurve>> list;
+      for (const occ::handle<Geom_Curve>& one : parts) {
+        list.push_back(occ::down_cast<Geom_BSplineCurve>(one));
+      }
+      return list;
+    };
+    const auto exact = [&](const std::vector<BoundaryCurve>& curves) {
+      std::vector<bool> list;
+      for (const BoundaryCurve& curve : curves) {
+        list.push_back(continuous(curve));
+      }
+      return list;
+    };
+    const std::optional<detail::EvenNetwork> even =
+        detail::even_network(splines(way_parts), splines(across_parts), way_places, across_places, exact(u),
+                             exact(v));
+    if (even && even->off <= kNetwork) {
+      return detail::with_borders(even->surface, curves_of(true, way_parts), curves_of(false, across_parts),
+                                  even->off);
     }
   }
   if (!gordon.IsDone()) {
@@ -1157,21 +1203,7 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
   if (!continues) {
     return gordon.Surface();
   }
-  const auto curves_of = [&](bool one_way) {
-    const std::vector<BoundaryCurve>& given = one_way ? u : v;
-    const NCollection_Array1<occ::handle<Geom_Curve>>& parts = one_way ? profiles : guides;
-    std::vector<detail::NetworkCurve> curves;
-    for (std::size_t i = 0; i < given.size(); ++i) {
-      detail::NetworkCurve curve;
-      curve.curve = occ::down_cast<Geom_BSplineCurve>(parts(static_cast<int>(i) + 1));
-      curve.label = network_label(one_way, i, given[i]);
-      curve.continuity = given[i].continuity;
-      curve.side = (one_way ? u_sides : v_sides)[i];
-      curves.push_back(std::move(curve));
-    }
-    return curves;
-  };
-  return detail::with_borders(gordon.Surface(), curves_of(true), curves_of(false), off);
+  return detail::with_borders(gordon.Surface(), curves_of(true, profiles), curves_of(false, guides), off);
 }
 
 // What a network's curve with a continuity continues: the faces beside its
