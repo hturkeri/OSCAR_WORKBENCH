@@ -46501,3 +46501,67 @@ Code: `geometry/include/mitcad/geometry/surface_deviation.hpp`,
 `geometry.surface_deviation`, `geometry.surface_lines`,
 `core/model-tests/analysis/src/surface_inspection_tests.rs`,
 `cli.surface_deviation`, `cli.surface_lines`.
+
+## Free-form fits of a scan
+
+`mesh_fit_surface` ([Fit Surface](commands-2.md#fit-surface)) with
+`"surface": "bspline"` and one of these settings fits a bicubic surface to
+a free-form region, folded ones too. Without any of them the definition is
+fitted as before: 4 to 12 control points over the mean plane.
+
+```json
+{"type": "mesh_fit_surface", "body": "F2.b0", "surface": "bspline", "tolerance": 0.02, "refine": true}
+{"type": "mesh_fit_surface", "body": "F2.b0", "surface": "bspline", "tolerance": 0.02,
+ "u_points": 24, "v_points": 16, "base": "cylinder", "smoothing": 100, "trim": true}
+```
+
+- `u_points`, `v_points` (parameters, whole numbers from 4 to 64, both or
+  none): the control points along u and along v. u runs along the longer
+  side of the region laid flat, round the axis over a cylinder or a cone.
+- `refine`: more control points, from the chosen ones on where they are
+  given, until every vertex lies within `tolerance`. Settings without
+  `u_points` refine as well.
+- `base`: what the region is laid flat over: `auto` (the default), `plane`
+  (its mean plane), `cylinder`, `cone` (fitted to it) or `mesh` (its own
+  triangles: a harmonic map into a rectangle between its four corners, or,
+  without four corners or where that is too uneven, as true to length as
+  the triangles allow). `auto` takes the plane where the triangles lean
+  less than about 72 degrees against it, then the cylinder or cone, then
+  the triangles.
+- `smoothing` (a parameter, more than 0, 1 when left out): the weight of
+  the bending energy in the least-squares fit. At 1 only waves shorter than
+  about half the distance of two control points are flattened; 16 times the
+  weight doubles that length.
+- `trim`: the surface trimmed to the region's outer border by smooth
+  curves on it, whole between the border's corners, within `tolerance` of
+  the border's vertices where a smooth curve can be. Holes are bridged.
+  Untrimmed, the surface goes on to the rectangle round the region laid
+  flat.
+
+The vertices move to their nearest points of the surface between fits. The
+refinement stops above the tolerance when the vertices' distances no longer
+go together from neighbour to neighbour and more control points do not
+make them less (noise), when there would be more than one control point for
+two vertices, or at 64 by 64. The surface is made then, with a warning that
+says which it was: `… what is left is the mesh's own noise, about 0.029 mm
+(RMS), which more control points would only follow`. Noise that goes
+together over many triangles (a scanner's waves) is not told from shape.
+
+Information: `Fitted a B-spline surface of 14 by 10 control points over a
+cylinder; the mesh's points lie up to 0.0045 mm from it, 0.0005 mm on
+average (RMS 0.0008 mm)`, `Trimmed to a smooth curve within 0.009 mm of the
+region's border`, `The surface bridges 1 hole of the region`.
+
+Refused in words: these settings with another `surface`; a region that is
+closed, open at two ends, has a handle, is in several pieces, closes in on
+itself too far or, over `mesh`, has too many triangles (about 200000); a
+chosen base the region folds over or goes all the way round; a mesh that is
+no single sheet; a fitted surface or border curve that would cross itself.
+
+Code: `core/model/src/mesh_tools/freeform/` (`map.rs` lays flat, `net.rs`
+fits, `border.rs` trims, `band.rs` solves),
+`core/model/src/features/mesh_fit_freeform.rs`; the kernel builds the face
+with `Kernel::boundary_body`. Tests: `mesh_tools::freeform::tests` (exact
+shapes sampled as meshes, the surface measured against the shape),
+`mesh_fit_freeform_tests` (mock kernel), `cli.mesh_fit_freeform` and its
+`_reopened` pair (OCCT).

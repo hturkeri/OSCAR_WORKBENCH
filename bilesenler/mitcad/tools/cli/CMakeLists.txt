@@ -5517,6 +5517,19 @@ if(BUILD_TESTING)
   endforeach()
 endif()
 
+# Fit Surface over free-form regions: meshes of a folded sheet, a part of a
+# tube and a round pulled blank fitted near their surfaces' areas and
+# extents, trimmed, refused in words, saved and opened again.
+if(BUILD_TESTING)
+  set(design "${CMAKE_CURRENT_BINARY_DIR}/mesh_fit_freeform.mitcad")
+  add_test(NAME cli.mesh_fit_freeform
+    COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesh_fit_freeform.json" --save "${design}")
+  set_tests_properties(cli.mesh_fit_freeform PROPERTIES FIXTURES_SETUP cli_mesh_fit_freeform)
+  add_test(NAME cli.mesh_fit_freeform_reopened
+    COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesh_fit_freeform_reopened.json" --open "${design}")
+  set_tests_properties(cli.mesh_fit_freeform_reopened PROPERTIES FIXTURES_REQUIRED cli_mesh_fit_freeform)
+endif()
+
 if(BUILD_TESTING AND WIN32)
   get_property(mitcad_cli_tests DIRECTORY PROPERTY TESTS)
   set_property(TEST ${mitcad_cli_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION

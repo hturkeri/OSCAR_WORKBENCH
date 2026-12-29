@@ -503,6 +503,9 @@ pub mod face_blend;
 pub use face_blend::{BlendFacesRef, FaceBlendDef, RadiusAt};
 pub mod deform_body;
 pub use deform_body::{DeformBodyDef, DeformShape, KeepBox, PullPoint};
+// Fit Surface's B-spline surface over free-form regions of a scan.
+pub mod mesh_fit_freeform;
+pub use mesh_fit_freeform::FitBase;
 
 // Chamfer's vertex form: corners cut off (mitcad#3943).
 pub use chamfer::{ChamferEdgeDistanceDef, ChamferVertexDef, ChamferVertexSizeDef};

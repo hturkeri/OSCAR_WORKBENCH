@@ -1,0 +1,14 @@
+[
+  {"comment": "The design of cli.mesh_fit_freeform reopened: the fitted surfaces as saved; then points = 64 and within = 0.005: more control points, nearer the shapes. FitSurface2 is trimmed along straight lines of its 64 by 14 net now, and the query shows the part within them, 62 by 14."},
+  {"expect": {"feature": "FitSurface1", "status": "ok", "body": "F4.b0", "area": 1919.8621771937625, "tolerance": 1e-3}},
+  {"expect": {"feature": "FitSurface2", "status": "ok", "body": "F5.b0", "area": 1919.8621771937625, "tolerance": 1e-3}},
+  {"expect": {"feature": "FitSurface4", "status": "ok", "body": "F11.b0", "area": 1413.7166941154069, "tolerance": 1e-3}},
+  {"expect": {"feature": "FitSurface6", "status": "warning", "body": "F17.b0", "area": 2577.267743065078, "tolerance": 1e-7}},
+  {"cmd": "set_parameter", "name": "points", "value": 64},
+  {"cmd": "set_parameter", "name": "within", "value": 0.005},
+  {"expect": {"query": {"query": "surface_poles", "body": "F5.b0"}, "result": {"degree": [3, 3], "net": [62, 14]}}},
+  {"expect": {"feature": "FitSurface2", "status": "ok", "body": "F5.b0", "area": 1919.8621771937625, "tolerance": 3e-4}},
+  {"expect": {"feature": "F6", "status": "ok"}},
+  {"expect": {"feature": "FitSurface4", "status": "ok", "body": "F11.b0", "area": 1413.7166941154069, "tolerance": 3e-4}},
+  {"expect": {"feature": "FitSurface5", "status": "ok"}}
+]

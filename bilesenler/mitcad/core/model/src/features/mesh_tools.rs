@@ -15,7 +15,8 @@
 //!   cylinders, free-form): one new mesh body per region, largest first.
 //! - `mesh_fit_surface`: a plane, cylinder, cone, sphere or B-spline
 //!   surface fitted to the mesh (a region, typically a segment's body), as
-//!   a new surface body built by [`Kernel::boundary_body`].
+//!   a new surface body built by [`Kernel::boundary_body`]; the settings of
+//!   a B-spline surface over a free-form region are `mesh_fit_freeform.rs`'s.
 //!
 //! The new mesh bodies' one face each is named `<feature>:import(<n>)` (the
 //! region's number for a segmentation), the surface body's faces likewise.
@@ -27,6 +28,7 @@ mod tests;
 use serde::{Deserialize, Serialize};
 
 use super::mapping::map_params;
+use super::mesh_fit_freeform::{FitBase, fit_freeform_body};
 use super::{
     BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
     is_false,
@@ -781,6 +783,25 @@ pub struct MeshFitSurfaceDef<P = ParamId> {
     #[serde(default, skip_serializing_if = "is_auto")]
     pub surface: FitKind,
     pub tolerance: P,
+    /// The control points of a B-spline surface along its u and v (4 to 64,
+    /// both or none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub u_points: Option<P>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_points: Option<P>,
+    /// More control points until the tolerance holds, from the chosen
+    /// counts on where they are given.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refine: bool,
+    /// What a B-spline surface's region is laid flat over.
+    #[serde(default, skip_serializing_if = "FitBase::is_auto")]
+    pub base: FitBase,
+    /// The weight of a B-spline surface's smoothing, 1 when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<P>,
+    /// A B-spline surface trimmed to the region's outer border.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trim: bool,
 }
 
 impl<P> MeshFitSurfaceDef<P> {
@@ -792,6 +813,12 @@ impl<P> MeshFitSurfaceDef<P> {
             body: copy,
             surface: copy,
             tolerance: param,
+            u_points: option,
+            v_points: option,
+            refine: copy,
+            base: copy,
+            smoothing: option,
+            trim: copy,
         }
     }
 }
@@ -804,10 +831,12 @@ impl FeatureInfo for MeshFitSurfaceDef {
     }
 
     fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+        self.check_freeform()?;
         ctx.body(self.body)
     }
 
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
+        self.check_freeform_values(value)?;
         check_range("the tolerance", value(self.tolerance), 0.0, 100.0, " mm")
     }
 
@@ -820,7 +849,11 @@ impl<K: Kernel> Evaluate<K> for MeshFitSurfaceDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
         let tolerance = ctx.param(self.tolerance)?;
         check_range("the tolerance", tolerance, 0.0, 100.0, " mm")?;
+        let freeform = self.freeform_options(ctx, tolerance)?;
         let mesh = mesh_of(ctx, self.body, MeshTool::FitSurface)?;
+        if let Some(options) = freeform {
+            return fit_freeform_body(ctx, &mesh, &options);
+        }
         let kind = match self.surface {
             FitKind::Auto => None,
             FitKind::Plane => Some(SurfaceKind::Plane),

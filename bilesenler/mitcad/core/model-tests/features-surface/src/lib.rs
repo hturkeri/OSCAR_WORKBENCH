@@ -59,3 +59,5 @@ mod surface_laws_tests;
 // twisted, tapered, stretched or pulled.
 mod deform_body_tests;
 mod face_blend_tests;
+// Fit Surface's settings for free-form regions of a scan.
+mod mesh_fit_freeform_tests;
