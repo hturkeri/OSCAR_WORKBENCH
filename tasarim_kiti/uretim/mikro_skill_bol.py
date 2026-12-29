@@ -140,5 +140,10 @@ def mimari_skilleri_yaz():
 
 
 if __name__ == "__main__":
-    main()
+    # Dağıtılan kitte eski kit (yanma_tasarimci_kiti/skills) yoktur: bölünmüş skill'ler ve
+    # taksonomi_bolunen.json olduğu gibi korunur, yalnız mimari_skill_kaynak.py yeniden yazılır.
+    if KAYNAK.is_dir() and any(KAYNAK.glob("*/*/SKILL.md")):
+        main()
+    else:
+        print("eski kit kaynağı yok:", KAYNAK, "- bölünmüş skill'ler korunuyor")
     mimari_skilleri_yaz()
