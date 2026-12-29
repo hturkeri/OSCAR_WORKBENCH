@@ -13,4 +13,4 @@ Mimari: turbofan · Grup: tasarim / sogutma.
 - TBC metal sıcaklığını düşürür, seramik yüzey daha sıcak olur; ömür TBC dökülmesine bağlıdır.
 - Soğutma havasını artırmak seyreltme/birincil payını azaltır: PF ve NOx/CO etkisini `sweep` ile göster.
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

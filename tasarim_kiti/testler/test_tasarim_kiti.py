@@ -151,6 +151,14 @@ class Ajanlar(unittest.TestCase):
         for m in (self.kur.AJANLAR["denetci"]["metin"], self.kur.ARAC_KURALI, self.kur.LIDER_ARAC_KURALI):
             self.assertIn("fiili geometri", m)
 
+    def test_eksik_girdi_ve_onay_bagimsiz_kismi_bekletmez(self):
+        """Luna: şef işe başlamadan eksik girdi ve onay sorup durdu."""
+        m = self.kur.AJANLAR["sef"]["metin"]
+        self.assertNotIn("lidere gitmeden öğrenciye sor", m)
+        self.assertIn("ona bağlı olmayan kısımların çözülmesini bekletmez", m)
+        self.assertIn("Sorular ve onay istekleri", m)
+        self.assertIn("bağımsız kısımları çöz", self.kur.SORU_KURALI)
+
     def test_lider_araci_yok_diye_durmaz(self):
         """3. denemede lider, tüm ajanlara eklenen 'araç listende yoksa DUR' kuralı yüzünden devretmedi."""
         with tempfile.TemporaryDirectory() as t:

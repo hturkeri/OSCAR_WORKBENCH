@@ -11,4 +11,4 @@ Mimari: turbofan · Grup: tasarim / swirler.
 - Pilot (basınç girdaplı) + ana (airblast) kademe: rölanti ve ateşlemede pilot, yüksek güçte ana.
 - Enjektör sayısı = swirler sayısı = sektör sayısı; delik sayıları bunun katı olmalıdır.
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

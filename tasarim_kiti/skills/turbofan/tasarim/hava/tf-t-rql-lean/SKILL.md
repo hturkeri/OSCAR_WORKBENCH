@@ -14,4 +14,4 @@ Mimari: turbofan · Grup: tasarim / hava.
 - Bu kitte 1D araç konvansiyonel difüzyon alevli oda için kalibredir; RQL/LPP için yalnız nitel eğilim ver,
   sayısal NOx için korelasyonu geçerlilik dışına taşıma.
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

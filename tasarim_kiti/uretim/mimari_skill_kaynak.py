@@ -5,7 +5,7 @@ aralıklardır; hesap her zaman araçla yapılır.
 """
 
 ARAC = ("Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa "
-        "`or-y-eksik-veri-tumu` kuralına göre sor ve dur.")
+        "`or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.")
 
 K = []
 

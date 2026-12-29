@@ -12,4 +12,4 @@ Mimari: turbosaft · Grup: tasarim / swirler.
 - Buharlaştırıcıda ateşleme için ayrı başlangıç nozulu gerekir; çubuk koklaşma ve ısıl hasar riski taşır.
 - Enjektör sayısı azaldıkça çevresel düzgünlük (OTDF) kötüleşir; delik sayıları enjektör sayısının katı olmalı.
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

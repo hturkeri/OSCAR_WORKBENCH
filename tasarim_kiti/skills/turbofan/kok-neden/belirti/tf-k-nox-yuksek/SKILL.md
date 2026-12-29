@@ -12,4 +12,4 @@ Mimari: turbofan · Grup: kok-neden / belirti.
 - Kanıt: `run`/`analyze` φ_pz ve bölge kalış süreleri; CFD'de T>1900 K hacmi ve kalış süresi; enjektör debi dağılımı.
 - Önce ölçüm/korelasyon tanımını sına (EI mi ppm mi, kuru/ıslak, %15 O2).
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

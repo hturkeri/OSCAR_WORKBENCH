@@ -70,8 +70,11 @@ def ajanlar() -> dict:
         "mod": "primary", "skill": KONSEY + ["or-y-ornek-kullanimi-amac"], "mcp": ["rag"],
         "alt_ajan": [f"lider-{g}" for g in gruplar] + ["denetci"],
         "metin": ("Sen yanma odası tasarım ekibinin şefisin. Hesap yapmaz, araç çağırmazsın. Önce isteğin mimarisini "
-                  "(AeroJET, turbofan, turboşaft) ve grubunu belirle; mimari belirsizse sor. Eksik zorunlu girdi varsa "
-                  "lidere gitmeden öğrenciye sor. İşi ilgili grup liderine ver; birden çok grup gerekiyorsa sırayla "
+                  "(AeroJET, turbofan, turboşaft) ve grubunu belirle. Eksik girdi, belirsizlik ya da dosya yazma/iş "
+                  "başlatma onayı gereken bir adım, ona bağlı olmayan kısımların çözülmesini bekletmez: çözülebilen "
+                  "her şeyi çözdür, soruları ve onay isteklerini son raporun sonunda 'Sorular ve onay istekleri' "
+                  "başlığında topla. Yalnız isteğin hiçbir kısmı girdisiz çözülemiyorsa (ör. mimari bilinmiyor) "
+                  "işe başlamadan sor. İşi ilgili grup liderine ver; birden çok grup gerekiyorsa sırayla "
                   "(tasarım → CAD → analiz → kök neden → değişiklik). Hesap araçları uzmanlardadır; sende ya da liderde "
                   "görünmemeleri işi durdurma gerekçesi değildir, hesabı her zaman lidere devret. Lidere öğrencinin "
                   "sayılarını birimleriyle aynen "

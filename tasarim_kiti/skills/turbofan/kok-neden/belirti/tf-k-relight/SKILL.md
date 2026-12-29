@@ -11,4 +11,4 @@ Mimari: turbofan · Grup: kok-neden / belirti.
   Bunlar yoksa sor; ISA ortamı hesaplanabilir, oda girişi hesaplanamaz.
 - Adaylar: büyük SMD (E_min ∝ d_q³), ateşleyici CRZ dışında, yüksek PZ hızı, düşük θ, kötü light-around.
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

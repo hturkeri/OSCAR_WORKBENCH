@@ -11,4 +11,4 @@ Mimari: turbosaft · Grup: analiz / 1d.
   raporla (toplam ΔP, toplam sıcak yüzey, eksenel boy).
 - Rölanti ve soğuk gün marşı noktalarında LBO payı ve θ'yı ayrı oku.
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

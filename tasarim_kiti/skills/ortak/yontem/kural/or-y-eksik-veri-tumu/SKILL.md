@@ -1,6 +1,6 @@
 ---
 name: or-y-eksik-veri-tumu
-description: "Eksik veri: önce sor, sonra hesapla: Tümü. Hesaptan önce isteğin zorunlu girdilerini denetle; eksik ya da belirsizse sayı üretmeden sor ve dur."
+description: "Eksik veri: önce sor, sonra hesapla: Tümü. Hesaptan önce isteğin zorunlu girdilerini denetle; eksik ya da belirsizse o girdiye bağlı sayıyı üretme, sor; bağımsız kısımları yine çöz."
 ---
 
 # Eksik veri: önce sor, sonra hesapla — Tümü

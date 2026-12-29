@@ -11,4 +11,4 @@ Mimari: ortak · Grup: yontem / konsey.
 - Her sayı `kanit: <araç adı>(<argümanlar>) → <çıktı>` satırıyla verilir; araç yoksa sayı yazılmaz.
 - Eksik veri varsa `karar: veri eksik` ve `soru:` satırları yeterlidir.
 
-Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

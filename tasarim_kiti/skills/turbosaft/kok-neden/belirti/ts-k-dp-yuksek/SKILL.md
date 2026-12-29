@@ -11,4 +11,4 @@ Mimari: turbosaft · Grup: kok-neden / belirti.
 - Dönüş kanalı için `reverse-flow` ΔP tahmini ile CFD'yi karşılaştır; ayrılma varsa iç duvarda geri akış görülür.
 - Liner deliklerini büyütmek yararlı kaybı azaltır, karışımı bozar; parazitik kayıp kaynağına yönel.
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.

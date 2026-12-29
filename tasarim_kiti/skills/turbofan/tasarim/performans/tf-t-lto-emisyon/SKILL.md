@@ -12,4 +12,4 @@ Mimari: turbofan · Grup: tasarim / performans.
 - 1D araç EI verir; ppm ve %15 O2 düzeltmesi ayrı dönüşümlerdir. Araçta yoksa sayı verme, fonksiyon eklenmesini öner.
 - SAF (HEFA vb.): LHV, H/C ve aromatik farkı vardır; is azalır, NOx etkisi küçüktür; korelasyonu doğrulanmadan taşıma.
 
-Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor ve dur.
+Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa `or-y-eksik-veri-tumu` kuralına göre sor; ona bağlı olmayan kısımları yine çöz.
