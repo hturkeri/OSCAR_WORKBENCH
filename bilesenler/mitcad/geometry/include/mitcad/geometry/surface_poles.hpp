@@ -63,8 +63,17 @@ struct SurfaceEdit {
   std::optional<NetFit> rebuild; // the net the moves are made on is rebuilt first, borders kept
   int u_count = 0;               // the net the moves were made on
   int v_count = 0;
+  int u_degree = 0; // of that net; 0: not known, not compared
+  int v_degree = 0;
+  int u_spans = 0;
+  int v_spans = 0;
   std::vector<PoleMove> moves;
-  BorderHolds locks{}; // rows of control points that stay: one (G0), two (G1), three (G2)
+  // At the sides the face has an edge at, the rows of control points that
+  // stay: one (G0), two (G1), three (G2).
+  BorderHolds locks{};
+  // The control points that shape the face along its trims inside the net
+  // stay: these edges, their tangents and curvature.
+  bool lock_trims = false;
 };
 
 // A face's net. The arrays of points run through v for each u:
@@ -96,23 +105,28 @@ SurfacePoles surface_poles(const Shape& body, const std::string& face, const Sur
 
 // The surface body with the control points of its face moved. The face
 // keeps its name and its trims (the same curves in its parameters), its
-// weights stay. Refused in words: a net of another size than the moves
-// were made on, a move of a locked control point, moves that would take an
-// edge off the face joined to it there, and a result that is not valid.
+// weights stay. Refused in words: a net of another size, degree or patch
+// count than the moves were made on, a move of a locked control point, a
+// lock at a side the face is trimmed off, moves that would take an edge
+// more than 0.001 mm off the face joined to it there (however many features
+// add to it), and a face left without area, folded onto itself or turned
+// over flat, or not valid.
 ShapePtr edit_surface(const Shape& body, const std::string& face, const SurfaceEdit& edit);
 
 struct RebuiltSurface {
   ShapePtr body;
   double deviation = 0.0; // the largest distance of the rebuilt face, and of its edges, from the face's
-  bool exact = false;     // only degrees raised and patches split: the same surface
+  bool exact = false;     // only degrees raised and patches split: the same surface (within `deviation`
+                          // where the face's own had to be turned into a net)
   int u_count = 0;
   int v_count = 0;
 };
 
 // The surface body with its face refitted by least squares with the
 // degrees and patches of `fit` (the same surface where these only raise
-// degrees or split the patches of a smooth net without weights), `borders` kept at every side. A closed
-// direction stays closed. Refused in words, with the deviation reached: a
+// degrees or split the patches of a smooth net without weights), `borders`
+// kept at every edge of the face, its trims too. A closed direction stays
+// closed. Refused in words, with the deviation reached: a
 // face farther than `tolerance` from the face as it was (when given),
 // borders that miss what they are to keep, and an edge that would come off
 // the face joined to it there.
