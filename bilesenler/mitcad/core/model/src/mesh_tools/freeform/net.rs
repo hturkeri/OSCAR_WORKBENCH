@@ -135,27 +135,6 @@ impl Net {
     }
 }
 
-impl Net {
-    /// The parameters of `p` whose nearest point is at `uv`: beyond a border
-    /// where it lies past the surface's end, as far as the surface would go
-    /// on there.
-    pub(super) fn past_the_end(&self, p: Point, uv: [f64; 2]) -> [f64; 2] {
-        if uv.iter().all(|t| (1e-12..=1.0 - 1e-12).contains(t)) {
-            return uv;
-        }
-        let [at, du, dv] = self.at(uv);
-        let r = sub(p, at);
-        let mut out = uv;
-        for (t, along) in out.iter_mut().zip([du, dv]) {
-            let by = dot(r, along) / dot(along, along).max(1e-300);
-            if (*t <= 1e-12 && by < 0.0) || (*t >= 1.0 - 1e-12 && by > 0.0) {
-                *t += by.clamp(-0.05, 0.05);
-            }
-        }
-        out
-    }
-}
-
 /// The integrals over [0, 1] of products of two functions, of their first
 /// and of their second derivatives, by how far apart their numbers are; one
 /// knot span as the unit of length.

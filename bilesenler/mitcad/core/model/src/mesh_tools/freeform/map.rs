@@ -371,13 +371,17 @@ pub(super) fn neighbours(count: usize, triangles: &[[u32; 3]]) -> Vec<Vec<u32>> 
 /// 200 000 triangles of an even mesh.
 const MOST_WORK: f64 = 4e10;
 
-/// The cotangents of a triangle's angles, limited for slivers.
+/// The cotangents of a triangle's angles; a sliver's all made smaller
+/// alike, so that its energy stays one that nothing makes negative.
 fn cotangents(p: &[Point; 3]) -> [f64; 3] {
     let double = norm(area_normal(p));
-    std::array::from_fn(|k| {
+    let dots: [f64; 3] = std::array::from_fn(|k| {
         let (a, b) = (sub(p[(k + 1) % 3], p[k]), sub(p[(k + 2) % 3], p[k]));
-        (dot(a, b) / double.max(1e-300)).clamp(-100.0, 100.0)
-    })
+        dot(a, b)
+    });
+    let largest = dots.iter().fold(0.0f64, |m, d| m.max(d.abs()));
+    let by = double.max(0.01 * largest).max(1e-300);
+    dots.map(|d| d / by)
 }
 
 fn by_triangles(sheet: &Sheet, points: &[Point]) -> Result<Laid, String> {
@@ -453,8 +457,6 @@ fn by_triangles(sheet: &Sheet, points: &[Point]) -> Result<Laid, String> {
     const FAILED: &str = "the region could not be laid flat by its triangles; repair or smooth \
                           the mesh first";
 
-    let (start, four_sided) =
-        into_convex(&sheet.loops[0], &triangles, &cots, &places, &place, &first).ok_or(FAILED)?;
     let areas: Vec<f64> = triangles[..real].iter().map(|t| area(&shape(t))).collect();
     let total: f64 = areas.iter().sum();
     let flat_area = |flat: &[Flat], t: &[u32; 3]| {
@@ -469,7 +471,17 @@ fn by_triangles(sheet: &Sheet, points: &[Point]) -> Result<Laid, String> {
             .map(|(_, a)| a)
             .sum();
         let outline: Vec<Flat> = sheet.loops[0].iter().map(|&v| flat[v as usize]).collect();
-        turned <= 0.005 * total && !crosses_itself(&outline, 6)
+        turned <= 0.01 * total && !crosses_itself(&outline, 6)
+    };
+    // The harmonic map with the triangles' own weights is the truest to them;
+    // where it turns any over, the weights are kept positive, which cannot.
+    let convex = |least: f64| {
+        let border = &sheet.loops[0];
+        into_convex(border, &triangles, &cots, &places, &place, &first, least)
+    };
+    let (start, four_sided) = match convex(f64::NEG_INFINITY) {
+        Some(map) if sound(&map.0) => map,
+        _ => convex(0.05).ok_or(FAILED)?,
     };
     // How unevenly a map is spread, without the last fiftieth either way.
     let unevenness = |flat: &[Flat]| {
@@ -563,7 +575,8 @@ fn solve_flat(factor: &Factor, rhs: &[Flat], place: &[usize]) -> Vec<Flat> {
 }
 
 /// The harmonic map into a rectangle whose corners are the border's four
-/// sharpest (true), or into a circle where it has no four.
+/// sharpest (true), or into a circle where it has no four; the weights at
+/// least `least`.
 fn into_convex(
     border: &[u32],
     triangles: &[[u32; 3]],
@@ -571,6 +584,7 @@ fn into_convex(
     places: &[Point],
     place: &[usize],
     first: &[usize],
+    least: f64,
 ) -> Option<(Vec<Flat>, bool)> {
     let n = border.len();
     let mut along = vec![0.0; n + 1];
@@ -630,7 +644,12 @@ fn into_convex(
             d.min(total - d)
         };
         if chosen.iter().all(|&j| apart(j) > 2.5 * reach) {
-            chosen.push(i);
+            // The stretch's sum is the same all round a sharp corner: the
+            // vertex that makes most of it is the corner.
+            let sharpest = (0..n)
+                .filter(|&j| apart(j) <= reach && turning[j] > 0.6 * summed[i])
+                .max_by(|&a, &b| turning[a].total_cmp(&turning[b]));
+            chosen.push(sharpest.unwrap_or(i));
         }
     }
     let mut flat = vec![[0.0; 2]; places.len()];
@@ -670,11 +689,10 @@ fn into_convex(
     for &v in border {
         fixed[v as usize] = true;
     }
-    const LEAST: f64 = 0.05;
     let mut rhs = flat.clone();
     for (t, cot) in triangles.iter().zip(cots) {
         for k in 0..3 {
-            let w = (0.5 * cot[k]).max(LEAST);
+            let w = (0.5 * cot[k]).max(least);
             let (a, b) = (t[(k + 1) % 3] as usize, t[(k + 2) % 3] as usize);
             for (v, other) in [(a, b), (b, a)] {
                 if !fixed[v] && fixed[other] {
@@ -685,7 +703,7 @@ fn into_convex(
             }
         }
     }
-    let factor = laplacian(triangles, cots, place, first, LEAST, &fixed, 0.0)?;
+    let factor = laplacian(triangles, cots, place, first, least, &fixed, 0.0)?;
     let flat = solve_flat(&factor, &rhs, place);
     flat.iter()
         .flatten()

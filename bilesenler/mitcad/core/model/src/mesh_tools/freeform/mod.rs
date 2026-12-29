@@ -134,6 +134,8 @@ struct Laid {
 struct State {
     net: Net,
     uv: Vec<[f64; 2]>,
+    /// The parameters to fit the next surface at.
+    next: Vec<[f64; 2]>,
     signed: Vec<f64>,
     largest: f64,
 }
@@ -143,10 +145,14 @@ struct Cloud<'a> {
     points: &'a [Point],
     weights: Vec<f64>,
     edges: Vec<[u32; 2]>,
-    /// The vertices that start at the least and at the greatest u, and v,
-    /// and where that is on average.
-    ends: [[(f64, Vec<u32>); 2]; 2],
+    /// The border's vertices along the least or the greatest u or v that a
+    /// vertex starts at: the vertex, 0 for u or 1 for v, and that value.
+    ends: Vec<(u32, usize, f64)>,
+    /// The least and the greatest u, and v.
+    range: [[f64; 2]; 2],
     smoothing: f64,
+    /// Whether the region has holes.
+    holes: bool,
 }
 
 const NOT_FITTED: &str = "no B-spline surface fits the region";
@@ -169,10 +175,11 @@ impl Cloud<'_> {
         for _ in 0..rounds {
             let net = net::fit(self.points, &uv, &self.weights, counts, self.smoothing)?;
             let mut largest: f64 = 0.0;
+            let mut at = uv.clone();
             let signed: Vec<f64> = self
                 .points
                 .iter()
-                .zip(&mut uv)
+                .zip(&mut at)
                 .map(|(p, t)| {
                     let (to, distance) = net.nearest(*p, *t, 4);
                     *t = to;
@@ -184,10 +191,24 @@ impl Cloud<'_> {
                 })
                 .collect();
             let sum: f64 = signed.iter().map(|d| d * d).sum();
+            // Where the vertices go for the next surface, which is to end
+            // where the region does: those along an end of the parameters
+            // stay there and move along it, others do not reach it.
+            for (t, to) in uv.iter_mut().zip(&at) {
+                for k in 0..2 {
+                    if self.range[k][0] < to[k] && to[k] < self.range[k][1] {
+                        t[k] = to[k];
+                    }
+                }
+            }
+            for (v, k, end) in &self.ends {
+                uv[*v as usize][*k] = *end;
+            }
             if best.as_ref().is_none_or(|b| largest < b.largest) {
                 best = Some(State {
                     net: net.clone(),
-                    uv: uv.clone(),
+                    uv: at,
+                    next: uv.clone(),
                     signed,
                     largest,
                 });
@@ -197,24 +218,6 @@ impl Cloud<'_> {
                 break;
             }
             before = sum;
-            // The next surface ends where the region does: the vertices
-            // that began at an end of the parameters stay there on the whole.
-            for (p, t) in self.points.iter().zip(&mut uv) {
-                *t = net.past_the_end(*p, *t);
-            }
-            for (k, ends) in self.ends.iter().enumerate() {
-                let [low, high] = [0, 1].map(|e| {
-                    let of = &ends[e].1;
-                    of.iter().map(|v| uv[*v as usize][k]).sum::<f64>() / of.len() as f64
-                });
-                let (from, to) = (ends[0].0, ends[1].0);
-                if high - low < 0.5 * (to - from) {
-                    continue;
-                }
-                for t in &mut uv {
-                    t[k] = from + (t[k] - low) * (to - from) / (high - low);
-                }
-            }
         }
         best
     }
@@ -313,26 +316,29 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
                 .map(move |b| [a as u32, *b])
         })
         .collect();
-    let ends = [0, 1].map(|k| {
+    let mut ends = Vec::new();
+    let mut range = [[0.0; 2]; 2];
+    for k in 0..2 {
         let low = uv.iter().map(|t| t[k]).fold(f64::INFINITY, f64::min);
         let high = uv.iter().map(|t| t[k]).fold(f64::NEG_INFINITY, f64::max);
-        // Straight ends are a little uneven in a scan: those within five
-        // thousandths of the range.
+        range[k] = [low, high];
+        // A straight end is a little uneven in a scan.
         let near = 5e-3 * (high - low);
-        [low, high].map(|end| {
-            let at: Vec<u32> = (0..uv.len() as u32)
-                .filter(|v| (uv[*v as usize][k] - end).abs() <= near)
-                .collect();
-            let mean = at.iter().map(|v| uv[*v as usize][k]).sum::<f64>() / at.len() as f64;
-            (mean, at)
-        })
-    });
+        for v in sheet.loops.iter().flatten() {
+            let t = uv[*v as usize][k];
+            if t - low <= near || high - t <= near {
+                ends.push((*v, k, t));
+            }
+        }
+    }
     let cloud = Cloud {
         points: &points,
         weights,
         edges,
         ends,
+        range,
         smoothing: options.smoothing,
+        holes: sheet.loops.len() > 1,
     };
 
     let (mut state, stop) = match options.counts {
@@ -382,7 +388,7 @@ pub fn fit_freeform(mesh: &TriangleMesh, options: &Options) -> Result<Freeform, 
 /// more would not help.
 fn refined(
     cloud: &Cloud<'_>,
-    uv: Vec<[f64; 2]>,
+    mut uv: Vec<[f64; 2]>,
     size: [f64; 2],
     from: Option<[usize; 2]>,
     tolerance: f64,
@@ -410,7 +416,6 @@ fn refined(
         }
     };
     let mut before: Option<(State, f64, f64)> = None;
-    let mut uv = uv;
     for spans in levels {
         let counts = spans.map(|s| s + DEGREE);
         // No more freedom than half the vertices give.
@@ -420,7 +425,9 @@ fn refined(
                 return before.map(|b| (b.0, Stop::Points)).ok_or(NOT_FITTED.into());
             }
         }
-        let state = cloud.settle(uv, counts, tolerance, 8).ok_or(NOT_FITTED)?;
+        let state = cloud
+            .settle(uv.clone(), counts, tolerance, 8)
+            .ok_or(NOT_FITTED)?;
         if state.largest <= tolerance {
             return Ok((state, Stop::Tolerance));
         }
@@ -438,7 +445,12 @@ fn refined(
                 (state, Stop::Noise(left))
             });
         }
-        uv = state.uv.clone();
+        // Each level starts from the region as it was laid flat: vertices
+        // moved over and over crowd at the border. Round a hole the flat
+        // region is squeezed, which the coarse surfaces even out.
+        if cloud.holes {
+            uv.clone_from(&state.next);
+        }
         before = Some((state, left, together));
     }
     before.map(|b| (b.0, Stop::Counts)).ok_or(NOT_FITTED.into())

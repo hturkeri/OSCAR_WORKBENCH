@@ -338,6 +338,13 @@ fn uneven_triangles_and_a_hole() {
         assert_eq!((f.holes, f.stop), (1, Stop::Tolerance), "{name}");
         // The hole is bridged smoothly, near the shape no point tells of.
         assert!(exact < limit, "{name}: {exact}");
+        let options = Options {
+            trim: true,
+            ..automatic(0.01)
+        };
+        let (f, _) = fitted(name, &mesh, &options, off);
+        let border = f.border.as_ref().unwrap().deviation;
+        assert!(border < 0.02, "{name}: border {border}");
     }
     // Many control points where a coarse mesh has few points: still tame,
     // and smoother with more smoothing.
