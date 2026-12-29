@@ -7,9 +7,9 @@ use mitcad_vec3::{add_scaled, norm, sub};
 
 use super::super::{Point, solve};
 use super::band::Lower;
-use super::map::{Sheet, crosses_itself, turn};
+use super::map::{Outline, Sheet, crosses_itself, turn};
 use super::net::{Net, basis};
-use super::{Border, rounded};
+use super::{Border, Miss, rounded};
 use crate::boundary::{BoundaryBody, BoundaryCurve, BoundaryEdge, BoundaryFace};
 use crate::sketch::bspline::{DEGREE, knot_vector};
 
@@ -127,7 +127,7 @@ fn smooth(
     off: &[f64],
     closed: bool,
     tolerance: f64,
-) -> Option<(Curve, f64)> {
+) -> Option<(Curve, f64, Miss)> {
     let mut start = vec![0.0];
     let n = points.len();
     for i in 1..n + usize::from(closed) {
@@ -136,7 +136,7 @@ fn smooth(
     }
     let total = start[start.len() - 1];
     let start: Vec<f64> = start.iter().take(n).map(|s| s / total).collect();
-    let mut best: Option<(Curve, f64, f64)> = None;
+    let mut best: Option<(Curve, f64, f64, Miss)> = None;
     for count in [4, 6, 8, 11, 16, 22, 32, 45, 64, 90, 128] {
         if count > 4 && 2 * count > n {
             break;
@@ -183,7 +183,9 @@ fn smooth(
                     largest = largest.max(near.0.hypot(off[k]));
                     // What the surface leaves of the tolerance.
                     let left = (tolerance.powi(2) - off[k].powi(2)).max(0.0).sqrt();
-                    within &= near.0 <= left.max(0.3 * tolerance);
+                    // Where that is nothing, more control points do not help.
+                    let least = if off[k] < tolerance { 0.0 } else { 0.3 };
+                    within &= near.0 <= left.max(least * tolerance);
                 }
             }
             fitted = Some((curve, largest, within));
@@ -195,22 +197,32 @@ fn smooth(
         let rough = both < 0.25 * sum
             && best
                 .as_ref()
-                .is_some_and(|(_, _, before)| rms > 0.85 * before);
+                .is_some_and(|(_, _, before, _)| rms > 0.85 * before);
         if best
             .as_ref()
-            .is_none_or(|(_, before, _)| largest <= *before)
+            .is_none_or(|(_, before, ..)| largest <= *before)
         {
-            best = Some((curve, largest, rms));
+            let farthest = off.iter().copied().fold(0.0, f64::max);
+            let miss = if farthest.powi(2) > 0.5 * largest.powi(2) {
+                Miss::Surface
+            } else if both < 0.25 * sum {
+                Miss::Jagged
+            } else {
+                Miss::Curve
+            };
+            best = Some((curve, largest, rms, miss));
         }
         if within || rough {
             break;
         }
     }
-    best.map(|(curve, largest, _)| (curve, largest))
+    best.map(|(curve, largest, _, miss)| (curve, largest, miss))
 }
 
-/// The corners of the border: where its direction, taken over a stretch
-/// longer than its teeth, turns sharply.
+/// The corners of the border: where its direction turns sharply. First the
+/// clean ones, whatever the border's length: a sharp turn between stretches
+/// that do not turn back, as a tooth does. Then those of a rough border,
+/// its direction taken over a stretch longer than its teeth.
 fn corners(points: &[Flat]) -> Vec<usize> {
     let n = points.len();
     let mut along = vec![0.0; n + 1];
@@ -228,25 +240,89 @@ fn corners(points: &[Flat]) -> Vec<usize> {
         let (p, q) = (points[k], points[(k + 1) % n]);
         [p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])]
     };
-    let turning: Vec<f64> = (0..n)
-        .map(|i| {
-            let (p, a, b) = (points[i], place(i, -reach), place(i, reach));
-            let (d, e) = ([p[0] - a[0], p[1] - a[1]], [b[0] - p[0], b[1] - p[1]]);
-            turn(d, e).atan2(d[0] * e[0] + d[1] * e[1]).abs()
-        })
-        .collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| turning[j].total_cmp(&turning[i]).then(i.cmp(&j)));
+    // How far the direction turns at each vertex, over a stretch either way.
+    let turning = |reach: f64| -> Vec<f64> {
+        (0..n)
+            .map(|i| {
+                let (p, a, b) = (points[i], place(i, -reach), place(i, reach));
+                let (d, e) = ([p[0] - a[0], p[1] - a[1]], [b[0] - p[0], b[1] - p[1]]);
+                turn(d, e).atan2(d[0] * e[0] + d[1] * e[1])
+            })
+            .collect()
+    };
+    let apart = |i: usize, j: usize| {
+        let d = (along[i] - along[j]).abs();
+        d.min(total - d)
+    };
+    let sharp = 45f64.to_radians();
+    // From one vertex to the next a blunt corner stands out as well: the
+    // obtuse ones of a leaning strip.
+    let mut least_turn = 12f64.to_radians();
     let mut out: Vec<usize> = Vec::new();
+    let mut short = 0.8 * total / n as f64;
+    while short < reach {
+        let turns = turning(short);
+        // Whether a stretch from corner i goes on without turning back, up
+        // to the next corner that turns the same way.
+        let clean = |i: usize, step: usize| -> bool {
+            let sense = turns[i].signum();
+            let mut least = turns[i].abs();
+            let mut j = i;
+            for _ in 1..n {
+                j = (j + step) % n;
+                if apart(i, j) > reach {
+                    break;
+                }
+                let t = sense * turns[j];
+                if t < -0.25 * turns[i].abs() {
+                    return false;
+                }
+                if t >= 0.5 * turns[i].abs() && apart(i, j) > short {
+                    // The next corner; a round border turns all along.
+                    return least < 0.25 * turns[i].abs() || turns[i].abs() > 1.3 * sharp;
+                }
+                least = least.min(t.abs());
+            }
+            least < 0.25 * turns[i].abs()
+        };
+        for i in 0..n {
+            let size = turns[i].abs();
+            // The sharpest within reach, the first of equals.
+            let leads = |step: usize| {
+                let mut j = i;
+                for _ in 1..n {
+                    j = (j + step) % n;
+                    if apart(i, j) > short {
+                        break;
+                    }
+                    let other = turns[j].abs();
+                    if other > size + 1e-9 || (other >= size - 1e-9 && j < i) {
+                        return false;
+                    }
+                }
+                true
+            };
+            if size >= least_turn
+                && out.iter().all(|&j| apart(i, j) > short)
+                && leads(1)
+                && leads(n - 1)
+                && clean(i, 1)
+                && clean(i, n - 1)
+            {
+                out.push(i);
+            }
+        }
+        short *= 1.6;
+        least_turn = sharp;
+    }
+    let turns = turning(reach);
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&i, &j| turns[j].abs().total_cmp(&turns[i].abs()).then(i.cmp(&j)));
     for i in order {
-        if turning[i] < 45f64.to_radians() {
+        if turns[i].abs() < sharp {
             break;
         }
-        let apart = |j: usize| {
-            let d = (along[i] - along[j]).abs();
-            d.min(total - d)
-        };
-        if out.iter().all(|&j| apart(j) > 1.5 * reach) {
+        if out.iter().all(|&j| apart(i, j) > 1.5 * reach) {
             out.push(i);
         }
     }
@@ -334,7 +410,8 @@ fn in_space(net: &Net, curve: &Curve, size: Flat, from: f64, to: f64) -> Option<
     made
 }
 
-/// The face of the surface within the region's outer border.
+/// The face of the surface within the region's outer border, and that
+/// border in the surface's parameters.
 pub(super) fn trimmed(
     net: &Net,
     sheet: &Sheet,
@@ -342,7 +419,7 @@ pub(super) fn trimmed(
     uv: &[Flat],
     size: Flat,
     tolerance: f64,
-) -> Result<Border, String> {
+) -> Result<(Border, Outline), String> {
     const FAILED: &str = "no smooth curve follows the region's border; fit the surface without \
                           trimming it, or repair the mesh's border first";
     // The outer border: the one round the largest area.
@@ -392,6 +469,7 @@ pub(super) fn trimmed(
     let n = flat.len();
     let mut curves: Vec<(Curve, f64, f64)> = Vec::new();
     let mut deviation: f64 = 0.0;
+    let mut miss = Miss::Curve;
     let mut stretch = |from: usize, to: usize, closed: bool| -> Option<Curve> {
         let part: Vec<Flat> = (from..to).map(|i| flat[i % n]).collect();
         let metrics: Vec<Metric> = part
@@ -404,8 +482,10 @@ pub(super) fn trimmed(
                 norm(sub(points[v], net.at(uv[v])[0]))
             })
             .collect();
-        let (curve, largest) = smooth(&part, &metrics, &off, closed, tolerance)?;
-        deviation = deviation.max(largest);
+        let (curve, largest, why) = smooth(&part, &metrics, &off, closed, tolerance)?;
+        if largest > deviation {
+            (deviation, miss) = (largest, why);
+        }
         Some(curve)
     };
     if found.is_empty() {
@@ -463,7 +543,18 @@ pub(super) fn trimmed(
         reversed: false,
         loops: vec![(0..count).map(|k| (k, true)).collect()],
     });
-    Ok(Border { body, deviation })
+    let outline = Outline::new(
+        drawn
+            .iter()
+            .map(|p| [p[0] / size[0], p[1] / size[1]])
+            .collect(),
+    );
+    let border = Border {
+        body,
+        deviation,
+        miss,
+    };
+    Ok((border, outline))
 }
 
 impl Border {
@@ -472,9 +563,16 @@ impl Border {
     pub fn beyond(&self, tolerance: f64) -> Option<String> {
         (self.deviation > tolerance).then(|| {
             let deviation = rounded(self.deviation);
+            let why = match self.miss {
+                Miss::Surface => "most of that is the surface's own distance from the mesh",
+                Miss::Jagged => "the mesh's border is too jagged for a smooth curve",
+                Miss::Curve => {
+                    "the border turns too tightly there, or has too few points, for a smooth curve"
+                }
+            };
             format!(
                 "the trimmed border lies up to {deviation} mm from the mesh's, more than the \
-                 tolerance {tolerance} mm: the mesh's border is too jagged for a smooth curve"
+                 tolerance {tolerance} mm: {why}"
             )
         })
     }

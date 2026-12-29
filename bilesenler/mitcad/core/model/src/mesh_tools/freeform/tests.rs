@@ -652,3 +652,344 @@ fn small_thin_and_scaled_meshes() {
         }
     }
 }
+
+/// A wavy sheet 40 by 30.
+fn sheet(u: f64, v: f64) -> Point {
+    [40.0 * u, 30.0 * v, 3.0 * (4.0 * u).sin() * (3.0 * v).cos()]
+}
+
+/// The surface's area, and the least cosine of its lean against z.
+fn area_and_lean(net: &Net) -> (f64, f64) {
+    let n = 200;
+    let (mut area, mut lean) = (0.0, 1.0f64);
+    for i in 0..n {
+        for j in 0..n {
+            let [_, du, dv] = net.at([i, j].map(|k| (f64::from(k) + 0.5) / f64::from(n)));
+            let across = cross(du, dv);
+            area += norm(across) / f64::from(n * n);
+            lean = lean.min(across[2] / norm(across));
+        }
+    }
+    (area, lean)
+}
+
+/// Few control points one way and many the other, more and less smoothed:
+/// the surface keeps the sheet's area (1240 mm2 with what goes on past it)
+/// and side; where it ripples that is told, and where it folds, refused.
+#[test]
+fn counts_far_apart_do_not_ripple_untold() {
+    let mesh = sampled(&sheet, even(80, 60));
+    let (mut calm, mut told, mut refused) = (0, 0, 0);
+    for counts in [
+        [4, 16],
+        [4, 24],
+        [4, 40],
+        [4, 48],
+        [4, 56],
+        [4, 64],
+        [5, 64],
+        [64, 5],
+        [32, 4],
+        [12, 12],
+    ] {
+        for smoothing in [1.0, 16.0, 100.0, 1000.0, 1e5] {
+            let name = format!("{counts:?}, smoothing {smoothing}");
+            let options = Options {
+                counts: Some(counts),
+                refine: false,
+                smoothing,
+                ..automatic(0.02)
+            };
+            let f = match fit_freeform(&mesh, &options) {
+                Ok(f) => f,
+                Err(e) => {
+                    assert!(e.contains("ripples") || e.contains("folds over"), "{e}");
+                    assert!(counts[0] == 4 && counts[1] > 40, "{name}: {e}");
+                    refused += 1;
+                    continue;
+                }
+            };
+            let (area, lean) = area_and_lean(&f.net);
+            println!("{name}: {area:.1} mm2, lean {lean:.3}, {:?}", f.caution);
+            assert!((1210.0..1275.0).contains(&area), "{name}: {area}");
+            assert!(lean > 0.1, "{name}: {lean}");
+            if f.caution.is_some() {
+                told += 1;
+            } else {
+                calm += 1;
+                assert!(lean > 0.35, "{name}: {lean}");
+                assert!(area < 1250.0, "{name}: {area}");
+            }
+        }
+    }
+    println!("{calm} calm, {told} told, {refused} refused");
+    assert!(calm >= 25 && refused > 0 && told > 0);
+}
+
+/// A tube slit along a helix: `turn` degrees round, the slit leaning by
+/// `shift` degrees over its length.
+fn slit_tube(turn: f64, shift: f64) -> impl Fn(f64, f64) -> Point {
+    move |u, v| {
+        let a = (turn * u + shift * v).to_radians();
+        [20.0 * a.cos(), 20.0 * a.sin(), 60.0 * v]
+    }
+}
+
+/// A ball's cap of `angle` degrees from its pole.
+fn cap(angle: f64) -> TriangleMesh {
+    let (rings, round) = (30usize, 60usize);
+    let mut mesh = TriangleMesh::default();
+    mesh.vertices.push([0.0, 0.0, 20.0]);
+    for i in 1..=rings {
+        for j in 0..round {
+            let a = angle.to_radians() * i as f64 / rings as f64;
+            let b = TAU * j as f64 / round as f64;
+            mesh.vertices.push([
+                20.0 * a.sin() * b.cos(),
+                20.0 * a.sin() * b.sin(),
+                20.0 * a.cos(),
+            ]);
+        }
+    }
+    let at = |i: usize, j: usize| (1 + (i - 1) * round + j % round) as u32;
+    for j in 0..round {
+        mesh.triangles.push([0, at(1, j), at(1, j + 1)]);
+        for i in 1..rings {
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            mesh.triangles.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    mesh
+}
+
+/// Past the region the surface may meet itself: refused, saying what helps,
+/// and that does help.
+#[test]
+fn a_surface_through_itself_is_refused() {
+    let trimmed = |options: Options| Options {
+        trim: true,
+        ..options
+    };
+    let sound = |name: &str, mesh: &TriangleMesh, options: Options| {
+        let f = fit_freeform(mesh, &options).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(f.caution, None, "{name}");
+        println!("{name}: {:?} {:?}", f.base, f.net.counts);
+    };
+    for shift in [30.0, 60.0, 180.0] {
+        let name = format!("tube slit at {shift}");
+        let mesh = sampled(&slit_tube(350.0, shift), even(89, 60));
+        let e = fit_freeform(&mesh, &automatic(0.02)).unwrap_err();
+        assert!(e.contains("passes through itself where it goes on"), "{e}");
+        assert!(e.contains("trim it"), "{e}");
+        assert!(e.contains("over its own triangles"), "{e}");
+        sound(&name, &mesh, trimmed(automatic(0.02)));
+        sound(
+            &name,
+            &mesh,
+            Options {
+                base: Base::Mesh,
+                ..automatic(0.02)
+            },
+        );
+    }
+    let open = sampled(&slit_tube(300.0, 30.0), even(89, 60));
+    sound("open tube", &open, automatic(0.02));
+    for angle in [120.0, 150.0] {
+        sound(&format!("cap of {angle}"), &cap(angle), automatic(0.02));
+    }
+    let e = fit_freeform(&cap(160.0), &automatic(0.02)).unwrap_err();
+    assert!(e.contains("trim it to the region's border"), "{e}");
+    assert!(!e.contains("its own triangles"), "{e}");
+    let f = fit_freeform(&cap(160.0), &trimmed(automatic(0.02))).unwrap();
+    println!("cap of 160: {:?} {:?}", f.stop, f.caution);
+}
+
+/// Long strips keep their four corners however narrow they are.
+#[test]
+fn long_strips_keep_their_corners() {
+    for (length, width) in [
+        (120, 10),
+        (160, 10),
+        (200, 10),
+        (500, 10),
+        (300, 5),
+        (200, 3),
+    ] {
+        for wave in [0.0, 2.0] {
+            let strip = |u: f64, v: f64| {
+                let x = f64::from(length) * u;
+                [x, f64::from(width) * v, wave * (x / 15.0).sin()]
+            };
+            for finer in [1, 2] {
+                let name = format!("strip {length} by {width}, wave {wave}, {finer}");
+                let mesh = sampled(
+                    &strip,
+                    even((length * finer) as usize, (width * finer) as usize),
+                );
+                let options = Options {
+                    trim: true,
+                    ..automatic(0.02)
+                };
+                let f = fit_freeform(&mesh, &options).unwrap();
+                let border = f.border.as_ref().unwrap();
+                println!("{name}: border {:.5}", border.deviation);
+                assert!(border.deviation <= 0.02, "{name}: {}", border.deviation);
+                let body = f.boundary().unwrap();
+                assert_eq!(body.edges.len(), 4, "{name}");
+                for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                    let near = body
+                        .vertices
+                        .iter()
+                        .map(|p| norm(sub(*p, strip(u, v))))
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(near < 0.02, "{name}: {near}");
+                }
+            }
+        }
+    }
+}
+
+/// Unrolled, a tube slit along a helix is a leaning strip: two of its corners
+/// turn by 44 degrees or by 13 only.
+#[test]
+fn leaning_strips_keep_their_blunt_corners() {
+    for (turn, shift) in [(350.0, 180.0), (350.0, 720.0)] {
+        let mesh = sampled(&slit_tube(turn, shift), even(89, 60));
+        let options = Options {
+            trim: true,
+            ..automatic(0.02)
+        };
+        let f = fit_freeform(&mesh, &options).unwrap();
+        let deviation = f.border.as_ref().unwrap().deviation;
+        println!("slit leaning by {shift}: border {deviation:.5}");
+        assert!(deviation <= 0.02, "{shift}: {deviation}");
+        assert_eq!(f.boundary().unwrap().edges.len(), 4, "{shift}");
+    }
+}
+
+/// A border's miss is put down to teeth only where it has them.
+#[test]
+fn only_a_jagged_border_is_called_so() {
+    for angle in [60.0, 90.0, 120.0] {
+        let options = Options {
+            trim: true,
+            ..automatic(0.02)
+        };
+        let f = fit_freeform(&cap(angle), &options).unwrap();
+        let border = f.border.as_ref().unwrap();
+        println!("cap of {angle}: border {:.5}", border.deviation);
+        assert!(border.deviation < 0.0205, "{}", border.deviation);
+        assert!(border.beyond(0.02).is_none_or(|w| !w.contains("jagged")));
+    }
+    // Too few control points: the surface is what misses.
+    let options = Options {
+        counts: Some([4, 4]),
+        refine: false,
+        trim: true,
+        ..automatic(0.02)
+    };
+    let f = fit_freeform(&sampled(&sheet, even(80, 60)), &options).unwrap();
+    let words = f.border.as_ref().unwrap().beyond(0.02).unwrap();
+    assert!(words.contains("the surface's own distance"), "{words}");
+}
+
+/// Single vertices moved far out of a sheet: the surface is fitted without
+/// them, as near the sheet as without them, and they are told.
+#[test]
+fn stray_points_are_left_out_and_told() {
+    let off = |p: Point| {
+        let [x, y, z] = p;
+        let inside = (0.0..=40.0).contains(&x) && (0.0..=30.0).contains(&y);
+        let to = z - 3.0 * (x / 10.0).sin() * (y / 10.0).cos();
+        if inside { to.abs() } else { 0.0 }
+    };
+    let clean = sampled(&sheet, even(80, 60));
+    // Inside, on a side, at a corner; one, or several apart.
+    for (name, at) in [
+        ("inside", vec![[20.0, 15.0]]),
+        ("side", vec![[20.0, 0.0]]),
+        ("corner", vec![[0.0, 0.0]]),
+        ("other corner", vec![[40.0, 0.0]]),
+        ("two near each other", vec![[20.0, 15.0], [20.5, 15.5]]),
+        (
+            "twenty",
+            (0..20)
+                .map(|k| [f64::from(k % 5) * 8.0 + 4.0, f64::from(k / 5) * 8.0 + 2.0])
+                .collect(),
+        ),
+    ] {
+        for height in [1.0, 5.0, 20.0] {
+            for trim in [false, true] {
+                let mut mesh = clean.clone();
+                for place in &at {
+                    let v = mesh
+                        .vertices
+                        .iter()
+                        .position(|p| (p[0] - place[0]).hypot(p[1] - place[1]) < 1e-9)
+                        .unwrap();
+                    mesh.vertices[v][2] += height;
+                }
+                let name = format!("{name}, {height} high, trim {trim}");
+                let options = Options {
+                    trim,
+                    ..automatic(0.02)
+                };
+                let (f, exact) = fitted(&name, &mesh, &options, &off);
+                assert_eq!(f.strays.vertices.len(), at.len(), "{name}");
+                assert!((0.8 * height..=1.01 * height).contains(&f.strays.farthest));
+                assert_eq!((f.base, f.stop), (Base::Plane, Stop::Tolerance), "{name}");
+                assert!(exact < 0.04, "{name}: {exact}");
+                if let Some(border) = &f.border {
+                    assert!(border.deviation <= 0.02, "{name}: {}", border.deviation);
+                }
+                let words = f.strays.describe().unwrap();
+                assert!(words.contains("out of the mesh round"), "{words}");
+            }
+        }
+    }
+    assert_eq!(
+        fit_freeform(&clean, &automatic(0.02)).unwrap().strays,
+        Strays::default()
+    );
+}
+
+/// Noise with long tails is noise: none of its points is a stray one, but a
+/// stray one among it still is.
+#[test]
+fn noise_is_not_taken_for_stray_points() {
+    for size in [0.01, 0.03, 0.2] {
+        for run in 0..5u64 {
+            let mut mesh = sampled(&sheet, even(80, 60));
+            for (v, p) in mesh.vertices.iter_mut().enumerate() {
+                let seed = 1000 + 2 * (v as u64 + 10_000 * run);
+                let far = (-2.0 * chance(seed).max(1e-12).ln()).sqrt();
+                p[2] += size * far * (TAU * chance(seed + 1)).cos();
+            }
+            for tolerance in [0.001, 0.02] {
+                let f = fit_freeform(&mesh, &automatic(tolerance)).unwrap();
+                assert_eq!(f.strays, Strays::default(), "{size}, {run}, {tolerance}");
+            }
+            mesh.vertices[2470][2] += 20.0 * size;
+            let f = fit_freeform(&mesh, &automatic(0.02)).unwrap();
+            assert_eq!(f.strays.vertices.len(), 1, "{size}, {run}");
+        }
+    }
+}
+
+/// Over a cylinder or a cone whose axis runs askew to the region the surface
+/// ends at the smallest rectangle round it, not at one along the axis.
+#[test]
+fn a_chosen_base_does_not_double_the_sheet() {
+    let mesh = sampled(&sheet, even(80, 60));
+    for base in [Base::Cylinder, Base::Cone] {
+        let options = Options {
+            base,
+            ..automatic(0.02)
+        };
+        let f = fit_freeform(&mesh, &options).unwrap();
+        let area = area_and_lean(&f.net).0;
+        println!("{base:?}: {area:.1} mm2");
+        assert_eq!((f.base, f.stop), (base, Stop::Tolerance));
+        assert!(area < 1.15 * 1240.0, "{base:?}: {area}");
+    }
+}

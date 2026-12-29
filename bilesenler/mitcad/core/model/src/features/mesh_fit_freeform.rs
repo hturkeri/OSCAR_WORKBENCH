@@ -147,6 +147,12 @@ pub(super) fn fit_freeform_body<K: Kernel>(
     options: &Options,
 ) -> Result<FeatureOutput<K::Shape>, String> {
     let fitted = fit_freeform(mesh, options)?;
+    if let Some(warning) = fitted.strays.describe() {
+        ctx.warn(warning);
+    }
+    if let Some(warning) = &fitted.caution {
+        ctx.warn(warning.clone());
+    }
     if let Some(warning) = fitted.beyond(options.tolerance) {
         ctx.warn(warning);
     }

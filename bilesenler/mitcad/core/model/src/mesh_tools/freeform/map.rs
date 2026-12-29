@@ -187,7 +187,15 @@ pub(super) fn lay_flat(mesh: &TriangleMesh, sheet: &Sheet, base: Base) -> Result
         },
     };
     let mut laid = laid;
-    if !matches!(laid.base, Base::Cylinder | Base::Cone) {
+    if matches!(laid.base, Base::Cylinder | Base::Cone) {
+        // Along the axis, unless a turned rectangle round the region is
+        // much the smaller: the surface goes on to the rectangle.
+        let mut turned = laid.flat.clone();
+        square_up(&mut turned);
+        if rectangle(&turned) < 0.8 * rectangle(&laid.flat) {
+            laid.flat = turned;
+        }
+    } else {
         square_up(&mut laid.flat);
     }
     Ok(laid)
@@ -817,6 +825,67 @@ pub(super) fn crosses_itself(outline: &[Flat], near: usize) -> bool {
         }
     }
     false
+}
+
+/// A closed outline, its sides sorted into strips across x, to tell what
+/// lies within.
+pub(super) struct Outline {
+    sides: Vec<Vec<[Flat; 2]>>,
+    low: f64,
+    width: f64,
+}
+
+impl Outline {
+    pub(super) fn new(outline: Vec<Flat>) -> Self {
+        let count = outline.len().clamp(1, 1024);
+        let low = outline.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let high = outline
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut out = Self {
+            sides: vec![Vec::new(); count],
+            low,
+            width: ((high - low) / count as f64).max(1e-300),
+        };
+        for (i, p) in outline.iter().enumerate() {
+            let q = outline[(i + 1) % outline.len()];
+            let (a, b) = (out.strip(p[0].min(q[0])), out.strip(p[0].max(q[0])));
+            for sides in &mut out.sides[a..=b] {
+                sides.push([*p, q]);
+            }
+        }
+        out
+    }
+
+    fn strip(&self, x: f64) -> usize {
+        (((x - self.low) / self.width).max(0.0) as usize).min(self.sides.len() - 1)
+    }
+
+    /// Whether the point lies within: an odd number of sides above it.
+    pub(super) fn holds(&self, at: Flat) -> bool {
+        self.sides[self.strip(at[0])]
+            .iter()
+            .filter(|[p, q]| {
+                (p[0] > at[0]) != (q[0] > at[0])
+                    && p[1] + (at[0] - p[0]) / (q[0] - p[0]) * (q[1] - p[1]) > at[1]
+            })
+            .count()
+            % 2
+            == 1
+    }
+}
+
+/// The area of the upright rectangle round the points.
+fn rectangle(flat: &[Flat]) -> f64 {
+    [0, 1]
+        .map(|k| {
+            let low = flat.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+            let high = flat.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max);
+            high - low
+        })
+        .iter()
+        .product()
 }
 
 /// Turned so that the rectangle round the points is the smallest, its long

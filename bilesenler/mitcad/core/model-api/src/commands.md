@@ -46564,7 +46564,9 @@ fitted as before: 4 to 12 control points over the mean plane.
 
 - `u_points`, `v_points` (parameters, whole numbers from 4 to 64, both or
   none): the control points along u and along v. u runs along the longer
-  side of the region laid flat, round the axis over a cylinder or a cone.
+  side of the region laid flat, round the axis over a cylinder or a cone
+  (but along the smallest rectangle round the region where one along the
+  axis is more than a quarter larger).
 - `refine`: more control points, from the chosen ones on where they are
   given, until every vertex lies within `tolerance`. Settings without
   `u_points` refine as well.
@@ -46594,6 +46596,20 @@ says which it was: `… what is left is the mesh's own noise, about 0.029 mm
 (RMS), which more control points would only follow`. Noise that goes
 together over many triangles (a scanner's waves) is not told from shape.
 
+Single vertices that stand out of the mesh round them by more than three
+times `tolerance` and eight times as far as those, and the mesh as a
+rule, vary are left out of the fit and of the distances told, with a
+warning: `1 point of the mesh stands 4.8 mm out of the mesh round it;
+the surface is fitted without it`. When they are more than one in fifty
+the mesh is taken as it is.
+
+The surface that is kept (what lies within the border when trimmed) is cut
+into triangles, four steps to a knot span. Where they cross the surface is
+refused. Where it turns by more than 15 degrees from step to step beyond the
+mesh's own sharpest edge it ripples, as with few control points one way and
+many the other: a warning, over 60 degrees a refusal. The messages advise
+`trim` where the trimmed surface is free of it.
+
 Information: `Fitted a B-spline surface of 14 by 10 control points over a
 cylinder; the mesh's points lie up to 0.0045 mm from it, 0.0005 mm on
 average (RMS 0.0008 mm)`, `Trimmed to a smooth curve within 0.009 mm of the
@@ -46603,10 +46619,12 @@ Refused in words: these settings with another `surface`; a region that is
 closed, open at two ends, has a handle, is in several pieces, closes in on
 itself too far or, over `mesh`, has too many triangles (about 200000); a
 chosen base the region folds over or goes all the way round; a mesh that is
-no single sheet; a fitted surface or border curve that would cross itself.
+no single sheet; a fitted surface or border curve that would cross itself; a
+fitted surface that ripples or folds between the mesh's points.
 
 Code: `core/model/src/mesh_tools/freeform/` (`map.rs` lays flat, `net.rs`
-fits, `border.rs` trims, `band.rs` solves),
+fits, `border.rs` trims, `sound.rs` looks for crossings and ripples,
+`stray.rs` for stray points, `band.rs` solves),
 `core/model/src/features/mesh_fit_freeform.rs`; the kernel builds the face
 with `Kernel::boundary_body`. Tests: `mesh_tools::freeform::tests` (exact
 shapes sampled as meshes, the surface measured against the shape),
