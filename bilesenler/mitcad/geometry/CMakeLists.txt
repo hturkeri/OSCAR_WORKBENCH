@@ -922,6 +922,10 @@ target_sources(mitcad_geometry PRIVATE
 # Surface Deviation: the signed distance from one body's faces to another
 # body, on the nearest point search over exact faces.
 target_sources(mitcad_geometry PRIVATE
+  src/face_trims.cpp
+  src/face_trims.hpp
+  src/bezier_distance.cpp
+  src/bezier_distance.hpp
   src/meshed_faces.cpp
   src/meshed_faces.hpp
   src/nearest_on_faces.cpp
