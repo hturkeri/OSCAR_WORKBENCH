@@ -801,6 +801,10 @@ pub const QUERY_PURPOSES: &[(&str, &str)] = &[
         "Measures the signed distance from faces to the nearest point of another body's faces: the largest either way and where, the mean and RMS, and the area in each tolerance band.",
     ),
     (
+        "surface_poles",
+        "Gives the control net of a face: its degree, patches, knots, weights and control points.",
+    ),
+    (
         "curvature_comb",
         "Gives the curvature combs of curves and edges: their teeth for drawing them, each curve's tightest bend and smallest radius, the portions under a radius limit, and the radius at a picked place.",
     ),
