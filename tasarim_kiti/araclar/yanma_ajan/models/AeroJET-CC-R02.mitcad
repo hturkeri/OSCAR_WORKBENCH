@@ -1,0 +1,8250 @@
+{
+  "format": "mitcad",
+  "version": 2,
+  "units": {
+    "length": "mm",
+    "angle": "deg"
+  },
+  "parameters": [
+    {
+      "name": "d7",
+      "expression": "1",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "FT length",
+      "owner": "F1"
+    },
+    {
+      "name": "d9",
+      "expression": "1",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "FT length",
+      "owner": "F1"
+    },
+    {
+      "name": "d10",
+      "expression": "1",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "FT point_line_distance",
+      "owner": "F1"
+    },
+    {
+      "name": "d3",
+      "expression": "1",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "FT point_line_distance",
+      "owner": "F1"
+    },
+    {
+      "name": "d28",
+      "expression": "45",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "FT angle",
+      "owner": "F1"
+    },
+    {
+      "name": "d44",
+      "expression": "1",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "FT point_line_distance",
+      "owner": "F1"
+    },
+    {
+      "name": "d8",
+      "expression": "1",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "FT point_line_distance",
+      "owner": "F1"
+    },
+    {
+      "name": "d47",
+      "expression": "1",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "FT point_line_distance",
+      "owner": "F1"
+    },
+    {
+      "name": "d48",
+      "expression": "60",
+      "unit": "mm",
+      "value": 60.0,
+      "comment": "FT radius",
+      "owner": "F1"
+    },
+    {
+      "name": "d51",
+      "expression": "8 mm",
+      "unit": "mm",
+      "value": 8.0,
+      "comment": "FT radius",
+      "owner": "F1"
+    },
+    {
+      "name": "d52",
+      "expression": "8 mm",
+      "unit": "mm",
+      "value": 8.0,
+      "comment": "FT distance",
+      "owner": "F1"
+    },
+    {
+      "name": "d53",
+      "expression": "4",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "FT radius",
+      "owner": "F1"
+    },
+    {
+      "name": "d54",
+      "expression": "4",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "FT radius",
+      "owner": "F1"
+    },
+    {
+      "name": "d55",
+      "expression": "4",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "FT radius",
+      "owner": "F1"
+    },
+    {
+      "name": "d56",
+      "expression": "4",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "FT radius",
+      "owner": "F1"
+    },
+    {
+      "name": "d1",
+      "expression": "45",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "FT_Body angle"
+    },
+    {
+      "name": "d156",
+      "expression": "d1 / 2",
+      "unit": "deg",
+      "value": 0.39269908169872414,
+      "comment": "FT_Body angle",
+      "owner": "F2"
+    },
+    {
+      "name": "d12",
+      "expression": "14 mm",
+      "unit": "mm",
+      "value": 14.0,
+      "comment": "ANN length",
+      "owner": "F3"
+    },
+    {
+      "name": "d4",
+      "expression": "0 mm",
+      "unit": "mm",
+      "value": 0.0,
+      "comment": "ANN vertical_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d14",
+      "expression": "0.5 mm",
+      "unit": "mm",
+      "value": 0.5,
+      "comment": "ANN distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d15",
+      "expression": "30 deg",
+      "unit": "deg",
+      "value": 0.5235987755982988,
+      "comment": "ANN angle",
+      "owner": "F3"
+    },
+    {
+      "name": "d17",
+      "expression": "30 deg",
+      "unit": "deg",
+      "value": 0.5235987755982988,
+      "comment": "ANN angle",
+      "owner": "F3"
+    },
+    {
+      "name": "d18",
+      "expression": "0.5 mm",
+      "unit": "mm",
+      "value": 0.5,
+      "comment": "ANN distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d19",
+      "expression": "0 mm",
+      "unit": "mm",
+      "value": 0.0,
+      "comment": "ANN vertical_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d20",
+      "expression": "4 mm",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "ANN horizontal_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d23",
+      "expression": "1 mm",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "ANN length",
+      "owner": "F3"
+    },
+    {
+      "name": "d95",
+      "expression": "45 deg",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "ANN angle",
+      "owner": "F3"
+    },
+    {
+      "name": "d97",
+      "expression": "3.5 mm",
+      "unit": "mm",
+      "value": 3.5,
+      "comment": "ANN vertical_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d98",
+      "expression": "3.5 mm",
+      "unit": "mm",
+      "value": 3.5,
+      "comment": "ANN point_line_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d99",
+      "expression": "4 mm",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "ANN length",
+      "owner": "F3"
+    },
+    {
+      "name": "d100",
+      "expression": "24 mm",
+      "unit": "mm",
+      "value": 24.0,
+      "comment": "ANN point_line_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d101",
+      "expression": "4 mm",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "ANN point_line_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d102",
+      "expression": "20 mm",
+      "unit": "mm",
+      "value": 20.0,
+      "comment": "ANN point_line_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d103",
+      "expression": "8 mm",
+      "unit": "mm",
+      "value": 8.0,
+      "comment": "ANN length",
+      "owner": "F3"
+    },
+    {
+      "name": "d104",
+      "expression": "30 deg",
+      "unit": "deg",
+      "value": 0.5235987755982988,
+      "comment": "ANN angle",
+      "owner": "F3"
+    },
+    {
+      "name": "d105",
+      "expression": "4 mm",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "ANN point_line_distance",
+      "owner": "F3"
+    },
+    {
+      "name": "d58",
+      "expression": "IL1_x",
+      "unit": "mm",
+      "value": 20.0,
+      "comment": "IL1 horizontal_distance",
+      "owner": "F4"
+    },
+    {
+      "name": "d57",
+      "expression": "OL1_x",
+      "unit": "mm",
+      "value": 20.0,
+      "comment": "OL1 horizontal_distance",
+      "owner": "F5"
+    },
+    {
+      "name": "d159",
+      "expression": "OL1_d",
+      "unit": "mm",
+      "value": 2.2,
+      "comment": "OL1 Hole size",
+      "owner": "F6"
+    },
+    {
+      "name": "d160",
+      "expression": "OL1_N",
+      "unit": "",
+      "value": 16.0,
+      "comment": "OL1 Pattern quantity",
+      "owner": "F7"
+    },
+    {
+      "name": "d35",
+      "expression": "360",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "OL1 Pattern angle",
+      "owner": "F7"
+    },
+    {
+      "name": "d33",
+      "expression": "IL1_d",
+      "unit": "mm",
+      "value": 3.2,
+      "comment": "IL1 Hole size",
+      "owner": "F8"
+    },
+    {
+      "name": "d2",
+      "expression": "IL1_N",
+      "unit": "",
+      "value": 16.0,
+      "comment": "IL1 Pattern quantity",
+      "owner": "F9"
+    },
+    {
+      "name": "d31",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "IL1 Pattern angle",
+      "owner": "F9"
+    },
+    {
+      "name": "d29",
+      "expression": "-5.625 * (1 deg)",
+      "unit": "deg",
+      "value": -0.09817477042468103,
+      "comment": "Plane_360/64 angle",
+      "owner": "F10"
+    },
+    {
+      "name": "d32",
+      "expression": "OL2_x",
+      "unit": "mm",
+      "value": 38.0,
+      "comment": "OL2 point_line_distance",
+      "owner": "F11"
+    },
+    {
+      "name": "d34",
+      "expression": "OL2_d",
+      "unit": "mm",
+      "value": 3.2,
+      "comment": "OL2 Hole size",
+      "owner": "F12"
+    },
+    {
+      "name": "d6",
+      "expression": "OL2_N",
+      "unit": "",
+      "value": 32.0,
+      "comment": "OL2 Pattern quantity",
+      "owner": "F13"
+    },
+    {
+      "name": "d26",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "OL2 Pattern angle",
+      "owner": "F13"
+    },
+    {
+      "name": "d36",
+      "expression": "-11.25",
+      "unit": "deg",
+      "value": -0.19634954084936207,
+      "comment": "Plane_360/32 angle",
+      "owner": "F14"
+    },
+    {
+      "name": "d37",
+      "expression": "IL2_x",
+      "unit": "mm",
+      "value": 38.0,
+      "comment": "IL2 point_line_distance",
+      "owner": "F15"
+    },
+    {
+      "name": "d38",
+      "expression": "IL2_d",
+      "unit": "mm",
+      "value": 2.6,
+      "comment": "IL2 Hole size",
+      "owner": "F16"
+    },
+    {
+      "name": "d39",
+      "expression": "IL2_N",
+      "unit": "",
+      "value": 16.0,
+      "comment": "IL2 Pattern quantity",
+      "owner": "F17"
+    },
+    {
+      "name": "d40",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "IL2 Pattern angle",
+      "owner": "F17"
+    },
+    {
+      "name": "d41",
+      "expression": "-2.8125",
+      "unit": "deg",
+      "value": -0.04908738521234052,
+      "comment": "Plane_360/128 angle",
+      "owner": "F18"
+    },
+    {
+      "name": "d42",
+      "expression": "OL3_x",
+      "unit": "mm",
+      "value": 46.0,
+      "comment": "OL3 point_line_distance",
+      "owner": "F19"
+    },
+    {
+      "name": "d59",
+      "expression": "OL3_d",
+      "unit": "mm",
+      "value": 2.8,
+      "comment": "OL3 Hole size",
+      "owner": "F20"
+    },
+    {
+      "name": "d60",
+      "expression": "OL3_N",
+      "unit": "",
+      "value": 64.0,
+      "comment": "OL3 Pattern quantity",
+      "owner": "F21"
+    },
+    {
+      "name": "d61",
+      "expression": "360",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "OL3 Pattern angle",
+      "owner": "F21"
+    },
+    {
+      "name": "d62",
+      "expression": "IL3_x",
+      "unit": "mm",
+      "value": 46.0,
+      "comment": "IL3 point_line_distance",
+      "owner": "F22"
+    },
+    {
+      "name": "d63",
+      "expression": "IL3_d",
+      "unit": "mm",
+      "value": 2.4,
+      "comment": "IL3 Hole size",
+      "owner": "F23"
+    },
+    {
+      "name": "d64",
+      "expression": "IL3_N",
+      "unit": "",
+      "value": 32.0,
+      "comment": "IL3 Pattern quantity",
+      "owner": "F24"
+    },
+    {
+      "name": "d65",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "IL3 Pattern angle",
+      "owner": "F24"
+    },
+    {
+      "name": "d66",
+      "expression": "OL4_x",
+      "unit": "mm",
+      "value": 57.0,
+      "comment": "OL4 point_line_distance",
+      "owner": "F25"
+    },
+    {
+      "name": "d67",
+      "expression": "OL4_d",
+      "unit": "mm",
+      "value": 5.8,
+      "comment": "OL4 Hole size",
+      "owner": "F26"
+    },
+    {
+      "name": "d68",
+      "expression": "OL4_N",
+      "unit": "",
+      "value": 16.0,
+      "comment": "OL4 Pattern quantity",
+      "owner": "F27"
+    },
+    {
+      "name": "d69",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "OL4 Pattern angle",
+      "owner": "F27"
+    },
+    {
+      "name": "d70",
+      "expression": "IL4_x",
+      "unit": "mm",
+      "value": 59.0,
+      "comment": "IL4 point_line_distance",
+      "owner": "F28"
+    },
+    {
+      "name": "d71",
+      "expression": "IL4_d",
+      "unit": "mm",
+      "value": 7.2,
+      "comment": "IL4 Hole size",
+      "owner": "F29"
+    },
+    {
+      "name": "d74",
+      "expression": "OL5_x",
+      "unit": "mm",
+      "value": 61.0,
+      "comment": "OL5 point_line_distance",
+      "owner": "F31"
+    },
+    {
+      "name": "d75",
+      "expression": "OL5_d",
+      "unit": "mm",
+      "value": 3.2,
+      "comment": "OL5 Hole size",
+      "owner": "F32"
+    },
+    {
+      "name": "d76",
+      "expression": "OL5_N",
+      "unit": "",
+      "value": 16.0,
+      "comment": "OL5 Pattern quantity",
+      "owner": "F33"
+    },
+    {
+      "name": "d77",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "OL5 Pattern angle",
+      "owner": "F33"
+    },
+    {
+      "name": "d78",
+      "expression": "IL5_x",
+      "unit": "mm",
+      "value": 68.0,
+      "comment": "IL5 point_line_distance",
+      "owner": "F34"
+    },
+    {
+      "name": "d79",
+      "expression": "IL5_d",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "IL5 Hole size",
+      "owner": "F35"
+    },
+    {
+      "name": "d80",
+      "expression": "IL5_N",
+      "unit": "",
+      "value": 16.0,
+      "comment": "IL5 Pattern quantity",
+      "owner": "F36"
+    },
+    {
+      "name": "d81",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "IL5 Pattern angle",
+      "owner": "F36"
+    },
+    {
+      "name": "d82",
+      "expression": "OL6_x",
+      "unit": "mm",
+      "value": 68.0,
+      "comment": "OL6 point_line_distance",
+      "owner": "F37"
+    },
+    {
+      "name": "d83",
+      "expression": "OL6_d",
+      "unit": "mm",
+      "value": 1.6,
+      "comment": "OL6 Hole size",
+      "owner": "F38"
+    },
+    {
+      "name": "d84",
+      "expression": "OL6_N",
+      "unit": "",
+      "value": 64.0,
+      "comment": "OL6 Pattern quantity",
+      "owner": "F39"
+    },
+    {
+      "name": "d85",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "OL6 Pattern angle",
+      "owner": "F39"
+    },
+    {
+      "name": "d86",
+      "expression": "IL6_x",
+      "unit": "mm",
+      "value": 78.0,
+      "comment": "IL6 point_line_distance",
+      "owner": "F40"
+    },
+    {
+      "name": "d87",
+      "expression": "IL6_d",
+      "unit": "mm",
+      "value": 2.0,
+      "comment": "IL6 Hole size",
+      "owner": "F41"
+    },
+    {
+      "name": "d88",
+      "expression": "IL6_N",
+      "unit": "",
+      "value": 32.0,
+      "comment": "IL6 Pattern quantity",
+      "owner": "F42"
+    },
+    {
+      "name": "d89",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "IL6 Pattern angle",
+      "owner": "F42"
+    },
+    {
+      "name": "d90",
+      "expression": "OL7_x",
+      "unit": "mm",
+      "value": 75.0,
+      "comment": "OL7 point_line_distance",
+      "owner": "F43"
+    },
+    {
+      "name": "d91",
+      "expression": "OL7_d",
+      "unit": "mm",
+      "value": 1.6,
+      "comment": "OL7 Hole size",
+      "owner": "F44"
+    },
+    {
+      "name": "d92",
+      "expression": "OL7_N",
+      "unit": "",
+      "value": 64.0,
+      "comment": "OL7 Pattern quantity",
+      "owner": "F45"
+    },
+    {
+      "name": "d93",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "OL7 Pattern angle",
+      "owner": "F45"
+    },
+    {
+      "name": "d94",
+      "expression": "16 mm",
+      "unit": "mm",
+      "value": 16.0,
+      "comment": "SW Hole size",
+      "owner": "F47"
+    },
+    {
+      "name": "d106",
+      "expression": "2 mm",
+      "unit": "mm",
+      "value": 2.0,
+      "comment": "SW_Hub length",
+      "owner": "F49"
+    },
+    {
+      "name": "d111",
+      "expression": "2 mm",
+      "unit": "mm",
+      "value": 2.0,
+      "comment": "SW_Hub radius",
+      "owner": "F49"
+    },
+    {
+      "name": "d126",
+      "expression": "12 mm",
+      "unit": "mm",
+      "value": 12.0,
+      "comment": "SW_Vane_Tip length",
+      "owner": "F55"
+    },
+    {
+      "name": "d128",
+      "expression": "2 mm",
+      "unit": "mm",
+      "value": 2.0,
+      "comment": "SW_Vane_Tip length",
+      "owner": "F55"
+    },
+    {
+      "name": "d134",
+      "expression": "9.2 mm",
+      "unit": "mm",
+      "value": 9.2,
+      "comment": "SW_Shroud point_line_distance",
+      "owner": "F57"
+    },
+    {
+      "name": "d136",
+      "expression": "0.5 mm",
+      "unit": "mm",
+      "value": 0.5,
+      "comment": "SW_Shroud length",
+      "owner": "F57"
+    },
+    {
+      "name": "d137",
+      "expression": "1 mm",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "SW_Shroud length",
+      "owner": "F57"
+    },
+    {
+      "name": "d138",
+      "expression": "1 mm",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "SW_Shroud length",
+      "owner": "F57"
+    },
+    {
+      "name": "d139",
+      "expression": "11.5 mm",
+      "unit": "mm",
+      "value": 11.5,
+      "comment": "SW_Shroud point_line_distance",
+      "owner": "F57"
+    },
+    {
+      "name": "d140",
+      "expression": "1 mm",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "SW_Shroud length",
+      "owner": "F57"
+    },
+    {
+      "name": "d141",
+      "expression": "1 mm",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "SW_Shroud point_line_distance",
+      "owner": "F57"
+    },
+    {
+      "name": "d142",
+      "expression": "45 deg",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "SW_Shroud angle",
+      "owner": "F57"
+    },
+    {
+      "name": "d143",
+      "expression": "2 mm",
+      "unit": "mm",
+      "value": 2.0,
+      "comment": "SW_Shroud radius",
+      "owner": "F57"
+    },
+    {
+      "name": "d144",
+      "expression": "0.4 mm",
+      "unit": "mm",
+      "value": 0.4,
+      "comment": "SW_Shroud radius",
+      "owner": "F57"
+    },
+    {
+      "name": "d145",
+      "expression": "3 mm",
+      "unit": "mm",
+      "value": 3.0,
+      "comment": "Ferrule length",
+      "owner": "F58"
+    },
+    {
+      "name": "d155",
+      "expression": "45 deg",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "Revolve1 angle"
+    },
+    {
+      "name": "d157",
+      "expression": "d155 / 2",
+      "unit": "deg",
+      "value": 0.39269908169872414,
+      "comment": "Revolve1 angle",
+      "owner": "F61"
+    },
+    {
+      "name": "dxxxx",
+      "expression": "36",
+      "unit": "deg",
+      "value": 0.6283185307179586,
+      "comment": "Swirler vane turning angle (SW_Vane sketch)",
+      "published": false
+    },
+    {
+      "name": "d114",
+      "expression": "0.5",
+      "unit": "mm",
+      "value": 0.5,
+      "comment": "Imported dimension"
+    },
+    {
+      "name": "d115",
+      "expression": "0.5",
+      "unit": "mm",
+      "value": 0.5,
+      "comment": "Imported dimension"
+    },
+    {
+      "name": "d116",
+      "expression": "1",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "Imported dimension"
+    },
+    {
+      "name": "d117",
+      "expression": "1.5",
+      "unit": "mm",
+      "value": 1.5,
+      "comment": "Imported dimension"
+    },
+    {
+      "name": "d118",
+      "expression": "4.5",
+      "unit": "mm",
+      "value": 4.5,
+      "comment": "Imported dimension"
+    },
+    {
+      "name": "d119",
+      "expression": "5",
+      "unit": "mm",
+      "value": 5.0,
+      "comment": "Imported dimension"
+    },
+    {
+      "name": "d72",
+      "expression": "IL4_N",
+      "unit": "",
+      "value": 8.0,
+      "comment": "IL4 Pattern quantity"
+    },
+    {
+      "name": "d73",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "IL4 Pattern total angle"
+    },
+    {
+      "name": "d112",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "SW_Body angle"
+    },
+    {
+      "name": "d120",
+      "expression": "5",
+      "unit": "mm",
+      "value": 5.0,
+      "comment": "SW Vane Extrude distance"
+    },
+    {
+      "name": "d121",
+      "expression": "2",
+      "unit": "mm",
+      "value": 2.0,
+      "comment": "SW Vane Extrude distance 2"
+    },
+    {
+      "name": "d124",
+      "expression": "0",
+      "unit": "mm",
+      "value": 0.0,
+      "comment": "SW Vane Extrude to offset"
+    },
+    {
+      "name": "d122",
+      "expression": "8",
+      "unit": "",
+      "value": 8.0,
+      "comment": "SW Vane Pattern quantity"
+    },
+    {
+      "name": "d123",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "SW Vane Pattern total angle"
+    },
+    {
+      "name": "d129",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "SW_Vane_Tip_Cut angle"
+    },
+    {
+      "name": "d130",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "SW_Shroud_Body angle"
+    },
+    {
+      "name": "d154",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "Ferrule_Body angle"
+    },
+    {
+      "name": "OL1_x",
+      "expression": "20 mm",
+      "unit": "mm",
+      "value": 20.0,
+      "comment": "OL1 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "IL1_x",
+      "expression": "20 mm",
+      "unit": "mm",
+      "value": 20.0,
+      "comment": "IL1 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "IL1_d",
+      "expression": "3.2",
+      "unit": "mm",
+      "value": 3.2,
+      "comment": "IL1 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "IL1_N",
+      "expression": "16",
+      "unit": "",
+      "value": 16.0,
+      "comment": "IL1 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "OL2_x",
+      "expression": "38 mm",
+      "unit": "mm",
+      "value": 38.0,
+      "comment": "OL2 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "OL2_d",
+      "expression": "3.2",
+      "unit": "mm",
+      "value": 3.2,
+      "comment": "OL2 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "OL2_N",
+      "expression": "32",
+      "unit": "",
+      "value": 32.0,
+      "comment": "OL2 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "IL2_x",
+      "expression": "38 mm",
+      "unit": "mm",
+      "value": 38.0,
+      "comment": "IL2 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "IL2_d",
+      "expression": "2.6 mm",
+      "unit": "mm",
+      "value": 2.6,
+      "comment": "IL2 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "IL2_N",
+      "expression": "16",
+      "unit": "",
+      "value": 16.0,
+      "comment": "IL2 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "OL3_x",
+      "expression": "46 mm",
+      "unit": "mm",
+      "value": 46.0,
+      "comment": "OL3 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "OL3_d",
+      "expression": "2.8",
+      "unit": "mm",
+      "value": 2.8,
+      "comment": "OL3 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "OL3_N",
+      "expression": "64",
+      "unit": "",
+      "value": 64.0,
+      "comment": "OL3 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "IL3_x",
+      "expression": "46 mm",
+      "unit": "mm",
+      "value": 46.0,
+      "comment": "IL3 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "IL3_d",
+      "expression": "2.4",
+      "unit": "mm",
+      "value": 2.4,
+      "comment": "IL3 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "IL3_N",
+      "expression": "32",
+      "unit": "",
+      "value": 32.0,
+      "comment": "IL3 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "OL4_x",
+      "expression": "57 mm",
+      "unit": "mm",
+      "value": 57.0,
+      "comment": "OL4 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "OL4_d",
+      "expression": "5.8",
+      "unit": "mm",
+      "value": 5.8,
+      "comment": "OL4 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "OL4_N",
+      "expression": "16",
+      "unit": "",
+      "value": 16.0,
+      "comment": "OL4 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "IL4_x",
+      "expression": "59 mm",
+      "unit": "mm",
+      "value": 59.0,
+      "comment": "IL4 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "IL4_d",
+      "expression": "7.2 mm",
+      "unit": "mm",
+      "value": 7.2,
+      "comment": "IL4 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "IL4_N",
+      "expression": "8",
+      "unit": "",
+      "value": 8.0,
+      "comment": "IL4 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "OL5_x",
+      "expression": "61 mm",
+      "unit": "mm",
+      "value": 61.0,
+      "comment": "OL5 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "OL5_d",
+      "expression": "3.2 mm",
+      "unit": "mm",
+      "value": 3.2,
+      "comment": "OL5 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "OL5_N",
+      "expression": "16",
+      "unit": "",
+      "value": 16.0,
+      "comment": "OL5 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "IL5_x",
+      "expression": "68 mm",
+      "unit": "mm",
+      "value": 68.0,
+      "comment": "IL5 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "IL5_d",
+      "expression": "4",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "IL5 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "IL5_N",
+      "expression": "16",
+      "unit": "",
+      "value": 16.0,
+      "comment": "IL5 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "OL6_x",
+      "expression": "68 mm",
+      "unit": "mm",
+      "value": 68.0,
+      "comment": "OL6 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "OL6_d",
+      "expression": "1.6",
+      "unit": "mm",
+      "value": 1.6,
+      "comment": "OL6 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "OL6_N",
+      "expression": "64",
+      "unit": "",
+      "value": 64.0,
+      "comment": "OL6 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "IL6_x",
+      "expression": "78 mm",
+      "unit": "mm",
+      "value": 78.0,
+      "comment": "IL6 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "IL6_d",
+      "expression": "2 mm",
+      "unit": "mm",
+      "value": 2.0,
+      "comment": "IL6 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "IL6_N",
+      "expression": "32",
+      "unit": "",
+      "value": 32.0,
+      "comment": "IL6 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "OL7_x",
+      "expression": "75 mm",
+      "unit": "mm",
+      "value": 75.0,
+      "comment": "OL7 hole row: axial position from the dome front (cold) face",
+      "published": true
+    },
+    {
+      "name": "OL7_d",
+      "expression": "1.6",
+      "unit": "mm",
+      "value": 1.6,
+      "comment": "OL7 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "OL7_N",
+      "expression": "64",
+      "unit": "",
+      "value": 64.0,
+      "comment": "OL7 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "OL1_d",
+      "expression": "2.2",
+      "unit": "mm",
+      "value": 2.2,
+      "comment": "OL1 hole row: hole diameter",
+      "published": true
+    },
+    {
+      "name": "OL1_N",
+      "expression": "16",
+      "unit": "",
+      "value": 16.0,
+      "comment": "OL1 hole row: number of holes in 360 deg",
+      "published": true
+    },
+    {
+      "name": "SW_r_tip",
+      "expression": "6.8 mm",
+      "unit": "mm",
+      "value": 6.8,
+      "comment": "Swirler Tip Radius",
+      "published": true
+    },
+    {
+      "name": "FuelNozzle_l",
+      "expression": "5.1 mm",
+      "unit": "mm",
+      "value": 5.1,
+      "comment": "Fuen Nozzle Length",
+      "published": true
+    },
+    {
+      "name": "SW_r_hub",
+      "expression": "4.6 mm",
+      "unit": "mm",
+      "value": 4.6,
+      "comment": "Swirler Hub Radius",
+      "published": true
+    },
+    {
+      "name": "SW_l_hub",
+      "expression": "5 mm",
+      "unit": "mm",
+      "value": 5.0,
+      "comment": "Swirler Hub Lenght",
+      "published": true
+    },
+    {
+      "name": "d30",
+      "expression": "45 deg",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "SW_Hub angle",
+      "owner": "F49"
+    },
+    {
+      "name": "d109",
+      "expression": "14.40 mm",
+      "unit": "mm",
+      "value": 14.4,
+      "comment": "Ferrule point_line_distance",
+      "owner": "F58"
+    },
+    {
+      "name": "SW_Vane_angle",
+      "expression": "38 deg",
+      "unit": "deg",
+      "value": 0.6632251157578453,
+      "comment": "Swirler Vane Angle",
+      "published": true
+    },
+    {
+      "name": "SW_Vane_l",
+      "expression": "4 mm",
+      "unit": "mm",
+      "value": 4.0,
+      "comment": "Swirler Vane Length",
+      "published": true
+    },
+    {
+      "name": "SW_Vane_N",
+      "expression": "8",
+      "unit": "",
+      "value": 8.0,
+      "comment": "Swirler Vane Number",
+      "published": true
+    },
+    {
+      "name": "d127",
+      "expression": "0.8 mm",
+      "unit": "mm",
+      "value": 0.8,
+      "comment": "SW_Hub fillet radius",
+      "owner": "F49"
+    },
+    {
+      "name": "d113",
+      "expression": "1 mm",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "SW_Shroud chamfer distance",
+      "owner": "F57"
+    },
+    {
+      "name": "d133",
+      "expression": "6 mm",
+      "unit": "mm",
+      "value": 6.0,
+      "comment": "SW_Hub distance",
+      "owner": "F49"
+    },
+    {
+      "name": "Dome_IL_h",
+      "expression": "5 mm",
+      "unit": "mm",
+      "value": 5.0,
+      "comment": "Dome to Inner Liner Height",
+      "published": true
+    },
+    {
+      "name": "Dome_OL_h",
+      "expression": "5 mm",
+      "unit": "mm",
+      "value": 5.0,
+      "comment": "Dome to Outer Liner Height",
+      "published": true
+    },
+    {
+      "name": "Dome_IL_angle",
+      "expression": "45 deg",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "Dome to Inner Liner Angle",
+      "published": true
+    },
+    {
+      "name": "Dome_OL_angle",
+      "expression": "45 deg",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "Dome to Outer Liner Angle",
+      "published": true
+    },
+    {
+      "name": "FT_r_exit",
+      "expression": "52 mm",
+      "unit": "mm",
+      "value": 52.0,
+      "comment": "Flame Tube Exit Radius",
+      "published": true
+    },
+    {
+      "name": "FT_r_OL",
+      "expression": "68 mm",
+      "unit": "mm",
+      "value": 68.0,
+      "comment": "Outer Liner Radius",
+      "published": true
+    },
+    {
+      "name": "FT_r_IL",
+      "expression": "28 mm",
+      "unit": "mm",
+      "value": 28.0,
+      "comment": "Inner Liner Radius",
+      "published": true
+    },
+    {
+      "name": "FT_l",
+      "expression": "90 mm",
+      "unit": "mm",
+      "value": 90.0,
+      "comment": "Flame Tube Length",
+      "published": true
+    },
+    {
+      "name": "FT_OL_div_angle",
+      "expression": "30 deg",
+      "unit": "deg",
+      "value": 0.5235987755982988,
+      "comment": "Flame Tube Outer Liner to Exit Divergence Angle",
+      "published": true
+    },
+    {
+      "name": "Diff_r_hub",
+      "expression": "68 mm",
+      "unit": "mm",
+      "value": 68.0,
+      "comment": "Diffuser Hub Radius",
+      "published": true
+    },
+    {
+      "name": "Diff_r_tip",
+      "expression": "74 mm",
+      "unit": "mm",
+      "value": 74.0,
+      "comment": "Diffuser Tip Radius",
+      "published": true
+    },
+    {
+      "name": "ST_r",
+      "expression": "14 mm",
+      "unit": "mm",
+      "value": 14.0,
+      "comment": "Shaft Tube Radius",
+      "published": true
+    },
+    {
+      "name": "Diff_ExittoDome_l",
+      "expression": "10 mm",
+      "unit": "mm",
+      "value": 10.0,
+      "comment": "Diffuser Exit to Dome Length",
+      "published": true
+    },
+    {
+      "name": "Diff_BWtoExit_l",
+      "expression": "11.8 mm",
+      "unit": "mm",
+      "value": 11.8,
+      "comment": "Diffuser Back Wall to Diffuser Exit Length",
+      "published": true
+    },
+    {
+      "name": "NGV_r_hub",
+      "expression": "31 mm",
+      "unit": "mm",
+      "value": 31.0,
+      "comment": "NGV Hub Radius",
+      "published": true
+    },
+    {
+      "name": "NGV_r_tip",
+      "expression": "50 mm",
+      "unit": "mm",
+      "value": 50.0,
+      "comment": "NGV Tip Radius",
+      "published": true
+    },
+    {
+      "name": "d16",
+      "expression": "1 mm",
+      "unit": "mm",
+      "value": 1.0,
+      "comment": "SW_Vane_Tip point_line_distance",
+      "owner": "F55"
+    },
+    {
+      "name": "d43",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "SW_Vane_Tip_Cut angle",
+      "owner": "F56"
+    },
+    {
+      "name": "SW_Shroud_l",
+      "expression": "11 mm",
+      "unit": "mm",
+      "value": 11.0,
+      "comment": "Swirler Shroud Length",
+      "published": true
+    },
+    {
+      "name": "SW_ShroudInlet_h",
+      "expression": "9 mm",
+      "unit": "mm",
+      "value": 9.0,
+      "comment": "Swirler Shroud Inlet Height",
+      "published": true
+    },
+    {
+      "name": "SW_ShroudInlet_angle",
+      "expression": "45 deg",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "Swirler Shroud Inlet Angle",
+      "published": true
+    },
+    {
+      "name": "d46",
+      "expression": "1",
+      "unit": "",
+      "value": 1.0,
+      "comment": "Plane6 fraction",
+      "owner": "F82"
+    },
+    {
+      "name": "d50",
+      "expression": "0.5 mm",
+      "unit": "mm",
+      "value": 0.5,
+      "comment": "Sketch23 line_distance",
+      "owner": "F83"
+    },
+    {
+      "name": "d96",
+      "expression": "0.5 mm",
+      "unit": "mm",
+      "value": 0.5,
+      "comment": "Sketch23 line_distance",
+      "owner": "F83"
+    },
+    {
+      "name": "d107",
+      "expression": "4.4 mm",
+      "unit": "mm",
+      "value": 4.4,
+      "comment": "Sketch23 line_distance",
+      "owner": "F83"
+    },
+    {
+      "name": "d49",
+      "expression": "0 mm",
+      "unit": "mm",
+      "value": 0.0,
+      "comment": "Extrude3 offset",
+      "owner": "F84"
+    },
+    {
+      "name": "d108",
+      "expression": "2.5 mm",
+      "unit": "mm",
+      "value": 2.5,
+      "comment": "Extrude3 distance",
+      "owner": "F84"
+    },
+    {
+      "name": "d110",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "CircularPattern16 angle",
+      "owner": "F85"
+    },
+    {
+      "name": "d125",
+      "expression": "2",
+      "unit": "",
+      "value": 2.0,
+      "comment": "CircularPattern16 quantity",
+      "owner": "F85"
+    },
+    {
+      "name": "d131",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "CircularPattern16 angle",
+      "owner": "F85"
+    },
+    {
+      "name": "d5",
+      "expression": "45 deg",
+      "unit": "deg",
+      "value": 0.7853981633974483,
+      "comment": "SW_Vane_Tip angle",
+      "owner": "F55"
+    },
+    {
+      "name": "d11",
+      "expression": "0.3 mm",
+      "unit": "mm",
+      "value": 0.3,
+      "comment": "Fillet1 radius",
+      "owner": "F86"
+    },
+    {
+      "name": "d13",
+      "expression": "360 deg",
+      "unit": "deg",
+      "value": 6.283185307179586,
+      "comment": "CircularPattern15 angle",
+      "owner": "F87"
+    },
+    {
+      "name": "d21",
+      "expression": "0.3 mm",
+      "unit": "mm",
+      "value": 0.3,
+      "comment": "Fillet2 radius",
+      "owner": "F88"
+    }
+  ],
+  "features": [
+    {
+      "uid": "F1",
+      "name": "FT",
+      "visible": true,
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            90.00000000001009,
+            53.000000000010516
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            90.00000000001016,
+            52.000000000010516
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            82.00000000001016,
+            52.00000000001053
+          ]
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            90.00000000001172,
+            29.00000000000387
+          ]
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            90.00000000001172,
+            28.00000000000387
+          ]
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            3.689991840364544e-12,
+            -100.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p7",
+          "type": "point",
+          "at": [
+            1.1663257975380722e-11,
+            100.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p8",
+          "type": "point",
+          "at": [
+            -100.0,
+            -4.334755792987872e-12
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p9",
+          "type": "point",
+          "at": [
+            100.0,
+            1.1293166529428058e-11
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p10",
+          "type": "point",
+          "at": [
+            9.511851922532944e-12,
+            48.00232192156422
+          ]
+        },
+        {
+          "id": "p11",
+          "type": "point",
+          "at": [
+            5.414213562383185,
+            67.00000000000387
+          ]
+        },
+        {
+          "id": "p12",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            62.58578643763076
+          ]
+        },
+        {
+          "id": "p13",
+          "type": "point",
+          "at": [
+            1.0090226377595673e-11,
+            63.00000000000387
+          ]
+        },
+        {
+          "id": "p14",
+          "type": "point",
+          "at": [
+            5.000000000010093,
+            68.00000000000388
+          ]
+        },
+        {
+          "id": "p15",
+          "type": "point",
+          "at": [
+            1.0084266974817514e-11,
+            63.00000000000387
+          ]
+        },
+        {
+          "id": "p16",
+          "type": "point",
+          "at": [
+            5.000000000010093,
+            68.00000000000387
+          ]
+        },
+        {
+          "id": "p17",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            33.414213562375835
+          ]
+        },
+        {
+          "id": "p18",
+          "type": "point",
+          "at": [
+            8.939311140408267e-12,
+            33.00000000000387
+          ]
+        },
+        {
+          "id": "p19",
+          "type": "point",
+          "at": [
+            5.0000000000089395,
+            28.00000000000387
+          ]
+        },
+        {
+          "id": "p20",
+          "type": "point",
+          "at": [
+            8.939229461522538e-12,
+            33.00000000000387
+          ]
+        },
+        {
+          "id": "p21",
+          "type": "point",
+          "at": [
+            5.0000000000089395,
+            28.00000000000387
+          ]
+        },
+        {
+          "id": "p22",
+          "type": "point",
+          "at": [
+            69.71023553305234,
+            59.09549882328574
+          ]
+        },
+        {
+          "id": "p23",
+          "type": "point",
+          "at": [
+            40.21023553305233,
+            67.00000000000387
+          ]
+        },
+        {
+          "id": "p24",
+          "type": "point",
+          "at": [
+            40.21023553305233,
+            8.00000000000386
+          ]
+        },
+        {
+          "id": "p25",
+          "type": "point",
+          "at": [
+            40.210235533052334,
+            68.00000000000387
+          ]
+        },
+        {
+          "id": "p26",
+          "type": "point",
+          "at": [
+            70.21023553305233,
+            59.96152422707018
+          ]
+        },
+        {
+          "id": "p27",
+          "type": "point",
+          "at": [
+            40.21023553305233,
+            8.00000000000386
+          ]
+        },
+        {
+          "id": "p28",
+          "type": "point",
+          "at": [
+            80.4115427318903,
+            54.07179676973501
+          ]
+        },
+        {
+          "id": "p29",
+          "type": "point",
+          "at": [
+            84.4115427318903,
+            53.000000000010516
+          ]
+        },
+        {
+          "id": "p30",
+          "type": "point",
+          "at": [
+            84.4115427318903,
+            61.000000000010516
+          ]
+        },
+        {
+          "id": "p31",
+          "type": "point",
+          "at": [
+            79.9115427318903,
+            53.205771365950575
+          ]
+        },
+        {
+          "id": "p32",
+          "type": "point",
+          "at": [
+            84.41154273189028,
+            52.00000000001052
+          ]
+        },
+        {
+          "id": "p33",
+          "type": "point",
+          "at": [
+            84.4115427318903,
+            61.000000000010516
+          ]
+        },
+        {
+          "id": "p34",
+          "type": "point",
+          "at": [
+            4.2426406871293745,
+            65.82842712475006
+          ]
+        },
+        {
+          "id": "p35",
+          "type": "point",
+          "at": [
+            7.071067811875564,
+            67.00000000000387
+          ]
+        },
+        {
+          "id": "p36",
+          "type": "point",
+          "at": [
+            7.071067811875563,
+            63.00000000000387
+          ]
+        },
+        {
+          "id": "p37",
+          "type": "point",
+          "at": [
+            4.242640687128224,
+            30.171572875257677
+          ]
+        },
+        {
+          "id": "p38",
+          "type": "point",
+          "at": [
+            7.071067811874415,
+            29.00000000000387
+          ]
+        },
+        {
+          "id": "p39",
+          "type": "point",
+          "at": [
+            7.071067811874415,
+            33.000000000003865
+          ]
+        },
+        {
+          "id": "p40",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            60.928932188138376
+          ]
+        },
+        {
+          "id": "p41",
+          "type": "point",
+          "at": [
+            2.1715728752638794,
+            63.75735931288457
+          ]
+        },
+        {
+          "id": "p42",
+          "type": "point",
+          "at": [
+            5.000000000010068,
+            60.928932188138376
+          ]
+        },
+        {
+          "id": "p43",
+          "type": "point",
+          "at": [
+            2.171572875263878,
+            32.24264068712203
+          ]
+        },
+        {
+          "id": "p44",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            35.07106781186822
+          ]
+        },
+        {
+          "id": "p45",
+          "type": "point",
+          "at": [
+            5.000000000010068,
+            35.07106781186822
+          ]
+        },
+        {
+          "id": "c46",
+          "type": "line",
+          "start": "p20",
+          "end": "p15"
+        },
+        {
+          "id": "c47",
+          "type": "line",
+          "start": "p16",
+          "end": "p25"
+        },
+        {
+          "id": "c48",
+          "type": "line",
+          "start": "p26",
+          "end": "p28"
+        },
+        {
+          "id": "c49",
+          "type": "line",
+          "start": "p29",
+          "end": "p1"
+        },
+        {
+          "id": "c50",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c51",
+          "type": "line",
+          "start": "p2",
+          "end": "p32"
+        },
+        {
+          "id": "c52",
+          "type": "line",
+          "start": "p31",
+          "end": "p22"
+        },
+        {
+          "id": "c53",
+          "type": "line",
+          "start": "p40",
+          "end": "p44"
+        },
+        {
+          "id": "c54",
+          "type": "line",
+          "start": "p4",
+          "end": "p5"
+        },
+        {
+          "id": "c55",
+          "type": "line",
+          "start": "p6",
+          "end": "p7",
+          "construction": true,
+          "fixed": true
+        },
+        {
+          "id": "c56",
+          "type": "line",
+          "start": "p8",
+          "end": "p9",
+          "construction": true,
+          "fixed": true
+        },
+        {
+          "id": "c57",
+          "type": "line",
+          "start": "p35",
+          "end": "p23"
+        },
+        {
+          "id": "c58",
+          "type": "line",
+          "start": "p41",
+          "end": "p34"
+        },
+        {
+          "id": "c59",
+          "type": "line",
+          "start": "p13",
+          "end": "p14"
+        },
+        {
+          "id": "c60",
+          "type": "line",
+          "start": "p43",
+          "end": "p37"
+        },
+        {
+          "id": "c61",
+          "type": "line",
+          "start": "p38",
+          "end": "p4"
+        },
+        {
+          "id": "c62",
+          "type": "line",
+          "start": "p19",
+          "end": "p18"
+        },
+        {
+          "id": "c63",
+          "type": "line",
+          "start": "p5",
+          "end": "p21"
+        },
+        {
+          "id": "c64",
+          "type": "arc",
+          "center": "p24",
+          "start": "p22",
+          "end": "p23"
+        },
+        {
+          "id": "c65",
+          "type": "arc",
+          "center": "p27",
+          "start": "p26",
+          "end": "p25"
+        },
+        {
+          "id": "c66",
+          "type": "arc",
+          "center": "p30",
+          "start": "p28",
+          "end": "p29"
+        },
+        {
+          "id": "c67",
+          "type": "arc",
+          "center": "p33",
+          "start": "p31",
+          "end": "p32"
+        },
+        {
+          "id": "c68",
+          "type": "arc",
+          "center": "p36",
+          "start": "p35",
+          "end": "p34"
+        },
+        {
+          "id": "c69",
+          "type": "arc",
+          "center": "p39",
+          "start": "p37",
+          "end": "p38"
+        },
+        {
+          "id": "c70",
+          "type": "arc",
+          "center": "p42",
+          "start": "p41",
+          "end": "p40"
+        },
+        {
+          "id": "c71",
+          "type": "arc",
+          "center": "p45",
+          "start": "p44",
+          "end": "p43"
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c46"
+        },
+        {
+          "id": "k2",
+          "type": "horizontal",
+          "line": "c47"
+        },
+        {
+          "id": "k3",
+          "type": "horizontal",
+          "line": "c49"
+        },
+        {
+          "id": "k4",
+          "type": "vertical",
+          "line": "c50"
+        },
+        {
+          "id": "k5",
+          "type": "parallel",
+          "a": "c48",
+          "b": "c52"
+        },
+        {
+          "id": "k6",
+          "type": "vertical",
+          "line": "c53"
+        },
+        {
+          "id": "k7",
+          "type": "coincident",
+          "point": "p4",
+          "entity": "c50"
+        },
+        {
+          "id": "k8",
+          "type": "vertical",
+          "line": "c54"
+        },
+        {
+          "id": "k9",
+          "type": "horizontal",
+          "line": "c51"
+        },
+        {
+          "id": "k10",
+          "type": "collinear",
+          "a": "c46",
+          "b": "c55"
+        },
+        {
+          "id": "k12",
+          "type": "coincident",
+          "point": "p10",
+          "entity": "c46"
+        },
+        {
+          "id": "k13",
+          "type": "horizontal",
+          "line": "c57"
+        },
+        {
+          "id": "k18",
+          "type": "parallel",
+          "a": "c58",
+          "b": "c59"
+        },
+        {
+          "id": "k19",
+          "type": "coincident",
+          "point": "p15",
+          "entity": "p13"
+        },
+        {
+          "id": "k20",
+          "type": "coincident",
+          "point": "p16",
+          "entity": "p14"
+        },
+        {
+          "id": "k24",
+          "type": "coincident",
+          "point": "p20",
+          "entity": "p18"
+        },
+        {
+          "id": "k25",
+          "type": "horizontal",
+          "line": "c63"
+        },
+        {
+          "id": "k26",
+          "type": "coincident",
+          "point": "p21",
+          "entity": "p19"
+        },
+        {
+          "id": "k28",
+          "type": "parallel",
+          "a": "c60",
+          "b": "c62"
+        },
+        {
+          "id": "k30",
+          "type": "horizontal",
+          "line": "c61"
+        },
+        {
+          "id": "k35",
+          "type": "tangent",
+          "a": "c52",
+          "b": "c64"
+        },
+        {
+          "id": "k36",
+          "type": "tangent",
+          "a": "c57",
+          "b": "c64"
+        },
+        {
+          "id": "k37",
+          "type": "tangent",
+          "a": "c47",
+          "b": "c65"
+        },
+        {
+          "id": "k38",
+          "type": "tangent",
+          "a": "c48",
+          "b": "c65"
+        },
+        {
+          "id": "k40",
+          "type": "concentric",
+          "a": "c64",
+          "b": "c65"
+        },
+        {
+          "id": "k43",
+          "type": "tangent",
+          "a": "c48",
+          "b": "c66"
+        },
+        {
+          "id": "k44",
+          "type": "tangent",
+          "a": "c49",
+          "b": "c66"
+        },
+        {
+          "id": "k46",
+          "type": "coincident",
+          "point": "p3",
+          "entity": "c52"
+        },
+        {
+          "id": "k47",
+          "type": "coincident",
+          "point": "p3",
+          "entity": "c51"
+        },
+        {
+          "id": "k48",
+          "type": "tangent",
+          "a": "c52",
+          "b": "c67"
+        },
+        {
+          "id": "k49",
+          "type": "tangent",
+          "a": "c51",
+          "b": "c67"
+        },
+        {
+          "id": "k50",
+          "type": "concentric",
+          "a": "c67",
+          "b": "c66"
+        },
+        {
+          "id": "k52",
+          "type": "coincident",
+          "point": "p11",
+          "entity": "c58"
+        },
+        {
+          "id": "k53",
+          "type": "coincident",
+          "point": "p11",
+          "entity": "c57"
+        },
+        {
+          "id": "k54",
+          "type": "tangent",
+          "a": "c58",
+          "b": "c68"
+        },
+        {
+          "id": "k55",
+          "type": "tangent",
+          "a": "c57",
+          "b": "c68"
+        },
+        {
+          "id": "k57",
+          "type": "tangent",
+          "a": "c60",
+          "b": "c69"
+        },
+        {
+          "id": "k58",
+          "type": "tangent",
+          "a": "c61",
+          "b": "c69"
+        },
+        {
+          "id": "k60",
+          "type": "coincident",
+          "point": "p12",
+          "entity": "c53"
+        },
+        {
+          "id": "k61",
+          "type": "coincident",
+          "point": "p12",
+          "entity": "c58"
+        },
+        {
+          "id": "k62",
+          "type": "tangent",
+          "a": "c53",
+          "b": "c70"
+        },
+        {
+          "id": "k63",
+          "type": "tangent",
+          "a": "c58",
+          "b": "c70"
+        },
+        {
+          "id": "k65",
+          "type": "coincident",
+          "point": "p17",
+          "entity": "c60"
+        },
+        {
+          "id": "k66",
+          "type": "coincident",
+          "point": "p17",
+          "entity": "c53"
+        },
+        {
+          "id": "k67",
+          "type": "tangent",
+          "a": "c60",
+          "b": "c71"
+        },
+        {
+          "id": "k68",
+          "type": "tangent",
+          "a": "c53",
+          "b": "c71"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k11",
+          "type": "length",
+          "line": "c54",
+          "value": "d7"
+        },
+        {
+          "id": "k14",
+          "type": "length",
+          "line": "c50",
+          "value": "d9",
+          "text": [
+            92.53527912903246,
+            45.6050199715073
+          ]
+        },
+        {
+          "id": "k15",
+          "type": "point_line_distance",
+          "point": "p3",
+          "line": "c48",
+          "value": "d10",
+          "text": [
+            87.95437486675912,
+            48.43153536737809
+          ]
+        },
+        {
+          "id": "k16",
+          "type": "point_line_distance",
+          "point": "p2",
+          "line": "c56",
+          "value": "FT_r_exit",
+          "text": [
+            109.1612982658396,
+            25.689201656949514
+          ]
+        },
+        {
+          "id": "k17",
+          "type": "angle",
+          "a": "c48",
+          "b": "c47",
+          "value": "FT_OL_div_angle"
+        },
+        {
+          "id": "k21",
+          "type": "point_line_distance",
+          "point": "p12",
+          "line": "c59",
+          "value": "d3",
+          "text": [
+            -4.131863043877836,
+            59.2117603647486
+          ]
+        },
+        {
+          "id": "k22",
+          "type": "vertical_distance",
+          "a": "p13",
+          "b": "p14",
+          "value": "Dome_OL_h",
+          "text": [
+            -9.379455235317444,
+            57.85443936928341
+          ]
+        },
+        {
+          "id": "k23",
+          "type": "angle",
+          "a": "c47",
+          "b": "c59",
+          "value": "d28",
+          "text": [
+            15.290669672909127,
+            72.4227019793184
+          ]
+        },
+        {
+          "id": "k27",
+          "type": "angle",
+          "a": "c62",
+          "b": "c63",
+          "value": "Dome_IL_angle",
+          "text": [
+            8.738112087259083,
+            24.173623437902197
+          ]
+        },
+        {
+          "id": "k29",
+          "type": "point_line_distance",
+          "point": "p17",
+          "line": "c62",
+          "value": "d44",
+          "text": [
+            -3.724316203186838,
+            38.050954936226056
+          ]
+        },
+        {
+          "id": "k31",
+          "type": "vertical_distance",
+          "a": "p19",
+          "b": "p18",
+          "value": "Dome_IL_h",
+          "text": [
+            -8.626364454067819,
+            39.52779289467666
+          ]
+        },
+        {
+          "id": "k32",
+          "type": "point_line_distance",
+          "point": "p12",
+          "line": "c46",
+          "value": "d8",
+          "text": [
+            7.605427633203811,
+            56.161098911233985
+          ]
+        },
+        {
+          "id": "k33",
+          "type": "horizontal_distance",
+          "a": "p1",
+          "b": "p13",
+          "value": "FT_l",
+          "text": [
+            44.382806455594576,
+            82.06047615888514
+          ]
+        },
+        {
+          "id": "k34",
+          "type": "point_line_distance",
+          "point": "p11",
+          "line": "c47",
+          "value": "d47"
+        },
+        {
+          "id": "k39",
+          "type": "radius",
+          "curve": "c65",
+          "value": "d48",
+          "text": [
+            49.895113579494726,
+            52.04058129720052
+          ]
+        },
+        {
+          "id": "k41",
+          "type": "point_line_distance",
+          "point": "p14",
+          "line": "c56",
+          "value": "FT_r_OL",
+          "text": [
+            -28.678810811730045,
+            31.539215338564894
+          ]
+        },
+        {
+          "id": "k42",
+          "type": "point_line_distance",
+          "point": "p19",
+          "line": "c56",
+          "value": "FT_r_IL",
+          "text": [
+            -12.45907535831617,
+            19.110046978672152
+          ]
+        },
+        {
+          "id": "k45",
+          "type": "radius",
+          "curve": "c66",
+          "value": "d51",
+          "text": [
+            86.492384144757,
+            62.56411234673202
+          ]
+        },
+        {
+          "id": "k51",
+          "type": "distance",
+          "a": "p3",
+          "b": "p2",
+          "value": "d52",
+          "text": [
+            101.8920197498461,
+            59.250266710193856
+          ]
+        },
+        {
+          "id": "k56",
+          "type": "radius",
+          "curve": "c68",
+          "value": "d53"
+        },
+        {
+          "id": "k59",
+          "type": "radius",
+          "curve": "c69",
+          "value": "d54",
+          "text": [
+            15.329379870257624,
+            40.81882103191575
+          ]
+        },
+        {
+          "id": "k64",
+          "type": "radius",
+          "curve": "c70",
+          "value": "d55",
+          "text": [
+            4.761590685012219,
+            61.073180912655815
+          ]
+        },
+        {
+          "id": "k69",
+          "type": "radius",
+          "curve": "c71",
+          "value": "d56",
+          "text": [
+            7.838456356378625,
+            40.25807973221153
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F2",
+      "name": "FT_Body",
+      "type": "revolve",
+      "profiles": [
+        {
+          "sketch": "F1",
+          "region": "r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]}"
+        }
+      ],
+      "axis": "x",
+      "extent": {
+        "type": "symmetric",
+        "angle": "d156"
+      },
+      "operation": "new_body"
+    },
+    {
+      "uid": "F3",
+      "name": "ANN",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            -2.3399184464896532e-15,
+            33.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            -2.6770682257370543e-15,
+            63.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            4.9999999999999964,
+            68.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            42.21023553303054,
+            68.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            89.9999999999995,
+            29.00000000000015
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            89.9999999999995,
+            28.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p7",
+          "type": "point",
+          "at": [
+            89.99999999999999,
+            53.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p8",
+          "type": "point",
+          "at": [
+            89.99999999999972,
+            52.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p9",
+          "type": "point",
+          "at": [
+            86.94744111674231,
+            53.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p10",
+          "type": "point",
+          "at": [
+            89.99999999999999,
+            53.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p11",
+          "type": "point",
+          "at": [
+            -21.000000000000004,
+            74.00000000001249
+          ]
+        },
+        {
+          "id": "p12",
+          "type": "point",
+          "at": [
+            69.7512886940138,
+            74.00000000001249
+          ]
+        },
+        {
+          "id": "p13",
+          "type": "point",
+          "at": [
+            -21.000000000000004,
+            68.00000000001249
+          ]
+        },
+        {
+          "id": "p14",
+          "type": "point",
+          "at": [
+            -7.000000000000003,
+            68.00000000001249
+          ]
+        },
+        {
+          "id": "p15",
+          "type": "point",
+          "at": [
+            -7.000000000000003,
+            67.00000000001249
+          ]
+        },
+        {
+          "id": "p16",
+          "type": "point",
+          "at": [
+            -18.800000000000004,
+            67.00000000001249
+          ]
+        },
+        {
+          "id": "p17",
+          "type": "point",
+          "at": [
+            85.99999999999743,
+            29.00000000000015
+          ]
+        },
+        {
+          "id": "p18",
+          "type": "point",
+          "at": [
+            85.99999999999747,
+            29.500000000000153
+          ]
+        },
+        {
+          "id": "p19",
+          "type": "point",
+          "at": [
+            88.59807621138043,
+            31.000000000017263
+          ]
+        },
+        {
+          "id": "p20",
+          "type": "point",
+          "at": [
+            109.99999999999984,
+            31.000000000017263
+          ]
+        },
+        {
+          "id": "p21",
+          "type": "point",
+          "at": [
+            109.99999999999984,
+            50.0000000000182
+          ]
+        },
+        {
+          "id": "p22",
+          "type": "point",
+          "at": [
+            88.5980762113215,
+            50.0000000000182
+          ]
+        },
+        {
+          "id": "p23",
+          "type": "point",
+          "at": [
+            85.9999999999997,
+            51.5
+          ]
+        },
+        {
+          "id": "p24",
+          "type": "point",
+          "at": [
+            85.99999999999972,
+            52.0
+          ]
+        },
+        {
+          "id": "p25",
+          "type": "point",
+          "at": [
+            93.99999999999972,
+            52.0
+          ]
+        },
+        {
+          "id": "p26",
+          "type": "point",
+          "at": [
+            93.99999999999972,
+            60.0
+          ]
+        },
+        {
+          "id": "p27",
+          "type": "point",
+          "at": [
+            -100.0,
+            9.056110719226593e-12
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p28",
+          "type": "point",
+          "at": [
+            100.0,
+            1.775916105395134e-11
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p29",
+          "type": "point",
+          "at": [
+            -18.800000000000004,
+            24.00000000001259
+          ]
+        },
+        {
+          "id": "p30",
+          "type": "point",
+          "at": [
+            -8.800000000000438,
+            14.000000000013024
+          ]
+        },
+        {
+          "id": "p31",
+          "type": "point",
+          "at": [
+            -18.800000000000004,
+            24.00000000001259
+          ]
+        },
+        {
+          "id": "p32",
+          "type": "point",
+          "at": [
+            -8.800000000000438,
+            14.000000000013024
+          ]
+        },
+        {
+          "id": "p33",
+          "type": "point",
+          "at": [
+            -18.800000000000004,
+            51.5
+          ]
+        },
+        {
+          "id": "p34",
+          "type": "point",
+          "at": [
+            -14.800000000000004,
+            51.5
+          ]
+        },
+        {
+          "id": "p35",
+          "type": "point",
+          "at": [
+            -14.800000000000004,
+            44.5
+          ]
+        },
+        {
+          "id": "p36",
+          "type": "point",
+          "at": [
+            -18.800000000000004,
+            44.5
+          ]
+        },
+        {
+          "id": "p37",
+          "type": "point",
+          "at": [
+            -18.800000000000004,
+            51.5
+          ]
+        },
+        {
+          "id": "p38",
+          "type": "point",
+          "at": [
+            -18.800000000000004,
+            44.5
+          ]
+        },
+        {
+          "id": "p39",
+          "type": "point",
+          "at": [
+            -2.508493336114841e-15,
+            48.0
+          ]
+        },
+        {
+          "id": "p40",
+          "type": "point",
+          "at": [
+            -9.999993558678623,
+            48.0
+          ]
+        },
+        {
+          "id": "p41",
+          "type": "point",
+          "at": [
+            93.9999999999995,
+            29.00000000000015
+          ]
+        },
+        {
+          "id": "p42",
+          "type": "point",
+          "at": [
+            93.9999999999995,
+            14.000000000013024
+          ]
+        },
+        {
+          "id": "p43",
+          "type": "point",
+          "at": [
+            93.9999999999995,
+            29.00000000000015
+          ]
+        },
+        {
+          "id": "p44",
+          "type": "point",
+          "at": [
+            93.9999999999995,
+            14.000000000013024
+          ]
+        },
+        {
+          "id": "p45",
+          "type": "point",
+          "at": [
+            89.9999999999995,
+            28.500000000000075
+          ]
+        },
+        {
+          "id": "p46",
+          "type": "point",
+          "at": [
+            89.99999999999984,
+            52.5
+          ]
+        },
+        {
+          "id": "c47",
+          "type": "line",
+          "start": "p1",
+          "end": "p2",
+          "fixed": true
+        },
+        {
+          "id": "c48",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        },
+        {
+          "id": "c49",
+          "type": "line",
+          "start": "p5",
+          "end": "p6",
+          "fixed": true
+        },
+        {
+          "id": "c50",
+          "type": "line",
+          "start": "p7",
+          "end": "p8",
+          "fixed": true
+        },
+        {
+          "id": "c51",
+          "type": "line",
+          "start": "p9",
+          "end": "p10",
+          "fixed": true
+        },
+        {
+          "id": "c52",
+          "type": "line",
+          "start": "p11",
+          "end": "p13"
+        },
+        {
+          "id": "c53",
+          "type": "line",
+          "start": "p13",
+          "end": "p14"
+        },
+        {
+          "id": "c54",
+          "type": "line",
+          "start": "p14",
+          "end": "p15"
+        },
+        {
+          "id": "c55",
+          "type": "line",
+          "start": "p15",
+          "end": "p16"
+        },
+        {
+          "id": "c56",
+          "type": "line",
+          "start": "p16",
+          "end": "p37"
+        },
+        {
+          "id": "c57",
+          "type": "line",
+          "start": "p32",
+          "end": "p44"
+        },
+        {
+          "id": "c58",
+          "type": "line",
+          "start": "p43",
+          "end": "p17"
+        },
+        {
+          "id": "c59",
+          "type": "line",
+          "start": "p17",
+          "end": "p18"
+        },
+        {
+          "id": "c60",
+          "type": "line",
+          "start": "p18",
+          "end": "p19"
+        },
+        {
+          "id": "c61",
+          "type": "line",
+          "start": "p19",
+          "end": "p20"
+        },
+        {
+          "id": "c62",
+          "type": "line",
+          "start": "p20",
+          "end": "p21"
+        },
+        {
+          "id": "c63",
+          "type": "line",
+          "start": "p21",
+          "end": "p22"
+        },
+        {
+          "id": "c64",
+          "type": "line",
+          "start": "p22",
+          "end": "p23"
+        },
+        {
+          "id": "c65",
+          "type": "line",
+          "start": "p23",
+          "end": "p24"
+        },
+        {
+          "id": "c66",
+          "type": "line",
+          "start": "p24",
+          "end": "p25"
+        },
+        {
+          "id": "c67",
+          "type": "line",
+          "start": "p25",
+          "end": "p26"
+        },
+        {
+          "id": "c68",
+          "type": "line",
+          "start": "p26",
+          "end": "p12"
+        },
+        {
+          "id": "c69",
+          "type": "line",
+          "start": "p11",
+          "end": "p12"
+        },
+        {
+          "id": "c70",
+          "type": "line",
+          "start": "p27",
+          "end": "p28",
+          "construction": true,
+          "fixed": true
+        },
+        {
+          "id": "c71",
+          "type": "line",
+          "start": "p29",
+          "end": "p30"
+        },
+        {
+          "id": "c72",
+          "type": "line",
+          "start": "p33",
+          "end": "p34"
+        },
+        {
+          "id": "c73",
+          "type": "line",
+          "start": "p34",
+          "end": "p35"
+        },
+        {
+          "id": "c74",
+          "type": "line",
+          "start": "p35",
+          "end": "p36"
+        },
+        {
+          "id": "c75",
+          "type": "line",
+          "start": "p38",
+          "end": "p31"
+        },
+        {
+          "id": "c76",
+          "type": "line",
+          "start": "p39",
+          "end": "p40",
+          "construction": true
+        },
+        {
+          "id": "c77",
+          "type": "line",
+          "start": "p41",
+          "end": "p42"
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c52"
+        },
+        {
+          "id": "k2",
+          "type": "horizontal",
+          "line": "c53"
+        },
+        {
+          "id": "k3",
+          "type": "vertical",
+          "line": "c54"
+        },
+        {
+          "id": "k4",
+          "type": "horizontal",
+          "line": "c55"
+        },
+        {
+          "id": "k5",
+          "type": "vertical",
+          "line": "c56"
+        },
+        {
+          "id": "k6",
+          "type": "horizontal",
+          "line": "c57"
+        },
+        {
+          "id": "k9",
+          "type": "horizontal",
+          "line": "c58"
+        },
+        {
+          "id": "k10",
+          "type": "vertical",
+          "line": "c59"
+        },
+        {
+          "id": "k11",
+          "type": "horizontal",
+          "line": "c61"
+        },
+        {
+          "id": "k12",
+          "type": "vertical",
+          "line": "c62"
+        },
+        {
+          "id": "k13",
+          "type": "horizontal",
+          "line": "c63"
+        },
+        {
+          "id": "k14",
+          "type": "vertical",
+          "line": "c65"
+        },
+        {
+          "id": "k15",
+          "type": "horizontal",
+          "line": "c66"
+        },
+        {
+          "id": "k16",
+          "type": "vertical",
+          "line": "c67"
+        },
+        {
+          "id": "k17",
+          "type": "horizontal",
+          "line": "c69"
+        },
+        {
+          "id": "k26",
+          "type": "collinear",
+          "a": "c59",
+          "b": "c65"
+        },
+        {
+          "id": "k32",
+          "type": "coincident",
+          "point": "p31",
+          "entity": "p29"
+        },
+        {
+          "id": "k33",
+          "type": "coincident",
+          "point": "p32",
+          "entity": "p30"
+        },
+        {
+          "id": "k34",
+          "type": "horizontal",
+          "line": "c72"
+        },
+        {
+          "id": "k35",
+          "type": "vertical",
+          "line": "c73"
+        },
+        {
+          "id": "k36",
+          "type": "coincident",
+          "point": "p36",
+          "entity": "c75"
+        },
+        {
+          "id": "k37",
+          "type": "horizontal",
+          "line": "c74"
+        },
+        {
+          "id": "k38",
+          "type": "coincident",
+          "point": "p37",
+          "entity": "p33"
+        },
+        {
+          "id": "k39",
+          "type": "coincident",
+          "point": "p38",
+          "entity": "p36"
+        },
+        {
+          "id": "k40",
+          "type": "collinear",
+          "a": "c56",
+          "b": "c75"
+        },
+        {
+          "id": "k43",
+          "type": "midpoint",
+          "point": "p39",
+          "curve": "c47"
+        },
+        {
+          "id": "k44",
+          "type": "horizontal",
+          "line": "c76"
+        },
+        {
+          "id": "k49",
+          "type": "vertical",
+          "line": "c77"
+        },
+        {
+          "id": "k50",
+          "type": "coincident",
+          "point": "p43",
+          "entity": "p41"
+        },
+        {
+          "id": "k51",
+          "type": "coincident",
+          "point": "p44",
+          "entity": "p42"
+        },
+        {
+          "id": "k52",
+          "type": "midpoint",
+          "point": "p45",
+          "curve": "c49"
+        },
+        {
+          "id": "k54",
+          "type": "midpoint",
+          "point": "p46",
+          "curve": "c50"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k7",
+          "type": "length",
+          "line": "c53",
+          "value": "d12",
+          "text": [
+            -13.384974455890198,
+            76.30070743384427
+          ]
+        },
+        {
+          "id": "k8",
+          "type": "horizontal_distance",
+          "a": "p2",
+          "b": "p14",
+          "value": "Diff_ExittoDome_l",
+          "text": [
+            9.85353201441351,
+            76.37243121924644
+          ]
+        },
+        {
+          "id": "k18",
+          "type": "vertical_distance",
+          "a": "p17",
+          "b": "p5",
+          "value": "d4",
+          "text": [
+            80.83090183629832,
+            32.07459503189639
+          ]
+        },
+        {
+          "id": "k19",
+          "type": "distance",
+          "a": "p18",
+          "b": "p17",
+          "value": "d14",
+          "text": [
+            84.3497300331287,
+            32.11087161124516
+          ]
+        },
+        {
+          "id": "k20",
+          "type": "angle",
+          "a": "c61",
+          "b": "c60",
+          "value": "d15",
+          "text": [
+            94.37160147652904,
+            33.12742018144036
+          ]
+        },
+        {
+          "id": "k21",
+          "type": "point_line_distance",
+          "point": "p11",
+          "line": "c70",
+          "value": "Diff_r_tip",
+          "text": [
+            -42.345596904926985,
+            37.6280738478028
+          ]
+        },
+        {
+          "id": "k22",
+          "type": "angle",
+          "a": "c64",
+          "b": "c63",
+          "value": "d17",
+          "text": [
+            94.73318776686963,
+            47.89219370368145
+          ]
+        },
+        {
+          "id": "k23",
+          "type": "distance",
+          "a": "p23",
+          "b": "p24",
+          "value": "d18",
+          "text": [
+            84.76883021776797,
+            47.42037614525651
+          ]
+        },
+        {
+          "id": "k24",
+          "type": "vertical_distance",
+          "a": "p24",
+          "b": "p8",
+          "value": "d19",
+          "text": [
+            83.17953894632309,
+            49.97366376167615
+          ]
+        },
+        {
+          "id": "k25",
+          "type": "horizontal_distance",
+          "a": "p24",
+          "b": "p8",
+          "value": "d20",
+          "text": [
+            87.64859054382136,
+            55.16911094927734
+          ]
+        },
+        {
+          "id": "k27",
+          "type": "point_line_distance",
+          "point": "p21",
+          "line": "c70",
+          "value": "NGV_r_tip",
+          "text": [
+            132.9122563187304,
+            24.992066439041828
+          ]
+        },
+        {
+          "id": "k28",
+          "type": "point_line_distance",
+          "point": "p19",
+          "line": "c70",
+          "value": "NGV_r_hub",
+          "text": [
+            118.20977685860268,
+            13.514646989522767
+          ]
+        },
+        {
+          "id": "k29",
+          "type": "length",
+          "line": "c54",
+          "value": "d23",
+          "text": [
+            -4.6346726368252185,
+            70.77797595787703
+          ]
+        },
+        {
+          "id": "k30",
+          "type": "point_line_distance",
+          "point": "p13",
+          "line": "c70",
+          "value": "Diff_r_hub",
+          "text": [
+            -33.1880864321568,
+            29.850462213395236
+          ]
+        },
+        {
+          "id": "k31",
+          "type": "length",
+          "line": "c55",
+          "value": "Diff_BWtoExit_l",
+          "text": [
+            -12.165670104053277,
+            63.677321203062
+          ]
+        },
+        {
+          "id": "k41",
+          "type": "angle",
+          "a": "c71",
+          "b": "c57",
+          "value": "d95"
+        },
+        {
+          "id": "k42",
+          "type": "point_line_distance",
+          "point": "p30",
+          "line": "c70",
+          "value": "ST_r",
+          "text": [
+            -14.496729439790222,
+            7.395744752766937
+          ]
+        },
+        {
+          "id": "k45",
+          "type": "vertical_distance",
+          "a": "p34",
+          "b": "p40",
+          "value": "d97",
+          "text": [
+            -23.779685261502472,
+            55.19042269969086
+          ]
+        },
+        {
+          "id": "k46",
+          "type": "point_line_distance",
+          "point": "p35",
+          "line": "c76",
+          "value": "d98",
+          "text": [
+            -23.905130610444537,
+            38.50619129039721
+          ]
+        },
+        {
+          "id": "k47",
+          "type": "length",
+          "line": "c72",
+          "value": "d99",
+          "text": [
+            -8.60079803951352,
+            56.19398549122731
+          ]
+        },
+        {
+          "id": "k48",
+          "type": "point_line_distance",
+          "point": "p29",
+          "line": "c70",
+          "value": "d100",
+          "text": [
+            -25.661365495633333,
+            13.04078545515953
+          ]
+        },
+        {
+          "id": "k53",
+          "type": "point_line_distance",
+          "point": "p45",
+          "line": "c77",
+          "value": "d101",
+          "text": [
+            98.97916757000252,
+            26.371009843786567
+          ]
+        },
+        {
+          "id": "k55",
+          "type": "point_line_distance",
+          "point": "p46",
+          "line": "c62",
+          "value": "d102",
+          "text": [
+            102.61082886771338,
+            64.37317694728026
+          ]
+        },
+        {
+          "id": "k56",
+          "type": "length",
+          "line": "c67",
+          "value": "d103"
+        },
+        {
+          "id": "k57",
+          "type": "angle",
+          "a": "c68",
+          "b": "c69",
+          "reverse_b": true,
+          "value": "d104"
+        },
+        {
+          "id": "k58",
+          "type": "point_line_distance",
+          "point": "p25",
+          "line": "c50",
+          "value": "d105"
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c46",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p1",
+            "p2",
+            "c47"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c47",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p3",
+            "p4",
+            "c48"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c54",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p5",
+            "p6",
+            "c49"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c50",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p7",
+            "p8",
+            "c50"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c49",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p9",
+            "p10",
+            "c51"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F4",
+      "name": "IL1",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            19.99999999999517,
+            29.000000000000174
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            20.000000000095802,
+            22.05041674788697
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            7.071067811857651,
+            29.00000000000018
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            89.99999999880954,
+            29.000000000000135
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            -4.830329574912188e-12,
+            32.999999999999936
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            -5.556128903191653e-12,
+            63.00000000000876
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c7",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c8",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        },
+        {
+          "id": "c9",
+          "type": "line",
+          "start": "p5",
+          "end": "p6",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c7"
+        },
+        {
+          "id": "k2",
+          "type": "coincident",
+          "point": "p1",
+          "entity": "c8"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k3",
+          "type": "horizontal_distance",
+          "a": "p1",
+          "b": "p5",
+          "value": "d58"
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c61",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p3",
+            "p4",
+            "c8"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c46",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p5",
+            "p6",
+            "c9"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F5",
+      "name": "OL1",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            19.999999999994444,
+            68.00000000002493
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            19.99999999974851,
+            61.800000000000004
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            4.999999999980033,
+            68.00000000001617
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            42.210235532698775,
+            68.00000000003787
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            -4.830329574912188e-12,
+            32.999999999999936
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            -5.556128903191653e-12,
+            63.00000000000876
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c7",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c8",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        },
+        {
+          "id": "c9",
+          "type": "line",
+          "start": "p5",
+          "end": "p6",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c7"
+        },
+        {
+          "id": "k2",
+          "type": "coincident",
+          "point": "p1",
+          "entity": "c8"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k3",
+          "type": "horizontal_distance",
+          "a": "p1",
+          "b": "p6",
+          "value": "d57"
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c47",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p3",
+            "p4",
+            "c8"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c46",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p5",
+            "p6",
+            "c9"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F6",
+      "name": "OL1 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F5",
+        "curves": [
+          "c7"
+        ]
+      },
+      "size": "d159",
+      "operation": "cut"
+    },
+    {
+      "uid": "F7",
+      "name": "OL1 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F6"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d160",
+      "angle": "d35"
+    },
+    {
+      "uid": "F8",
+      "name": "IL1 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F4",
+        "curves": [
+          "c7"
+        ]
+      },
+      "size": "d33",
+      "operation": "cut"
+    },
+    {
+      "uid": "F9",
+      "name": "IL1 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F8"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d2",
+      "angle": "d31"
+    },
+    {
+      "uid": "F10",
+      "name": "Plane_360/64",
+      "type": "construction_plane",
+      "definition": {
+        "type": "angle",
+        "line": {
+          "direction": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "angle": "d29",
+        "plane": "xy"
+      }
+    },
+    {
+      "uid": "F11",
+      "name": "OL2",
+      "type": "sketch",
+      "plane": "F10",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            37.999999999994316,
+            70.49661173391291
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            37.999999999644956,
+            61.0
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -100.0,
+            0.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            100.0,
+            0.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            -4.830329574912188e-12,
+            32.84109598018244
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            -5.556128903191653e-12,
+            62.69663778035712
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c7",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c8",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "construction": true,
+          "fixed": true
+        },
+        {
+          "id": "c9",
+          "type": "line",
+          "start": "p5",
+          "end": "p6",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c7"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c9",
+          "value": "d32"
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c46",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p5",
+            "p6",
+            "c9"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F12",
+      "name": "OL2 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F11",
+        "curves": [
+          "c7"
+        ]
+      },
+      "size": "d34",
+      "operation": "cut"
+    },
+    {
+      "uid": "F13",
+      "name": "OL2 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F12"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d6",
+      "angle": "d26"
+    },
+    {
+      "uid": "F14",
+      "name": "Plane_360/32",
+      "type": "construction_plane",
+      "definition": {
+        "type": "angle",
+        "line": {
+          "direction": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "angle": "d36",
+        "plane": "xy"
+      }
+    },
+    {
+      "uid": "F15",
+      "name": "IL2",
+      "type": "sketch",
+      "plane": "F14",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            38.00000000000575,
+            32.36591425330669
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            37.99999999971247,
+            19.99152839353843
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -4.830329574912188e-12,
+            32.36591425330654
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -5.556128903191653e-12,
+            61.78947266541211
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            90.0,
+            27.461987851290452
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            -1.207758276642132e-107,
+            27.461987851290452
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c7",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c8",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        },
+        {
+          "id": "c9",
+          "type": "line",
+          "start": "p5",
+          "end": "p6",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c7"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c8",
+          "value": "d37"
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c46",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p3",
+            "p4",
+            "c8"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F16",
+      "name": "IL2 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F15",
+        "curves": [
+          "c7"
+        ]
+      },
+      "size": "d38",
+      "operation": "cut"
+    },
+    {
+      "uid": "F17",
+      "name": "IL2 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F16"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d39",
+      "angle": "d40"
+    },
+    {
+      "uid": "F18",
+      "name": "Plane_360/128",
+      "type": "construction_plane",
+      "definition": {
+        "type": "angle",
+        "line": {
+          "direction": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "angle": "d41",
+        "plane": "xy"
+      }
+    },
+    {
+      "uid": "F19",
+      "name": "OL3",
+      "type": "sketch",
+      "plane": "F18",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            4.999999999980033,
+            67.91809102196788
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            42.210235532698775,
+            67.91809102198955
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            45.99999999993599,
+            72.63082162484172
+          ]
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            45.99999999993599,
+            52.78253727951952
+          ]
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            -4.830329574912188e-12,
+            32.960250054770626
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            -5.556128903191653e-12,
+            62.924113740934615
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c7",
+          "type": "line",
+          "start": "p1",
+          "end": "p2",
+          "fixed": true
+        },
+        {
+          "id": "c8",
+          "type": "line",
+          "start": "p3",
+          "end": "p4"
+        },
+        {
+          "id": "c9",
+          "type": "line",
+          "start": "p5",
+          "end": "p6",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c8"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p3",
+          "line": "c9",
+          "value": "d42"
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c47",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p1",
+            "p2",
+            "c7"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c46",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p5",
+            "p6",
+            "c9"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F20",
+      "name": "OL3 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F19",
+        "curves": [
+          "c8"
+        ]
+      },
+      "size": "d59",
+      "operation": "cut"
+    },
+    {
+      "uid": "F21",
+      "name": "OL3 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F20"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d60",
+      "angle": "d61"
+    },
+    {
+      "uid": "F22",
+      "name": "IL3",
+      "type": "sketch",
+      "plane": "F10",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            46.00000000000686,
+            33.800000000000004
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            46.00000000000719,
+            21.0
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -9.569465017716306e-12,
+            60.28724115123754
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -4.830329574895679e-12,
+            31.579031079062833
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c6",
+          "value": "d62"
+        }
+      ],
+      "projections": [
+        {
+          "source": "E{F2:side(c46[c62,c59])|F2:start(r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]})#0#0}",
+          "body": "F2.b0",
+          "entities": [
+            "p3",
+            "p4",
+            "c6"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F23",
+      "name": "IL3 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F22",
+        "curves": [
+          "c5"
+        ]
+      },
+      "size": "d63",
+      "operation": "cut"
+    },
+    {
+      "uid": "F24",
+      "name": "IL3 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F23"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d64",
+      "angle": "d65"
+    },
+    {
+      "uid": "F25",
+      "name": "OL4",
+      "type": "sketch",
+      "plane": "F14",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            56.99999999977396,
+            73.0
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            56.999999999626375,
+            54.5
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -9.569465017715905e-12,
+            61.7894726655121
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -4.8303295748960804e-12,
+            32.36591425320654
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c6",
+          "value": "d66"
+        }
+      ],
+      "projections": [
+        {
+          "source": "E{F2:side(c46[c62,c59])|F2:start(r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]})#0#0}",
+          "body": "F2.b0",
+          "entities": [
+            "p3",
+            "p4",
+            "c6"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F26",
+      "name": "OL4 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F25",
+        "curves": [
+          "c5"
+        ]
+      },
+      "size": "d67",
+      "operation": "cut"
+    },
+    {
+      "uid": "F27",
+      "name": "OL4 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F26"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d68",
+      "angle": "d69"
+    },
+    {
+      "uid": "F28",
+      "name": "IL4",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            59.000000000006594,
+            33.4
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            59.00000000000668,
+            21.6
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -9.569465017716897e-12,
+            58.20441054831915
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -4.8303295748950885e-12,
+            30.488024572772403
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c6",
+          "value": "d70"
+        }
+      ],
+      "projections": [
+        {
+          "source": "E{F2:side(c46[c62,c59])|F2:start(r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]})#0#0}",
+          "body": "F2.b0",
+          "entities": [
+            "p3",
+            "p4",
+            "c6"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F29",
+      "name": "IL4 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F28",
+        "curves": [
+          "c5"
+        ]
+      },
+      "size": "d71",
+      "operation": "cut"
+    },
+    {
+      "uid": "F30",
+      "name": "IL4 Pattern",
+      "suppressed": true,
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F29"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d72",
+      "angle": "d73"
+    },
+    {
+      "uid": "F31",
+      "name": "OL5",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            61.000000000014225,
+            69.5
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            61.000000000014396,
+            48.5
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -9.569465017716897e-12,
+            58.20441054831915
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -4.8303295748950885e-12,
+            30.488024572772403
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c6",
+          "value": "d74"
+        }
+      ],
+      "projections": [
+        {
+          "source": "E{F2:side(c46[c62,c59])|F2:start(r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]})#0#0}",
+          "body": "F2.b0",
+          "entities": [
+            "p3",
+            "p4",
+            "c6"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F32",
+      "name": "OL5 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F31",
+        "curves": [
+          "c5"
+        ]
+      },
+      "size": "d75",
+      "operation": "cut"
+    },
+    {
+      "uid": "F33",
+      "name": "OL5 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F32"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d76",
+      "angle": "d77"
+    },
+    {
+      "uid": "F34",
+      "name": "IL5",
+      "type": "sketch",
+      "plane": "F14",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            67.99999999952651,
+            34.0
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            67.99999999923133,
+            22.5
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -9.569465017715905e-12,
+            61.7894726655121
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -4.8303295748960804e-12,
+            32.36591425320654
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c6",
+          "value": "d78"
+        }
+      ],
+      "projections": [
+        {
+          "source": "E{F2:side(c46[c62,c59])|F2:start(r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]})#0#0}",
+          "body": "F2.b0",
+          "entities": [
+            "p3",
+            "p4",
+            "c6"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F35",
+      "name": "IL5 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F34",
+        "curves": [
+          "c5"
+        ]
+      },
+      "size": "d79",
+      "operation": "cut"
+    },
+    {
+      "uid": "F36",
+      "name": "IL5 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F35"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d80",
+      "angle": "d81"
+    },
+    {
+      "uid": "F37",
+      "name": "OL6",
+      "type": "sketch",
+      "plane": "F18",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            68.00000000001289,
+            64.5
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            68.00000000001303,
+            43.0
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -9.569465017716576e-12,
+            59.31727610663855
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -4.83032957489541e-12,
+            31.070954150939624
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c6",
+          "value": "d82"
+        }
+      ],
+      "projections": [
+        {
+          "source": "E{F2:side(c46[c62,c59])|F2:start(r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]})#0#0}",
+          "body": "F2.b0",
+          "entities": [
+            "p3",
+            "p4",
+            "c6"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F38",
+      "name": "OL6 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F37",
+        "curves": [
+          "c5"
+        ]
+      },
+      "size": "d83",
+      "operation": "cut"
+    },
+    {
+      "uid": "F39",
+      "name": "OL6 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F38"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d84",
+      "angle": "d85"
+    },
+    {
+      "uid": "F40",
+      "name": "IL6",
+      "type": "sketch",
+      "plane": "F10",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            78.000000000006,
+            33.6
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            78.00000000000583,
+            22.6
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -9.569465017716306e-12,
+            60.28724115123754
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -4.830329574895679e-12,
+            31.579031079062833
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c6",
+          "value": "d86"
+        }
+      ],
+      "projections": [
+        {
+          "source": "E{F2:side(c46[c62,c59])|F2:start(r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]})#0#0}",
+          "body": "F2.b0",
+          "entities": [
+            "p3",
+            "p4",
+            "c6"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F41",
+      "name": "IL6 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F40",
+        "curves": [
+          "c5"
+        ]
+      },
+      "size": "d87",
+      "operation": "cut"
+    },
+    {
+      "uid": "F42",
+      "name": "IL6 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F41"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d88",
+      "angle": "d89"
+    },
+    {
+      "uid": "F43",
+      "name": "OL7",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            75.00000000097108,
+            60.0
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            75.00000000156145,
+            43.5
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -9.569465017716897e-12,
+            58.20441054831915
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -4.8303295748950885e-12,
+            30.488024572772403
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4",
+          "fixed": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k2",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c6",
+          "value": "d90"
+        }
+      ],
+      "projections": [
+        {
+          "source": "E{F2:side(c46[c62,c59])|F2:start(r{c46[c62,c59],c47[c59,c65],c48[c65,c66],c49[c66,c50],c50[c49,c51],c51[c50,c67],c52[c67,c64],c53[c70,c71],c54[c61,c63],c57[c68,c64],c58[c70,c68],c59[c46,c47],c60[c71,c69],c61[c69,c54],c62[c63,c46],c63[c54,c62],c64[c52,c57],c65[c48,c47],c66[c48,c49],c67[c52,c51],c68[c57,c58],c69[c60,c61],c70[c58,c53],c71[c53,c60]})#0#0}",
+          "body": "F2.b0",
+          "entities": [
+            "p3",
+            "p4",
+            "c6"
+          ],
+          "by_geometry": true
+        }
+      ]
+    },
+    {
+      "uid": "F44",
+      "name": "OL7 Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F43",
+        "curves": [
+          "c5"
+        ]
+      },
+      "size": "d91",
+      "operation": "cut"
+    },
+    {
+      "uid": "F45",
+      "name": "OL7 Pattern",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F44"
+        ]
+      },
+      "axis": {
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "quantity": "d92",
+      "angle": "d93"
+    },
+    {
+      "uid": "F46",
+      "name": "SW",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            -5.556128903191653e-12,
+            63.00000000000876
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            -5.554291932992932e-12,
+            32.999999999999936
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -5.1932292390519205e-12,
+            48.00000000000435
+          ]
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            16.8,
+            48.00000000000435
+          ]
+        },
+        {
+          "id": "c5",
+          "type": "line",
+          "start": "p1",
+          "end": "p2",
+          "construction": true
+        },
+        {
+          "id": "c6",
+          "type": "line",
+          "start": "p3",
+          "end": "p4"
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "vertical",
+          "line": "c5"
+        },
+        {
+          "id": "k2",
+          "type": "horizontal",
+          "line": "c6"
+        }
+      ]
+    },
+    {
+      "uid": "F47",
+      "name": "SW Hole",
+      "type": "pipe",
+      "path": {
+        "sketch": "F46",
+        "curves": [
+          "c6"
+        ]
+      },
+      "size": "d94",
+      "operation": "cut"
+    },
+    {
+      "uid": "F48",
+      "name": "SW_CenterLine",
+      "visible": true,
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            -14.800000000002552,
+            48.00000000000435
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            0.9999999999945413,
+            48.00000000000435
+          ]
+        },
+        {
+          "id": "c3",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "horizontal",
+          "line": "c3"
+        }
+      ]
+    },
+    {
+      "uid": "F49",
+      "name": "SW_Hub",
+      "visible": true,
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            -17.799999999989797,
+            50.00000000000435
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            0.9999999999945413,
+            52.60000000000435
+          ]
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            0.9999999999945413,
+            48.00000000000435
+          ]
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            -17.799999999989794,
+            48.00000000000435
+          ]
+        },
+        {
+          "id": "p8",
+          "type": "point",
+          "at": [
+            -14.800000000002552,
+            48.00000000000435
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p9",
+          "type": "point",
+          "at": [
+            0.9999999999945413,
+            48.00000000000435
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p10",
+          "type": "point",
+          "at": [
+            -4.099999999989934,
+            48.55211124758871
+          ]
+        },
+        {
+          "id": "p11",
+          "type": "point",
+          "at": [
+            -4.099999999989937,
+            52.60000000000435
+          ]
+        },
+        {
+          "id": "p14",
+          "type": "point",
+          "at": [
+            -13.528427124736142,
+            50.00000000000435
+          ]
+        },
+        {
+          "id": "p15",
+          "type": "point",
+          "at": [
+            -12.114213562363046,
+            50.58578643763125
+          ]
+        },
+        {
+          "id": "p16",
+          "type": "point",
+          "at": [
+            -13.528427124736142,
+            52.00000000000435
+          ]
+        },
+        {
+          "id": "c17",
+          "type": "line",
+          "start": "p1",
+          "end": "p14"
+        },
+        {
+          "id": "c18",
+          "type": "line",
+          "start": "p15",
+          "end": "p34"
+        },
+        {
+          "id": "c20",
+          "type": "line",
+          "start": "p3",
+          "end": "p4"
+        },
+        {
+          "id": "c21",
+          "type": "line",
+          "start": "p4",
+          "end": "p5"
+        },
+        {
+          "id": "c22",
+          "type": "line",
+          "start": "p5",
+          "end": "p1"
+        },
+        {
+          "id": "c24",
+          "type": "line",
+          "start": "p8",
+          "end": "p9",
+          "fixed": true
+        },
+        {
+          "id": "c25",
+          "type": "line",
+          "start": "p10",
+          "end": "p11"
+        },
+        {
+          "id": "c26",
+          "type": "line",
+          "start": "p11",
+          "end": "p33"
+        },
+        {
+          "id": "c27",
+          "type": "arc",
+          "center": "p16",
+          "start": "p14",
+          "end": "p15"
+        },
+        {
+          "id": "p29",
+          "type": "point",
+          "at": [
+            1.0000000000100675,
+            60.928932188138376
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p30",
+          "type": "point",
+          "at": [
+            1.0000000000100675,
+            35.07106781186822
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c28",
+          "type": "line",
+          "start": "p29",
+          "end": "p30",
+          "construction": true,
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c31",
+          "type": "line",
+          "start": "p11",
+          "end": "p3"
+        },
+        {
+          "id": "p33",
+          "type": "point",
+          "at": [
+            -9.76862915009147,
+            52.60000000000435
+          ]
+        },
+        {
+          "id": "p34",
+          "type": "point",
+          "at": [
+            -10.334314575040707,
+            52.36568542495359
+          ]
+        },
+        {
+          "id": "p35",
+          "type": "point",
+          "at": [
+            -9.76862915009147,
+            51.80000000000435
+          ]
+        },
+        {
+          "id": "c32",
+          "type": "arc",
+          "center": "p35",
+          "start": "p33",
+          "end": "p34"
+        },
+        {
+          "id": "p36",
+          "type": "point",
+          "at": [
+            -10.099999999989938,
+            52.60000000000435
+          ]
+        },
+        {
+          "id": "p38",
+          "type": "point",
+          "at": [
+            -17.799999999989797,
+            51.50000000000387
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p39",
+          "type": "point",
+          "at": [
+            -17.799999999989794,
+            44.50000000000387
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c37",
+          "type": "line",
+          "start": "p38",
+          "end": "p39",
+          "construction": true,
+          "fixed": true,
+          "reference": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "horizontal",
+          "line": "c17"
+        },
+        {
+          "id": "k3",
+          "type": "vertical",
+          "line": "c20"
+        },
+        {
+          "id": "k4",
+          "type": "horizontal",
+          "line": "c21"
+        },
+        {
+          "id": "k8",
+          "type": "collinear",
+          "a": "c21",
+          "b": "c24"
+        },
+        {
+          "id": "k10",
+          "type": "coincident",
+          "point": "p4",
+          "entity": "p9"
+        },
+        {
+          "id": "k12",
+          "type": "vertical",
+          "line": "c25"
+        },
+        {
+          "id": "k13",
+          "type": "horizontal",
+          "line": "c26"
+        },
+        {
+          "id": "k19",
+          "type": "tangent",
+          "a": "c17",
+          "b": "c27"
+        },
+        {
+          "id": "k20",
+          "type": "tangent",
+          "a": "c18",
+          "b": "c27"
+        },
+        {
+          "id": "k23",
+          "type": "horizontal",
+          "line": "c31"
+        },
+        {
+          "id": "k26",
+          "type": "tangent",
+          "a": "c26",
+          "b": "c32"
+        },
+        {
+          "id": "k27",
+          "type": "tangent",
+          "a": "c18",
+          "b": "c32"
+        },
+        {
+          "id": "k28",
+          "type": "coincident",
+          "point": "p36",
+          "entity": "c26"
+        },
+        {
+          "id": "k29",
+          "type": "coincident",
+          "point": "p36",
+          "entity": "c18"
+        },
+        {
+          "id": "k31",
+          "type": "collinear",
+          "a": "c22",
+          "b": "c37"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k9",
+          "type": "length",
+          "line": "c22",
+          "value": "d106",
+          "text": [
+            -16.43819735269824,
+            54.49191392376973
+          ]
+        },
+        {
+          "id": "k17",
+          "type": "point_line_distance",
+          "point": "p11",
+          "line": "c21",
+          "value": "SW_r_hub",
+          "text": [
+            -4.847907903423268,
+            50.04566690214353
+          ]
+        },
+        {
+          "id": "k18",
+          "type": "distance",
+          "a": "p11",
+          "b": "p36",
+          "value": "d133",
+          "text": [
+            -7.049407668001807,
+            55.85427130512148
+          ]
+        },
+        {
+          "id": "k21",
+          "type": "radius",
+          "curve": "c27",
+          "value": "d111"
+        },
+        {
+          "id": "k22",
+          "type": "line_distance",
+          "a": "c25",
+          "b": "c28",
+          "value": "FuelNozzle_l",
+          "text": [
+            -1.2757554058849543,
+            55.87270839758736
+          ]
+        },
+        {
+          "id": "k24",
+          "type": "angle",
+          "a": "c18",
+          "b": "c26",
+          "reverse_a": true,
+          "reverse_b": false,
+          "value": "d30",
+          "text": [
+            -11.244312927929487,
+            52.219458967956804
+          ]
+        },
+        {
+          "id": "k30",
+          "type": "radius",
+          "curve": "c32",
+          "value": "d127"
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c3",
+            "sketch": "F48"
+          },
+          "entities": [
+            "p8",
+            "p9",
+            "c24"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c53",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p29",
+            "p30",
+            "c28"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c73",
+            "sketch": "F3"
+          },
+          "entities": [
+            "p38",
+            "p39",
+            "c37"
+          ],
+          "by_geometry": true
+        }
+      ],
+      "steps": [
+        {
+          "id": 1,
+          "kind": "add_dimension",
+          "entities": [
+            "p29",
+            "p30",
+            "c28",
+            "c31"
+          ],
+          "constraints": [
+            "k22",
+            "k23",
+            "k24"
+          ]
+        },
+        {
+          "id": 3,
+          "kind": "fillet",
+          "entities": [
+            "p33",
+            "p34",
+            "p35",
+            "p36",
+            "c32"
+          ],
+          "constraints": [
+            "k26",
+            "k27",
+            "k28",
+            "k29",
+            "k30"
+          ]
+        },
+        {
+          "id": 4,
+          "kind": "add_constraint",
+          "entities": [
+            "p38",
+            "p39",
+            "c37"
+          ],
+          "constraints": [
+            "k31"
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F50",
+      "name": "SW_Body",
+      "type": "revolve",
+      "profiles": [
+        {
+          "sketch": "F49",
+          "region": "r{c17[c22,c27],c18[c27,c32],c20[c31,c21],c21[c20,c22],c22[c21,c17],c26[c31,c32],c27[c17,c18],c31[c26,c20],c32[c26,c18]}"
+        }
+      ],
+      "axis": {
+        "curve": "c3",
+        "sketch": "F48"
+      },
+      "extent": {
+        "type": "full"
+      },
+      "operation": "new_body"
+    },
+    {
+      "uid": "F82",
+      "name": "Plane_SW_Vane",
+      "type": "construction_plane",
+      "definition": {
+        "type": "along_path",
+        "path": {
+          "curve": "c25",
+          "sketch": "F49"
+        },
+        "distance": "d46"
+      }
+    },
+    {
+      "uid": "F83",
+      "name": "SW_Vane_Angle",
+      "type": "sketch",
+      "plane": "F82",
+      "frame": {
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": [
+          -1.0,
+          -0.0,
+          0.0
+        ],
+        "y_axis": [
+          0.0,
+          -1.0,
+          0.0
+        ]
+      },
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            1.8838094075333466e-15,
+            -4.423871428029249e-15
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            4.399999999999911,
+            3.4376567566294756
+          ]
+        },
+        {
+          "id": "c2",
+          "type": "line",
+          "start": "p1",
+          "end": "p3",
+          "construction": true
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            2.6205365653610833e-24,
+            1.4166196173607442e-15
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            5.668629150101534,
+            -1.4166196173607442e-15
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c4",
+          "type": "line",
+          "start": "p5",
+          "end": "p6",
+          "construction": true,
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p8",
+          "type": "point",
+          "at": [
+            7.550975495675926e-16,
+            -0.6345091075362947
+          ]
+        },
+        {
+          "id": "c7",
+          "type": "line",
+          "start": "p1",
+          "end": "p8"
+        },
+        {
+          "id": "p10",
+          "type": "point",
+          "at": [
+            1.8640242142552142e-15,
+            0.6345091075362842
+          ]
+        },
+        {
+          "id": "c9",
+          "type": "line",
+          "start": "p1",
+          "end": "p10"
+        },
+        {
+          "id": "p12",
+          "type": "point",
+          "at": [
+            4.39999999999991,
+            4.072165864165763
+          ]
+        },
+        {
+          "id": "c11",
+          "type": "line",
+          "start": "p3",
+          "end": "p12"
+        },
+        {
+          "id": "c13",
+          "type": "line",
+          "start": "p10",
+          "end": "p12"
+        },
+        {
+          "id": "p15",
+          "type": "point",
+          "at": [
+            4.399999999999923,
+            2.8031476490931957
+          ]
+        },
+        {
+          "id": "c14",
+          "type": "line",
+          "start": "p8",
+          "end": "p15"
+        },
+        {
+          "id": "c16",
+          "type": "line",
+          "start": "p3",
+          "end": "p15"
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k2",
+          "type": "vertical",
+          "line": "c7"
+        },
+        {
+          "id": "k3",
+          "type": "vertical",
+          "line": "c9"
+        },
+        {
+          "id": "k4",
+          "type": "vertical",
+          "line": "c11"
+        },
+        {
+          "id": "k5",
+          "type": "parallel",
+          "a": "c13",
+          "b": "c2"
+        },
+        {
+          "id": "k6",
+          "type": "parallel",
+          "a": "c14",
+          "b": "c2"
+        },
+        {
+          "id": "k7",
+          "type": "vertical",
+          "line": "c16"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k1",
+          "type": "angle",
+          "a": "c2",
+          "b": "c4",
+          "reverse_a": false,
+          "reverse_b": false,
+          "value": "SW_Vane_angle",
+          "text": [
+            2.242371377744117,
+            0.868480897535008
+          ]
+        },
+        {
+          "id": "k8",
+          "type": "line_distance",
+          "a": "c14",
+          "b": "c2",
+          "value": "d50",
+          "text": [
+            1.2990324598580285,
+            0.4774231724223972
+          ]
+        },
+        {
+          "id": "k9",
+          "type": "line_distance",
+          "a": "c13",
+          "b": "c2",
+          "value": "d96",
+          "text": [
+            1.6647951758917134,
+            1.916876441974321
+          ]
+        },
+        {
+          "id": "k10",
+          "type": "line_distance",
+          "a": "c16",
+          "b": "c7",
+          "value": "d107",
+          "text": [
+            2.3609242160848574,
+            -0.9384325025467066
+          ]
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c26",
+            "sketch": "F49"
+          },
+          "entities": [
+            "p5",
+            "p6",
+            "c4"
+          ],
+          "by_geometry": true
+        }
+      ],
+      "steps": [
+        {
+          "id": 1,
+          "kind": "add_line",
+          "entities": [
+            "p1",
+            "p3",
+            "p5",
+            "p6",
+            "p8",
+            "p10",
+            "p12",
+            "p15",
+            "c2",
+            "c4",
+            "c7",
+            "c9",
+            "c11",
+            "c13",
+            "c14",
+            "c16"
+          ],
+          "constraints": [
+            "k1",
+            "k2",
+            "k3",
+            "k4",
+            "k5",
+            "k6",
+            "k7",
+            "k8",
+            "k9",
+            "k10"
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F84",
+      "name": "Extrude3",
+      "type": "extrude",
+      "profiles": [
+        {
+          "sketch": "F83",
+          "region": "r{c7[c9,c14],c9[c7,c13],c11[c16,c13],c13[c9,c11],c14[c7,c16],c16[c11,c14]}"
+        }
+      ],
+      "start": {
+        "type": "offset",
+        "offset": "d49"
+      },
+      "extent": {
+        "type": "two_sides",
+        "side1": {
+          "type": "distance",
+          "distance": "d108"
+        },
+        "side2": {
+          "type": "to_next"
+        },
+        "signed": true
+      },
+      "operation": "join",
+      "participants": [
+        "F50.b0"
+      ],
+      "cut_scope": {
+        "context": {
+          "component": "C0",
+          "occurrence": ""
+        },
+        "targets": {
+          "type": "automatic",
+          "excluded": [],
+          "excluded_bodies": []
+        },
+        "initialize_on_cut": true
+      }
+    },
+    {
+      "uid": "F85",
+      "name": "CircularPattern16",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F84"
+        ]
+      },
+      "axis": {
+        "body": "F50.b0",
+        "face": "F50:side(c26[c31,c32])"
+      },
+      "quantity": "SW_Vane_N",
+      "angle": "d110",
+      "axis2": {
+        "axis": {
+          "body": "F50.b0",
+          "face": "F50:side(c26[c31,c32])"
+        },
+        "quantity": "d125",
+        "angle": "d131"
+      },
+      "cell_names": true
+    },
+    {
+      "uid": "F55",
+      "name": "SW_Vane_Tip",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            1.0124458336659292e-11,
+            54.800000000004346
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            1.0119328564946767e-11,
+            56.800000000004346
+          ]
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            -11.999999999989862,
+            56.800000000004346
+          ]
+        },
+        {
+          "id": "c14",
+          "type": "line",
+          "start": "p40",
+          "end": "p2"
+        },
+        {
+          "id": "c15",
+          "type": "line",
+          "start": "p2",
+          "end": "p3"
+        },
+        {
+          "id": "c16",
+          "type": "line",
+          "start": "p3",
+          "end": "p4"
+        },
+        {
+          "id": "c17",
+          "type": "line",
+          "start": "p4",
+          "end": "p41"
+        },
+        {
+          "id": "p24",
+          "type": "point",
+          "at": [
+            -14.800000000002552,
+            48.00000000000435
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p25",
+          "type": "point",
+          "at": [
+            0.9999999999945413,
+            48.00000000000435
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c23",
+          "type": "line",
+          "start": "p24",
+          "end": "p25",
+          "construction": true,
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p27",
+          "type": "point",
+          "at": [
+            1.0000000000100948,
+            60.928932188138376
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p28",
+          "type": "point",
+          "at": [
+            1.0000000000100737,
+            35.07106781186822
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c26",
+          "type": "line",
+          "start": "p27",
+          "end": "p28",
+          "construction": true,
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p33",
+          "type": "point",
+          "at": [
+            -13.528427124736142,
+            52.00000000000435
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p34",
+          "type": "point",
+          "at": [
+            -13.528427124736142,
+            50.00000000000435
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p35",
+          "type": "point",
+          "at": [
+            -12.11421356236305,
+            50.58578643763125
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c32",
+          "type": "arc",
+          "center": "p33",
+          "start": "p34",
+          "end": "p35",
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p37",
+          "type": "point",
+          "at": [
+            -6.599999999989924,
+            52.60000000000435
+          ]
+        },
+        {
+          "id": "c36",
+          "type": "line",
+          "start": "p37",
+          "end": "p41"
+        },
+        {
+          "id": "p40",
+          "type": "point",
+          "at": [
+            -4.399999999989923,
+            54.800000000004346
+          ]
+        },
+        {
+          "id": "c39",
+          "type": "line",
+          "start": "p37",
+          "end": "p40"
+        },
+        {
+          "id": "p41",
+          "type": "point",
+          "at": [
+            -11.999999999989853,
+            52.60000000000435
+          ]
+        },
+        {
+          "id": "p43",
+          "type": "point",
+          "at": [
+            -4.099999999989938,
+            50.7729331489452
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p44",
+          "type": "point",
+          "at": [
+            -4.099999999989931,
+            51.67026453427228
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c42",
+          "type": "line",
+          "start": "p43",
+          "end": "p44",
+          "fixed": true,
+          "reference": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "horizontal",
+          "line": "c14"
+        },
+        {
+          "id": "k2",
+          "type": "horizontal",
+          "line": "c16"
+        },
+        {
+          "id": "k3",
+          "type": "vertical",
+          "line": "c15"
+        },
+        {
+          "id": "k4",
+          "type": "vertical",
+          "line": "c17"
+        },
+        {
+          "id": "k19",
+          "type": "horizontal",
+          "line": "c36"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k5",
+          "type": "length",
+          "line": "c16",
+          "value": "d126"
+        },
+        {
+          "id": "k9",
+          "type": "length",
+          "line": "c15",
+          "value": "d128"
+        },
+        {
+          "id": "k17",
+          "type": "point_line_distance",
+          "point": "p3",
+          "line": "c26",
+          "value": "d16",
+          "text": [
+            -1.43977013191306,
+            58.01620079998156
+          ]
+        },
+        {
+          "id": "k18",
+          "type": "line_distance",
+          "a": "c14",
+          "b": "c23",
+          "value": "SW_r_tip",
+          "text": [
+            3.3969973869106216,
+            50.89612911815568
+          ]
+        },
+        {
+          "id": "k20",
+          "type": "line_distance",
+          "a": "c36",
+          "b": "c23",
+          "value": "SW_r_hub",
+          "text": [
+            -8.176766253490909,
+            49.469515156344364
+          ]
+        },
+        {
+          "id": "k21",
+          "type": "point_line_distance",
+          "point": "p37",
+          "line": "c42",
+          "value": "SW_Vane_l",
+          "text": [
+            -5.779871037494108,
+            50.8378382332019
+          ]
+        },
+        {
+          "id": "k22",
+          "type": "angle",
+          "a": "c39",
+          "b": "c36",
+          "reverse_a": false,
+          "reverse_b": true,
+          "value": "d5",
+          "text": [
+            -5.514192961508056,
+            52.96721246304432
+          ]
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c3",
+            "sketch": "F48"
+          },
+          "entities": [
+            "p24",
+            "p25",
+            "c23"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c53",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p27",
+            "p28",
+            "c26"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": "E{F50:side(c27[c17,c18])|F50:side(c27[c17,c18])}",
+          "body": "F50.b0",
+          "entities": [
+            "p33",
+            "p34",
+            "p35",
+            "c32"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": "E{F50:side(c26[c31,c32])|F85:inst1(F84:side(c7[c9,c14]))}",
+          "body": "F50.b0",
+          "entities": [
+            "p43",
+            "p44",
+            "c42"
+          ],
+          "by_geometry": true
+        }
+      ],
+      "steps": [
+        {
+          "id": 2,
+          "kind": "add_dimension",
+          "entities": [
+            "p24",
+            "p25",
+            "c23"
+          ]
+        },
+        {
+          "id": 3,
+          "kind": "add_dimension",
+          "entities": [
+            "p27",
+            "p28",
+            "c26"
+          ],
+          "constraints": [
+            "k17"
+          ]
+        },
+        {
+          "id": 4,
+          "kind": "extend",
+          "changed": [
+            "c14",
+            "c17"
+          ]
+        },
+        {
+          "id": 5,
+          "kind": "add_dimension",
+          "constraints": [
+            "k18"
+          ]
+        },
+        {
+          "id": 6,
+          "kind": "add_line",
+          "entities": [
+            "p33",
+            "p34",
+            "p35",
+            "p37",
+            "p40",
+            "p41",
+            "p43",
+            "p44",
+            "c32",
+            "c36",
+            "c39",
+            "c42"
+          ],
+          "constraints": [
+            "k19",
+            "k20",
+            "k21",
+            "k22"
+          ],
+          "changed": [
+            "c14",
+            "c17"
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F56",
+      "name": "SW_Vane_Tip_Cut",
+      "type": "revolve",
+      "profiles": [
+        {
+          "sketch": "F55",
+          "region": "r{c14[c39,c15],c15[c14,c16],c16[c15,c17],c17[c16,c36],c36[c39,c17],c39[c36,c14]}"
+        }
+      ],
+      "axis": {
+        "curve": "c3",
+        "sketch": "F48"
+      },
+      "extent": {
+        "type": "angle",
+        "angle": "d43"
+      },
+      "operation": "cut",
+      "cut_scope": {
+        "context": {
+          "component": "C0",
+          "occurrence": ""
+        },
+        "targets": {
+          "type": "automatic",
+          "excluded": [],
+          "excluded_bodies": []
+        }
+      }
+    },
+    {
+      "uid": "F86",
+      "name": "Fillet1",
+      "type": "fillet",
+      "body": "F50.b0",
+      "edges": [
+        "E{F56:side(c39[c36,c14])#6|F84:side(c13[c9,c11])}",
+        "E{F56:side(c39[c36,c14])#6|F84:side(c14[c7,c16])}"
+      ],
+      "radius": "d11"
+    },
+    {
+      "uid": "F87",
+      "name": "CircularPattern15",
+      "type": "circular_pattern",
+      "objects": {
+        "type": "features",
+        "features": [
+          "F86"
+        ]
+      },
+      "axis": {
+        "body": "F50.b0",
+        "face": "F50:side(c26[c31,c32])"
+      },
+      "quantity": "SW_Vane_N",
+      "angle": "d13",
+      "compute": "optimized",
+      "cell_names": true
+    },
+    {
+      "uid": "F88",
+      "name": "Fillet2",
+      "type": "fillet",
+      "body": "F50.b0",
+      "edges": [
+        "E{F50:side(c26[c31,c32])|F56:side(c39[c36,c14])#6}",
+        "E{F50:side(c26[c31,c32])|F56:side(c39[c36,c14])#7}#0",
+        "E{F50:side(c26[c31,c32])|F56:side(c39[c36,c14])#5}",
+        "E{F50:side(c26[c31,c32])|F56:side(c39[c36,c14])#4}",
+        "E{F50:side(c26[c31,c32])|F56:side(c39[c36,c14])#2}",
+        "E{F50:side(c26[c31,c32])|F56:side(c39[c36,c14])#0}",
+        "E{F50:side(c26[c31,c32])|F85:inst4(F84:side(c14[c7,c16]))}#0",
+        "E{F50:side(c26[c31,c32])|F56:side(c39[c36,c14])#3}"
+      ],
+      "radius": "d21"
+    },
+    {
+      "uid": "F57",
+      "name": "SW_Shroud",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            -10.29999999998993,
+            54.800000000004346
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            54.800000000004346
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            57.20000000000435
+          ]
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            1.0068721907406342e-11,
+            57.20000000000435
+          ]
+        },
+        {
+          "id": "p5",
+          "type": "point",
+          "at": [
+            1.0068669707560843e-11,
+            59.50000000000435
+          ]
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            -0.9999999999899314,
+            59.50000000000435
+          ]
+        },
+        {
+          "id": "p7",
+          "type": "point",
+          "at": [
+            -0.9999999999899315,
+            55.800000000004346
+          ]
+        },
+        {
+          "id": "p8",
+          "type": "point",
+          "at": [
+            -9.79999999998993,
+            55.800000000004346
+          ]
+        },
+        {
+          "id": "p9",
+          "type": "point",
+          "at": [
+            -10.99999999998993,
+            57.00000000000435
+          ]
+        },
+        {
+          "id": "p10",
+          "type": "point",
+          "at": [
+            -11.99999999998993,
+            57.00000000000435
+          ]
+        },
+        {
+          "id": "p11",
+          "type": "point",
+          "at": [
+            -11.99999999998993,
+            56.50000000000435
+          ]
+        },
+        {
+          "id": "p12",
+          "type": "point",
+          "at": [
+            -14.800000000002552,
+            48.00000000000435
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p13",
+          "type": "point",
+          "at": [
+            0.9999999999945413,
+            48.00000000000435
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p14",
+          "type": "point",
+          "at": [
+            0.5000000000100687,
+            57.20000000000435
+          ]
+        },
+        {
+          "id": "p15",
+          "type": "point",
+          "at": [
+            -11.49999999998993,
+            57.00000000000435
+          ]
+        },
+        {
+          "id": "p16",
+          "type": "point",
+          "at": [
+            -0.49999999998993133,
+            59.50000000000435
+          ]
+        },
+        {
+          "id": "p17",
+          "type": "point",
+          "at": [
+            -10.885786437616835,
+            55.38578643763125
+          ]
+        },
+        {
+          "id": "p18",
+          "type": "point",
+          "at": [
+            -9.47157287524374,
+            54.800000000004346
+          ]
+        },
+        {
+          "id": "p19",
+          "type": "point",
+          "at": [
+            -9.47157287524374,
+            56.800000000004346
+          ]
+        },
+        {
+          "id": "p20",
+          "type": "point",
+          "at": [
+            -1.3999999999899315,
+            55.800000000004346
+          ]
+        },
+        {
+          "id": "p21",
+          "type": "point",
+          "at": [
+            -0.9999999999899315,
+            56.20000000000435
+          ]
+        },
+        {
+          "id": "p22",
+          "type": "point",
+          "at": [
+            -1.3999999999899315,
+            56.20000000000435
+          ]
+        },
+        {
+          "id": "c23",
+          "type": "line",
+          "start": "p18",
+          "end": "p41"
+        },
+        {
+          "id": "c24",
+          "type": "line",
+          "start": "p42",
+          "end": "p3"
+        },
+        {
+          "id": "c25",
+          "type": "line",
+          "start": "p3",
+          "end": "p4"
+        },
+        {
+          "id": "c26",
+          "type": "line",
+          "start": "p4",
+          "end": "p5"
+        },
+        {
+          "id": "c27",
+          "type": "line",
+          "start": "p5",
+          "end": "p6"
+        },
+        {
+          "id": "c28",
+          "type": "line",
+          "start": "p6",
+          "end": "p21"
+        },
+        {
+          "id": "c29",
+          "type": "line",
+          "start": "p20",
+          "end": "p8"
+        },
+        {
+          "id": "c30",
+          "type": "line",
+          "start": "p8",
+          "end": "p9"
+        },
+        {
+          "id": "c31",
+          "type": "line",
+          "start": "p9",
+          "end": "p10"
+        },
+        {
+          "id": "c32",
+          "type": "line",
+          "start": "p10",
+          "end": "p11"
+        },
+        {
+          "id": "c33",
+          "type": "line",
+          "start": "p11",
+          "end": "p17"
+        },
+        {
+          "id": "c34",
+          "type": "line",
+          "start": "p12",
+          "end": "p13",
+          "fixed": true
+        },
+        {
+          "id": "c35",
+          "type": "arc",
+          "center": "p19",
+          "start": "p17",
+          "end": "p18"
+        },
+        {
+          "id": "c36",
+          "type": "arc",
+          "center": "p22",
+          "start": "p20",
+          "end": "p21"
+        },
+        {
+          "id": "p38",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            60.928932188138376
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p39",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            35.07106781186822
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c37",
+          "type": "line",
+          "start": "p38",
+          "end": "p39",
+          "construction": true,
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p41",
+          "type": "point",
+          "at": [
+            1.0068727050327345e-11,
+            54.800000000004346
+          ]
+        },
+        {
+          "id": "p42",
+          "type": "point",
+          "at": [
+            1.0000000000100688,
+            55.800000000004346
+          ]
+        },
+        {
+          "id": "c40",
+          "type": "line",
+          "start": "p41",
+          "end": "p42"
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "horizontal",
+          "line": "c23"
+        },
+        {
+          "id": "k3",
+          "type": "horizontal",
+          "line": "c25"
+        },
+        {
+          "id": "k4",
+          "type": "vertical",
+          "line": "c26"
+        },
+        {
+          "id": "k5",
+          "type": "horizontal",
+          "line": "c27"
+        },
+        {
+          "id": "k6",
+          "type": "horizontal",
+          "line": "c29"
+        },
+        {
+          "id": "k7",
+          "type": "horizontal",
+          "line": "c31"
+        },
+        {
+          "id": "k8",
+          "type": "vertical",
+          "line": "c32"
+        },
+        {
+          "id": "k9",
+          "type": "vertical",
+          "line": "c28"
+        },
+        {
+          "id": "k13",
+          "type": "midpoint",
+          "point": "p14",
+          "curve": "c25"
+        },
+        {
+          "id": "k15",
+          "type": "midpoint",
+          "point": "p15",
+          "curve": "c31"
+        },
+        {
+          "id": "k20",
+          "type": "midpoint",
+          "point": "p16",
+          "curve": "c27"
+        },
+        {
+          "id": "k25",
+          "type": "coincident",
+          "point": "p1",
+          "entity": "c33"
+        },
+        {
+          "id": "k26",
+          "type": "coincident",
+          "point": "p1",
+          "entity": "c23"
+        },
+        {
+          "id": "k27",
+          "type": "tangent",
+          "a": "c33",
+          "b": "c35"
+        },
+        {
+          "id": "k28",
+          "type": "tangent",
+          "a": "c23",
+          "b": "c35"
+        },
+        {
+          "id": "k30",
+          "type": "coincident",
+          "point": "p7",
+          "entity": "c29"
+        },
+        {
+          "id": "k31",
+          "type": "coincident",
+          "point": "p7",
+          "entity": "c28"
+        },
+        {
+          "id": "k32",
+          "type": "tangent",
+          "a": "c29",
+          "b": "c36"
+        },
+        {
+          "id": "k33",
+          "type": "tangent",
+          "a": "c28",
+          "b": "c36"
+        },
+        {
+          "id": "k37",
+          "type": "collinear",
+          "a": "c24",
+          "b": "c37"
+        },
+        {
+          "id": "k38",
+          "type": "coincident",
+          "point": "p2",
+          "entity": "c23"
+        },
+        {
+          "id": "k39",
+          "type": "coincident",
+          "point": "p2",
+          "entity": "c24"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k11",
+          "type": "angle",
+          "a": "c33",
+          "b": "c23",
+          "value": "SW_ShroudInlet_angle"
+        },
+        {
+          "id": "k12",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c34",
+          "value": "SW_r_tip",
+          "text": [
+            -12.59378576046294,
+            51.660981414866754
+          ]
+        },
+        {
+          "id": "k14",
+          "type": "point_line_distance",
+          "point": "p14",
+          "line": "c34",
+          "value": "d134",
+          "text": [
+            2.419351171011815,
+            52.594925072362805
+          ]
+        },
+        {
+          "id": "k17",
+          "type": "length",
+          "line": "c32",
+          "value": "d136",
+          "text": [
+            -12.094568658211864,
+            55.5401197649334
+          ]
+        },
+        {
+          "id": "k18",
+          "type": "length",
+          "line": "c31",
+          "value": "d137",
+          "text": [
+            -12.846561673473408,
+            57.87965359019154
+          ]
+        },
+        {
+          "id": "k19",
+          "type": "length",
+          "line": "c25",
+          "value": "d138"
+        },
+        {
+          "id": "k21",
+          "type": "point_line_distance",
+          "point": "p16",
+          "line": "c34",
+          "value": "d139",
+          "text": [
+            4.874503330059376,
+            53.56599271735923
+          ]
+        },
+        {
+          "id": "k22",
+          "type": "length",
+          "line": "c27",
+          "value": "d140"
+        },
+        {
+          "id": "k23",
+          "type": "point_line_distance",
+          "point": "p7",
+          "line": "c23",
+          "value": "d141",
+          "text": [
+            -0.8322596772431895,
+            53.73721209740624
+          ]
+        },
+        {
+          "id": "k24",
+          "type": "angle",
+          "a": "c30",
+          "b": "c31",
+          "value": "d142",
+          "text": [
+            -9.220284244323299,
+            57.328192045666405
+          ]
+        },
+        {
+          "id": "k29",
+          "type": "radius",
+          "curve": "c35",
+          "value": "d143",
+          "text": [
+            -9.281208323856706,
+            55.61583303492843
+          ]
+        },
+        {
+          "id": "k34",
+          "type": "radius",
+          "curve": "c36",
+          "value": "d144",
+          "text": [
+            -2.6021678754819506,
+            57.57201319359023
+          ]
+        },
+        {
+          "id": "k35",
+          "type": "point_line_distance",
+          "point": "p10",
+          "line": "c34",
+          "value": "SW_ShroudInlet_h",
+          "text": [
+            -15.770978955046079,
+            52.983343513044154
+          ]
+        },
+        {
+          "id": "k36",
+          "type": "point_line_distance",
+          "point": "p10",
+          "line": "c28",
+          "value": "SW_Shroud_l",
+          "text": [
+            -5.926114358477254,
+            59.130778699798086
+          ]
+        },
+        {
+          "id": "k40",
+          "type": "distance",
+          "a": "p2",
+          "b": "p41",
+          "value": "d113"
+        },
+        {
+          "id": "k41",
+          "type": "distance",
+          "a": "p2",
+          "b": "p42",
+          "value": "d113"
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c3",
+            "sketch": "F48"
+          },
+          "entities": [
+            "p12",
+            "p13",
+            "c34"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c53",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p38",
+            "p39",
+            "c37"
+          ],
+          "by_geometry": true
+        }
+      ],
+      "steps": [
+        {
+          "id": 1,
+          "kind": "add_dimension",
+          "entities": [
+            "p38",
+            "p39",
+            "c37"
+          ],
+          "constraints": [
+            "k35",
+            "k36",
+            "k37"
+          ]
+        },
+        {
+          "id": 2,
+          "kind": "chamfer",
+          "entities": [
+            "p41",
+            "p42",
+            "c40"
+          ],
+          "constraints": [
+            "k38",
+            "k39",
+            "k40",
+            "k41"
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F58",
+      "name": "Ferrule",
+      "type": "sketch",
+      "plane": "xy",
+      "entities": [
+        {
+          "id": "p1",
+          "type": "point",
+          "at": [
+            0.9999999999999972,
+            54.800000000004346
+          ]
+        },
+        {
+          "id": "p2",
+          "type": "point",
+          "at": [
+            -2.0000000000000027,
+            54.800000000004346
+          ]
+        },
+        {
+          "id": "p3",
+          "type": "point",
+          "at": [
+            -2.0000000000000027,
+            62.40000000000435
+          ]
+        },
+        {
+          "id": "p4",
+          "type": "point",
+          "at": [
+            0.9999999999999972,
+            62.40000000000435
+          ]
+        },
+        {
+          "id": "p6",
+          "type": "point",
+          "at": [
+            -1.0000000000000029,
+            61.40000000000435
+          ]
+        },
+        {
+          "id": "p7",
+          "type": "point",
+          "at": [
+            -14.800000000002552,
+            48.00000000000435
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p8",
+          "type": "point",
+          "at": [
+            0.9999999999945413,
+            48.00000000000435
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p9",
+          "type": "point",
+          "at": [
+            -0.5000000000000028,
+            62.40000000000435
+          ]
+        },
+        {
+          "id": "p10",
+          "type": "point",
+          "at": [
+            -2.3399073935464144e-15,
+            33.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "p11",
+          "type": "point",
+          "at": [
+            -2.6795768211737286e-15,
+            63.0
+          ],
+          "fixed": true
+        },
+        {
+          "id": "c15",
+          "type": "line",
+          "start": "p1",
+          "end": "p2"
+        },
+        {
+          "id": "c16",
+          "type": "line",
+          "start": "p2",
+          "end": "p3"
+        },
+        {
+          "id": "c17",
+          "type": "line",
+          "start": "p3",
+          "end": "p4"
+        },
+        {
+          "id": "c18",
+          "type": "line",
+          "start": "p4",
+          "end": "p1"
+        },
+        {
+          "id": "c21",
+          "type": "line",
+          "start": "p7",
+          "end": "p8",
+          "fixed": true
+        },
+        {
+          "id": "c22",
+          "type": "line",
+          "start": "p10",
+          "end": "p11",
+          "fixed": true
+        },
+        {
+          "id": "p24",
+          "type": "point",
+          "at": [
+            0.9999999999999972,
+            60.928932188134524
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "p25",
+          "type": "point",
+          "at": [
+            0.9999999999999972,
+            35.071067811865476
+          ],
+          "fixed": true,
+          "reference": true
+        },
+        {
+          "id": "c23",
+          "type": "line",
+          "start": "p24",
+          "end": "p25",
+          "construction": true,
+          "fixed": true,
+          "reference": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k1",
+          "type": "horizontal",
+          "line": "c15"
+        },
+        {
+          "id": "k2",
+          "type": "vertical",
+          "line": "c16"
+        },
+        {
+          "id": "k3",
+          "type": "horizontal",
+          "line": "c17"
+        },
+        {
+          "id": "k10",
+          "type": "midpoint",
+          "point": "p9",
+          "curve": "c17"
+        },
+        {
+          "id": "k14",
+          "type": "collinear",
+          "a": "c18",
+          "b": "c23"
+        }
+      ],
+      "dimensions": [
+        {
+          "id": "k7",
+          "type": "length",
+          "line": "c15",
+          "value": "d145",
+          "text": [
+            4.974311385880628,
+            54.08934926667523
+          ]
+        },
+        {
+          "id": "k9",
+          "type": "point_line_distance",
+          "point": "p1",
+          "line": "c21",
+          "value": "SW_r_tip",
+          "text": [
+            -2.2679941971633046,
+            51.4009176487271
+          ]
+        },
+        {
+          "id": "k13",
+          "type": "point_line_distance",
+          "point": "p3",
+          "line": "c21",
+          "value": "d109",
+          "text": [
+            -3.2007153707371443,
+            55.81762673535617
+          ]
+        }
+      ],
+      "projections": [
+        {
+          "source": {
+            "curve": "c3",
+            "sketch": "F48"
+          },
+          "entities": [
+            "p7",
+            "p8",
+            "c21"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c46",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p10",
+            "p11",
+            "c22"
+          ],
+          "by_geometry": true
+        },
+        {
+          "source": {
+            "curve": "c53",
+            "sketch": "F1"
+          },
+          "entities": [
+            "p24",
+            "p25",
+            "c23"
+          ],
+          "by_geometry": true
+        }
+      ],
+      "steps": [
+        {
+          "id": 1,
+          "kind": "add_dimension",
+          "entities": [
+            "p24",
+            "p25",
+            "c23"
+          ],
+          "constraints": [
+            "k13",
+            "k14"
+          ]
+        }
+      ]
+    },
+    {
+      "uid": "F59",
+      "name": "SW_Shroud_Body",
+      "type": "revolve",
+      "profiles": [
+        {
+          "sketch": "F57",
+          "region": "r{c23[c35,c40],c24[c40,c25],c25[c24,c26],c26[c25,c27],c27[c26,c28],c28[c27,c36],c29[c36,c30],c30[c29,c31],c31[c30,c32],c32[c31,c33],c33[c32,c35],c35[c33,c23],c36[c29,c28],c40[c23,c24]}"
+        }
+      ],
+      "axis": {
+        "curve": "c3",
+        "sketch": "F48"
+      },
+      "extent": {
+        "type": "full"
+      },
+      "operation": "new_body"
+    },
+    {
+      "uid": "F60",
+      "name": "Ferrule_Body",
+      "type": "revolve",
+      "profiles": [
+        {
+          "sketch": "F58",
+          "region": "r{c15[c22,c16],c16[c15,c17],c17[c16,c22],c22[c15,c17]}"
+        }
+      ],
+      "axis": {
+        "curve": "c3",
+        "sketch": "F48"
+      },
+      "extent": {
+        "type": "full"
+      },
+      "operation": "new_body"
+    },
+    {
+      "uid": "F61",
+      "name": "Revolve1",
+      "type": "revolve",
+      "profiles": [
+        {
+          "sketch": "F3",
+          "region": "r{c52[c69,c53],c53[c52,c54],c54[c53,c55],c55[c54,c56],c56[c55,c72],c57[c71,c77],c58[c77,c59],c59[c58,c60],c60[c59,c61],c61[c60,c62],c62[c61,c63],c63[c62,c64],c64[c63,c65],c65[c64,c66],c66[c65,c67],c67[c66,c68],c68[c67,c69],c69[c52,c68],c71[c75,c57],c72[c56,c73],c73[c72,c74],c74[c73,c75],c75[c74,c71],c77[c58,c57]}"
+        }
+      ],
+      "axis": "x",
+      "extent": {
+        "type": "symmetric",
+        "angle": "d157"
+      },
+      "operation": "new_body"
+    },
+    {
+      "uid": "F62",
+      "name": "Combine1",
+      "split_pieces": [
+        {
+          "body": "F61.b0",
+          "size": 157.7744738721665,
+          "pieces": [
+            {
+              "body": "F61.b0",
+              "volume": 145.75709093625557,
+              "centre": [
+                -0.49191435354179985,
+                48.00000000000437,
+                8.614759205095518e-16
+              ],
+              "gone": true
+            },
+            {
+              "body": "F62.b0",
+              "volume": 237048.82112872932,
+              "centre": [
+                37.17733232347759,
+                48.588830619677786,
+                -6.493455906818325e-11
+              ]
+            }
+          ]
+        }
+      ],
+      "type": "combine",
+      "target": "F61.b0",
+      "tools": [
+        "F50.b0"
+      ],
+      "operation": "cut"
+    },
+    {
+      "uid": "F63",
+      "name": "Combine2",
+      "type": "combine",
+      "target": "F62.b0",
+      "tools": [
+        "F59.b0"
+      ],
+      "operation": "cut"
+    },
+    {
+      "uid": "F64",
+      "name": "Combine3",
+      "type": "combine",
+      "target": "F62.b0",
+      "tools": [
+        "F60.b0"
+      ],
+      "operation": "cut"
+    },
+    {
+      "uid": "F65",
+      "name": "Combine4",
+      "type": "combine",
+      "target": "F62.b0",
+      "tools": [
+        "F2.b0"
+      ],
+      "operation": "cut"
+    }
+  ],
+  "bodies": [
+    {
+      "uid": "F2.b0",
+      "name": "FT"
+    },
+    {
+      "uid": "F50.b0",
+      "name": "SW"
+    },
+    {
+      "uid": "F56.b0",
+      "name": "Body1"
+    },
+    {
+      "uid": "F59.b0",
+      "name": "SW_Shroud"
+    },
+    {
+      "uid": "F60.b0",
+      "name": "Ferrule"
+    },
+    {
+      "uid": "F61.b0",
+      "name": "ANN"
+    },
+    {
+      "uid": "F62.b0",
+      "name": "CC"
+    }
+  ],
+  "display": {
+    "folders": {
+      "C0": {
+        "construction": true
+      }
+    }
+  },
+  "analyses": [
+    {
+      "name": "Section1",
+      "type": "section",
+      "plane": "xy"
+    }
+  ],
+  "statistics": {
+    "last_saved": "2026-12-06T11:22:53Z",
+    "last_saved_by": "topal",
+    "last_saved_with": "MitCad 0.81.0"
+  },
+  "preview": {
+    "format": "png",
+    "width": 256,
+    "height": 148,
+    "data": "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"
+  }
+}

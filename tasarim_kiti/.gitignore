@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+calisma/
+.venv/
+veri/ornekler/
+veri/ornek_dizin/

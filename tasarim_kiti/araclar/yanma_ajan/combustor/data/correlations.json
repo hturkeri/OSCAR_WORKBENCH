@@ -1,0 +1,126 @@
+{
+  "_aciklama": "Ampirik korelasyon sabitleri. Her girdi kaynak ve durum taşır. durum='dogrulanmali' olanları kendi test/CFD verinizle kalibre edin. Kod bu dosyayı okur; sabit değiştirmek için kodu değil bu dosyayı düzenleyin.",
+  "pressure_loss_factor_typical": {
+    "deger": {
+      "tubular": 37.0,
+      "tubo-annular": 28.0,
+      "annular": 20.0
+    },
+    "kaynak": "Lefebvre & Ballal, Gas Turbine Combustion 3rd ed. (2010), Bölüm 4 (tipik PLF = dP3-4/qref)",
+    "durum": "literatur"
+  },
+  "theta_efficiency": {
+    "theta_min_99pct": 73000000.0,
+    "b_formula": "b = 245(1.39 + ln phi) (phi<1);  b = 170(2 - ln phi) (phi>=1)",
+    "birimler": "P3 Pa, Aref m2, Dref m, mA kg/s",
+    "kaynak": "Lefebvre & Ballal (2010) Bölüm 5, theta parametresi",
+    "durum": "dogrulanmali"
+  },
+  "pattern_factor": {
+    "A": {
+      "tubular": 0.07,
+      "tubo-annular": 0.07,
+      "annular": 0.07
+    },
+    "form": "PF = 1 - exp( -1 / (A * (L_L/D_L) * (dP_L/q_ref)) )",
+    "kaynak": "Lefebvre & Ballal (2010) Bölüm 7 (çıkış sıcaklık dağılımı)",
+    "durum": "dogrulanmali",
+    "not": "Araştırma thread'i 0.070 (tek değer) önerdi; bazı kaynaklarda annular için 0.05 geçer. Test verisiyle kalibre edin."
+  },
+  "zone_lengths": {
+    "primary_over_DL": 0.75,
+    "secondary_over_DL": 0.5,
+    "dilution_min_over_DL": 1.5,
+    "kaynak": "Lefebvre & Ballal (2010) Bölüm 4; Melconian & Modak (1985)",
+    "durum": "literatur",
+    "not": "Klasik Lefebvre kuralı L_dz = 1.5-1.8 D_L. PF ölçütü daha uzun gerektirirse o kullanılır. Kısa/modern tasarım için design_options.dilution_min_over_DL ile değiştirin."
+  },
+  "kaddah_cd": {
+    "form": "Cd = 1.25 (K-1) / sqrt(4K^2 - K(2-alpha)^2), K = 1 + dP_L/q_an, alpha = m_h/m_an",
+    "katsayi_duz_delik": 1.25,
+    "katsayi_dalmis_delik": 1.65,
+    "kaynak": "Kaddah (1964), Lefebvre & Ballal (2010) Bölüm 4",
+    "durum": "literatur"
+  },
+  "jet_penetration": {
+    "form": "Ymax = 1.15 d_j sqrt(J) sin(theta)",
+    "katsayi": 1.15,
+    "kaynak": "Lefebvre & Ballal (2010) Bölüm 4 (Norster)",
+    "durum": "literatur"
+  },
+  "holdeman_mixing": {
+    "C_tek_tarafli": 2.5,
+    "C_karsilikli_hizali": 1.25,
+    "form": "S/H = C / sqrt(J)",
+    "kaynak": "Holdeman, Prog. Energy Combust. Sci. 19 (1993) 31-70",
+    "durum": "literatur"
+  },
+  "film_cooling_slot": {
+    "form_dusuk_m": "eta = 1.10 m^0.65 (mu_a/mu_g)^0.15 (x/s)^-0.2 (t/s)^-0.2   (0.5<m<1.3)",
+    "form_yuksek_m": "eta = 1.28 (mu_a/mu_g)^0.15 (x/s)^-0.2 (t/s)^-0.2   (1.3<m<4)",
+    "C1": "C1 = 0.069 (k_a/x) Re_x^0.7 (T_w,ad - T_w1)",
+    "kaynak": "Lefebvre & Ballal (2010) Bölüm 9 (liner duvar sıcaklığı)",
+    "durum": "dogrulanmali"
+  },
+  "radiation": {
+    "gas_emissivity": "eps_g = 1 - exp(-290 P L q^0.5 l_b^0.5 T_g^-1.5), P kPa",
+    "luminosity": "L = 336 / H^2  (H: yakıt hidrojen kütle yüzdesi)",
+    "beam_length_factor": 3.4,
+    "eps_wall": 0.8,
+    "eps_casing": 0.4,
+    "kaynak": "Lefebvre (1984) J. Eng. Gas Turbines Power 106; Lefebvre & Ballal (2010) Bölüm 9",
+    "durum": "dogrulanmali",
+    "luminosity_alternatif": "Kretschmer & Odgers: L = 0.0691 (C/H - 1.82)^2.71 (C/H kütle oranı) — luminosity_model ile seçilebilir (genişletme noktası)"
+  },
+  "annulus_convection": {
+    "form": "C2 = 0.020 k_a / D_an^0.2 * (m_an/(A_an mu_a))^0.8 (T_w2 - T3)",
+    "kaynak": "Lefebvre & Ballal (2010) Bölüm 9",
+    "durum": "literatur"
+  },
+  "nox_lefebvre": {
+    "katsayi": 9e-08,
+    "form": "EI_NOx[g/kg] = K P3^1.25 Vc exp(0.01 T_st) / (mA T_pz), P3 kPa, Vc m3",
+    "kaynak": "Lefebvre (1984) 'Fuel effects on gas turbine combustion'",
+    "durum": "dogrulanmali (birim/katsayı kalibre edin)",
+    "not": "Örnek tasarımda P3-T3 korelasyonunun ~3 katını veriyor; tarihsel (1980'ler) yanma odaları için türetilmiş. Kontrollerde P3-T3 kullanılır, Lefebvre ikincil bilgi."
+  },
+  "nox_p3t3_severity": {
+    "EI_ref": 32.0,
+    "form": "EI = EI_ref (P3/2965 kPa)^0.4 exp((T3-826)/194 + (6.29-100 WAR)/53.2)",
+    "kaynak": "P3-T3 tipi şiddet parametresi (GasTurb NOx severity); geleneksel zengin yanma teknolojisi için EI_ref~32",
+    "durum": "dogrulanmali"
+  },
+  "co_lefebvre": {
+    "katsayi": 86.0,
+    "form": "EI_CO = K mA T_pz exp(-0.00345 T_pz) / ((Vc - Ve) (dPL/P3)^0.5 P3^1.5), P3 kPa",
+    "kaynak": "Lefebvre (1984)",
+    "durum": "dogrulanmali"
+  },
+  "uhc_lefebvre": {
+    "katsayi": 11764.0,
+    "form": "EI_UHC = K mA exp(-0.00345 T_pz) / ((Vc - Ve)(dPL/P3)^0.5 P3^1.5), P3 kPa",
+    "kaynak": "Lefebvre (1984)",
+    "durum": "dogrulanmali"
+  },
+  "evaporation_volume": {
+    "form": "Ve = 0.55 m_pz D0^2 / (rho_pz lambda_eff)",
+    "lambda_eff_m2_s": 1e-06,
+    "SMD_m": 5e-05,
+    "kaynak": "Lefebvre & Ballal (2010) Bölüm 5/9",
+    "durum": "dogrulanmali"
+  },
+  "lbo": {
+    "form": "q_LBO = A' * (f_pz/V_pz) * mA/(P3^1.3 exp(T3/300)) * D0^2/(lambda_eff LHV), P3 kPa, D0 m, lambda m2/s, LHV J/kg",
+    "A_prime": null,
+    "kalibrasyon": "A' bilinmiyorsa referans bir yanma odasının ölçülen LBO FAR değeriyle kalibre edin (requirements.calibration.lbo.A_prime). Varsayılan 9.1e8, örnek tasarımda rölanti q_LBO ≈ 0.0035 verecek şekilde seçilmiş YER TUTUCUDUR; rapor 'kalibre edilmedi' uyarısı verir.",
+    "varsayilan_A_prime": 910000000.0,
+    "kaynak": "Lefebvre & Ballal (2010) Bölüm 5 (Ballal & Lefebvre 1981)",
+    "durum": "kalibre_edilmeli"
+  },
+  "swirler": {
+    "Cd_swirler": 0.7,
+    "form_swirl": "S = (2/3) [1-(Dh/Ds)^3]/[1-(Dh/Ds)^2] tan(theta)",
+    "kaynak": "Beer & Chigier (1972); Lefebvre & Ballal (2010) Bölüm 4",
+    "durum": "literatur"
+  }
+}

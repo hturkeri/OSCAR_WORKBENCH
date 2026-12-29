@@ -1,0 +1,26 @@
+{
+ "açıklama": "Tasarım turlarının kuralları ve çalışma şartları. 'zorunlu' maddeler hasret'in kuralıdır; 'hedef' maddeleri Claude'un seçtiği çalışma hedefleridir, zorunlu değildir. Bir sayıyı değiştirince kaynak alanını da güncelleyin.",
+ "zorunlu": {
+  "kubbe_kalinligi_mm": {"değer": 1.0, "tolerans": 0.01, "kaynak": "hasret, 24.12.2026"},
+  "birincil_uzaklik_orani": {"değer": 0.5, "açıklama": "birincil delik merkezinin sıcak kubbe yüzüne eksenel uzaklığı en az bu oran x kubbe yüksekliği", "kaynak": "hasret, 24.12.2026"},
+  "kose_duvari_acisi_derece": {"en_çok": 45.0, "tolerans": 0.01, "açıklama": "eğik kubbe köşe duvarının motor ekseniyle açısı; katmanlı imalat için", "kaynak": "hasret, 24.12.2026"},
+  "gobek_yaricapi_mm": {"değer": 4.6, "tolerans": 0.001, "açıklama": "düz ve basit kalır, enjektör yeri değişmez; swirler alanı yalnız uçtan büyür", "kaynak": "hasret, 24.12.2026"},
+  "imalat": {"değer": "katmanlı imalat: eksen dik, kubbe altta, swirler kubbeyle tek parça, bilezik yok; malzeme bilinmiyor", "kaynak": "hasret, 24.12.2026"},
+  "cozucu": {"değer": "yalnız MiHAD Corrected", "kaynak": "hasret, 22.12.2026"},
+  "reaktif_baslangic": {"değer": "reaktif koşu önceki sonuçtan uyarlanan alanla değil, normal MiHAD Initialize ile başlar", "kaynak": "hasret, 24.12.2026"},
+  "patch": {"değer": "patch hiçbir hücreyi düşürmez: yeni değer = en büyük(hücre, patch)", "kaynak": "hasret, 23.12.2026"}
+ },
+ "hedef": {
+  "swirler_payi_%": {"en_az": 22, "en_çok": 27, "kaynak": "Claude'un seçimi"},
+  "statik_kayip_soguk_%": {"en_çok": 5, "kaynak": "Claude'un seçimi"},
+  "gobek_geri_akis_mm": {"en_çok": 1, "açıklama": "göbek boyunca ters akış ucun en çok bu kadar gerisine girsin", "kaynak": "Claude'un seçimi"},
+  "non_ortho": {"en_çok": 80, "açıklama": "ağ sınırı 70; 70-80 arası raporlanır, 80 üstü olmaz", "kaynak": "hasret bunu 24.12.2026'da CRM ağı için söyledi, burada da uyguluyoruz"},
+  "skewness": {"en_çok": 4, "kaynak": "ağ ayarı"}
+ },
+ "calisma_sarti": {
+  "açıklama": "Tam halka 0,68 kg/s hava, 14 g/s yakıt; 45 derecelik sektör 1/8. Kaynak: hasret, 24.12.2026",
+  "sektor_hava_kg_s": 0.085, "sektor_yakit_kg_s": 0.00175, "T3_K": 470, "yakit_T_K": 350, "p_Pa": 370000
+ },
+ "kosu": {"sprey_baslangic_it": 500, "patch_sure_it": 500, "toplam_it": 3000, "cekirdek": 6, "dt": 1e-05, "kayit_araligi_it": 100},
+ "tur_klasoru_istisna": {"11": "tur11/r9"}
+}

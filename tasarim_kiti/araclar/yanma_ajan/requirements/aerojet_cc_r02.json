@@ -1,0 +1,52 @@
+{
+  "project": "AeroJET-CC-R02",
+  "_aciklama": "AeroJET mikro turbojet annular yanma odası (8 swirler, 45° sektör). Geometri models/AeroJET-CC-R02.mitcad'den okunur.",
+  "_varsayimlar": [
+    "Tasarım noktası (ṁ=0.40 kg/s, P3=350 kPa, T3=460 K, T4=1050 K) YER TUTUCUDUR: motor çevrim verisiyle değiştirin.",
+    "Yakıt Jet-A (sıvı), LHV 43.2 MJ/kg.",
+    "Liner malzemesi IN625 varsayıldı; kasa IN718 (kalınlık 1.5 mm varsayıldı).",
+    "Delik rolleri x ve çapa göre otomatik atandı (x<=40.5 mm birincil, <=52 mm ikincil, d<=2 mm soğutma); geometry_source.row_roles ile değiştirilebilir.",
+    "Tasarım dışı noktalar (rölanti, %50) tipik mikro turbojet oranlarıyla tahmin edildi."
+  ],
+  "combustor_type": "annular",
+  "fuel": {"name": "Jet-A", "hc_molar_ratio": 1.92, "LHV_J_kg": 43.2e6, "T_fuel_K": 300.0},
+  "geometry_source": {
+    "mitcad": "models/AeroJET-CC-R02.mitcad",
+    "x_pz_end_mm": 40.5,
+    "x_sz_end_mm": 52.0,
+    "cooling_hole_d_max_mm": 2.0,
+    "use_model_N": false,
+    "row_roles": {}
+  },
+  "design_point": {
+    "name": "tasarim_maks_devir",
+    "m_air_kg_s": 0.40,
+    "P3_Pa": 3.5e5,
+    "T3_K": 460.0,
+    "T4_K": 1050.0,
+    "dP34_over_P3": 0.06,
+    "dP_diffuser_over_P3": 0.02,
+    "dP_liner_over_P3_target": 0.035,
+    "combustion_efficiency": 0.98
+  },
+  "off_design_points": [
+    {"name": "yuzde_70_devir", "m_air_kg_s": 0.25, "P3_Pa": 2.1e5, "T3_K": 400.0, "FAR": 0.0120, "SMD_m": 60e-6},
+    {"name": "rolanti", "m_air_kg_s": 0.10, "P3_Pa": 1.3e5, "T3_K": 340.0, "FAR": 0.0105, "SMD_m": 80e-6}
+  ],
+  "envelope": {},
+  "targets": {
+    "pattern_factor_max": 0.25,
+    "liner_metal_T_max_K": 1150.0,
+    "creep_life_h": 500.0,
+    "lcf_cycles": 2000.0,
+    "buckling_safety_factor_min": 3.0,
+    "lbo_margin_min": 1.5
+  },
+  "materials": {"liner": "IN625", "casing": "IN718", "tbc": null},
+  "design_options": {
+    "phi_primary": 1.0,
+    "phi_primary_range": [0.8, 1.6],
+    "casing_material_thickness_m": 0.0015,
+    "inner_casing_thickness_m": 0.0015
+  }
+}

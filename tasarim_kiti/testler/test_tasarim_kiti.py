@@ -1,0 +1,129 @@
+"""Tasarım kiti: mikro skill taksonomisi, alt grup ajanları, konsey, örnek üreticisi ve parçalı örnek bankası."""
+import gzip
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(KIT))
+sys.path.insert(0, str(KIT / "rag"))
+sys.path.insert(0, str(KIT / "uretim"))
+
+
+class Taksonomi(unittest.TestCase):
+    def setUp(self):
+        self.t = json.loads((KIT / "taksonomi.json").read_text(encoding="utf-8"))
+
+    def test_uc_mimari_ve_bes_grup(self):
+        self.assertEqual({k["mimari"] for k in self.t}, {"ortak", "aerojet", "turbofan", "turbosaft"})
+        for mm in ("turbofan", "turbosaft"):
+            gr = {k["grup"] for k in self.t if k["mimari"] == mm}
+            self.assertTrue({"tasarim", "analiz", "cad", "degisiklik", "kok-neden"} <= gr, mm)
+
+    def test_kimlikler_tekil_ve_dosyalar_var(self):
+        ids = [k["id"] for k in self.t]
+        self.assertEqual(len(ids), len(set(ids)))
+        for k in self.t:
+            f = KIT / "skills" / k["mimari"] / k["grup"] / k["altgrup"] / k["id"] / "SKILL.md"
+            self.assertTrue(f.exists(), f)
+            self.assertRegex(k["id"], r"^[a-z0-9-]{3,64}$")
+            self.assertIn(f"name: {k['id']}", f.read_text(encoding="utf-8"))
+
+    def test_mikro_skill_kucuk(self):
+        self.assertLessEqual(max(k["kelime"] for k in self.t), 900)
+
+
+class Ajanlar(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import kur
+        cls.kur = kur
+        cls.ids = {k["id"] for k in json.loads((KIT / "taksonomi.json").read_text(encoding="utf-8"))}
+
+    def test_hiyerarsi(self):
+        A = self.kur.AJANLAR
+        self.assertEqual(A["sef"]["mod"], "primary")
+        liderler = [a for a in A if a.startswith("lider-")]
+        self.assertEqual(len(liderler), 5)
+        for l in liderler:
+            for u in A[l]["alt_ajan"]:
+                self.assertIn(u, A)
+            self.assertLessEqual(len(A[l]["alt_ajan"]), 9)
+        for a in A["sef"]["alt_ajan"]:
+            self.assertIn(a, A)
+
+    def test_her_skill_var_ve_uzman_baglami_kucuk(self):
+        sozluk = {k["id"]: k["kelime"] for k in json.loads((KIT / "taksonomi.json").read_text(encoding="utf-8"))}
+        for ad, a in self.kur.AJANLAR.items():
+            for s in a["skill"]:
+                self.assertIn(s, self.ids, f"{ad}: {s}")
+            self.assertTrue(a["skill"], ad)
+            if not ad.startswith(("sef", "lider", "denetci")):
+                self.assertLess(sum(sozluk[s] for s in a["skill"]), 12000, ad)
+
+    def test_konsey_protokolu_liderlerde(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.kur.ajanlari_yaz(Path(t), "vllm/m", ["rag", "yanma-hesap"])
+            m = (Path(t) / ".opencode" / "agents" / "lider-tasarim.md").read_text(encoding="utf-8")
+        self.assertIn("or-y-konsey-protokolu", m)
+        self.assertIn("action: \"subagent\"", m)
+
+
+class Uretec(unittest.TestCase):
+    def test_kok_neden_kurallari_iki_yonlu(self):
+        from kok_neden_kurallari import KURALLAR, kural_bul
+        for k in KURALLAR:
+            self.assertTrue(k["yan"] and k["etki"] and k["dogrulama"], k["desen"])
+            self.assertIsNone(re.search(r"\d+\.\d", k.get("oneri", "")), k["desen"])  # kuralda sayı yok
+        self.assertEqual(kural_bul("Dış liner metal sıcaklığı")["desen"], "metal sıcaklığı")
+        self.assertEqual(kural_bul("OL4 (seyreltme) jet nüfuzu Y/(H/2)")["desen"], "jet nüfuzu")
+
+    def test_ucuz_ornekler_deterministik_ve_aracli(self):
+        import random
+        import ornek_uret as V
+        a = [V.u_far(random.Random(5), "turbofan") for _ in range(1)][0]
+        b = [V.u_far(random.Random(5), "turbofan") for _ in range(1)][0]
+        self.assertEqual(a, b)
+        self.assertEqual(a["cagrilar"][0]["arac"], "yanma-hesap_far_hesapla")
+        o = V.u_donus(random.Random(7), "turbosaft")
+        self.assertEqual(o["mimari"], "turbosaft")
+        self.assertIn("SONUÇ:", o["cevap"])
+
+    def test_eksik_veri_ornegi_sayi_uretmez(self):
+        import random
+        import ornek_uret as V
+        for i in range(20):
+            o = V.e_eksik(random.Random(i), "turbosaft")
+            self.assertEqual(o["cagrilar"], [])
+            self.assertNotIn("SONUÇ", o["cevap"])
+
+
+class ParcaliBanka(unittest.TestCase):
+    def test_kur_ve_mimari_suzgecli_ara(self):
+        import ornek_fts
+        ornekler = [
+            {"id": "a1", "mimari": "turbosaft", "grup": "tasarim", "altgrup": "boyut", "tur": "arac", "ajan": "t-boyut",
+             "konu": "ts-t-liner-donus", "soru": "Ters akışlı oda dönüş kanalı kaybı?",
+             "cagrilar": [{"arac": "yanma-hesap_ters_akis_donus", "argumanlar": {}}], "cevap": "x"},
+            {"id": "a2", "mimari": "turbofan", "grup": "tasarim", "altgrup": "termo", "tur": "arac", "ajan": "t-boyut",
+             "konu": "or-t-termo", "soru": "Dönüş kanalı yok; FAR nedir?",
+             "cagrilar": [{"arac": "yanma-hesap_far_hesapla", "argumanlar": {}}], "cevap": "y"}]
+        with tempfile.TemporaryDirectory() as t:
+            k = Path(t) / "ornekler"
+            for o in ornekler:
+                (k / o["mimari"]).mkdir(parents=True, exist_ok=True)
+                with gzip.open(k / o["mimari"] / "p000.jsonl.gz", "wt", encoding="utf-8") as f:
+                    f.write(json.dumps(o, ensure_ascii=False) + "\n")
+            h = Path(t) / "dizin"
+            self.assertEqual(ornek_fts.kur(k, h), {"turbofan": 1, "turbosaft": 1})
+            r = ornek_fts.ara(h, "dönüş kanalı kaybı", k=2, mimari="turbosaft")
+            self.assertEqual(r["ornekler"][0]["cagrilar"][0]["arac"], "yanma-hesap_ters_akis_donus")
+            self.assertEqual({o["mimari"] for o in ornek_fts.ara(h, "dönüş kanalı", k=2)["ornekler"]},
+                             {"turbofan", "turbosaft"})
+
+
+if __name__ == "__main__":
+    unittest.main()

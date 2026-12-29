@@ -1,0 +1,100 @@
+{
+  "project": "ornek_turbofan_annular",
+  "_aciklama": "Örnek aero motor (orta itki turbofan çekirdeği) annular yanma odası isterleri. Tüm birimler SI.",
+  "combustor_type": "annular",
+  "fuel": {
+    "name": "Jet-A",
+    "hc_molar_ratio": 1.92,
+    "LHV_J_kg": 43200000.0,
+    "T_fuel_K": 300.0
+  },
+  "design_point": {
+    "name": "takeoff",
+    "m_air_kg_s": 35.0,
+    "P3_Pa": 3000000.0,
+    "T3_K": 830.0,
+    "T4_K": 1750.0,
+    "dP34_over_P3": 0.055,
+    "dP_diffuser_over_P3": 0.015,
+    "combustion_efficiency": 0.999
+  },
+  "off_design_points": [
+    {
+      "name": "climb",
+      "m_air_kg_s": 31.0,
+      "P3_Pa": 2650000.0,
+      "T3_K": 800.0,
+      "FAR": 0.024
+    },
+    {
+      "name": "approach",
+      "m_air_kg_s": 15.5,
+      "P3_Pa": 1200000.0,
+      "T3_K": 640.0,
+      "FAR": 0.015,
+      "SMD_m": 6e-05
+    },
+    {
+      "name": "idle",
+      "m_air_kg_s": 7.5,
+      "P3_Pa": 550000.0,
+      "T3_K": 500.0,
+      "FAR": 0.011,
+      "SMD_m": 8e-05
+    },
+    {
+      "name": "cruise",
+      "m_air_kg_s": 14.0,
+      "P3_Pa": 1250000.0,
+      "T3_K": 740.0,
+      "FAR": 0.023
+    },
+    {
+      "name": "irtifa_dusuk_guc",
+      "m_air_kg_s": 3.2,
+      "P3_Pa": 160000.0,
+      "T3_K": 430.0,
+      "FAR": 0.013,
+      "SMD_m": 9e-05,
+      "_not": "Yüksek irtifa düşük güç: theta (kimyasal yükleme) ve LBO için kritik nokta"
+    }
+  ],
+  "envelope": {
+    "compressor_exit": {
+      "r_hub_m": 0.3,
+      "r_tip_m": 0.325
+    },
+    "turbine_inlet": {
+      "r_hub_m": 0.29,
+      "r_tip_m": 0.345
+    },
+    "r_casing_outer_max_m": 0.42,
+    "r_casing_inner_min_m": 0.2,
+    "length_max_m": 0.5,
+    "prediffuser_area_ratio": 1.6,
+    "inner_bore_pressure_ratio": 0.3,
+    "shaft_speed_rpm": 12000
+  },
+  "targets": {
+    "pattern_factor_max": 0.25,
+    "liner_metal_T_max_K": 1200.0,
+    "creep_life_h": 10000.0,
+    "lcf_cycles": 10000.0,
+    "buckling_safety_factor_min": 3.0,
+    "lbo_margin_min": 1.5
+  },
+  "materials": {
+    "liner": "Haynes230",
+    "casing": "IN718",
+    "tbc": "TBC_YSZ"
+  },
+  "design_options": {
+    "phi_primary": 1.02,
+    "phi_secondary": 0.8,
+    "k_liner_area_ratio": 0.68,
+    "liner_thickness_m": 0.0012,
+    "tbc_thickness_m": 0.0003,
+    "dilution_rows": 1,
+    "cooling_type": "effusion"
+  }
+}

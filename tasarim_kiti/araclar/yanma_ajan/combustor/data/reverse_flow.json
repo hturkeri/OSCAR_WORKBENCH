@@ -1,0 +1,21 @@
+{
+  "_aciklama": "Ters akışlı annular oda (turboşaft) dönüş kanalı sabitleri. Değerler yaklaşıktır; ölçüm/CFD ile doğrulanmalı.",
+  "K_donus_180": {
+    "a": 0.25,
+    "b": 0.35,
+    "bagint": "K = a + b / (R_c/H_t); dinamik basınç q = rho*U^2/2 dönüş girişinde",
+    "durum": "yaklasik",
+    "kaynak": "180° dirsek kayıp eğilimi (Idelchik tipi diyagramların kaba uyarlaması); dogrulanmali"
+  },
+  "Rc_bolu_H_min": {
+    "deger": 1.0,
+    "durum": "yaklasik",
+    "aciklama": "R_c/H_t bunun altında iç duvarda ayrılma ve çıkışta radyal sıcaklık bozulması riski"
+  },
+  "alan_orani_aralik": {
+    "min": 0.8,
+    "max": 1.3,
+    "durum": "yaklasik",
+    "aciklama": "dönüş çıkış/giriş alan oranı; 1'den büyükse difüzyon (ayrılma riski), çok küçükse hızlanma ve kayıp"
+  }
+}

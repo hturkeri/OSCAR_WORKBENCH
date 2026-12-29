@@ -1,0 +1,11 @@
+# Kitin araç sunucuları ve son işleme kodları için Python paketleri (kur.bat .venv'e kurar)
+mcp
+anyio
+numpy
+scipy
+matplotlib
+# İsteğe bağlı:
+#   pyvista            -> liner 3B görseli (aerojet/hesap/liner_3b.py)
+#   cantera            -> 1D hesapta denge kimyası (yoksa yaklaşık yöntem kullanılır)
+#   cadquery-ocp<8     -> STEP kesiti ve CAD kural denetimi; Python 3.11 ile ("py -3.11 -m pip install "cadquery-ocp<8"")
+#                         başka bir python kullanılacaksa YANMA_PY_OCP ortam değişkenine yolunu yazın

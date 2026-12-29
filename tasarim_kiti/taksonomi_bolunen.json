@@ -1,0 +1,3332 @@
+[
+ {
+  "id": "or-t-delik-ve-jet-tasar-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Amaç",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 46
+ },
+ {
+  "id": "or-t-delik-ve-jet-tasar-girdiler-si",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Girdiler (SI)",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 127
+ },
+ {
+  "id": "or-t-delik-ve-jet-tasar-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Adımlar",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 132
+ },
+ {
+  "id": "or-t-delik-ve-jet-tasar-hangi-sayi-hangi-a",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Hangi sayı hangi araçtan",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 172
+ },
+ {
+  "id": "or-t-delik-ve-jet-tasar-denetimler-tipik-d",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Denetimler (tipik; **doğrulanmalı**)",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 116
+ },
+ {
+  "id": "or-t-delik-ve-jet-tasar-sektor-periyodikli",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Sektör periyodikliği ve tam sayı delik <!-- kit-ek-2026-12 -->",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 127
+ },
+ {
+  "id": "or-t-delik-ve-jet-tasar-sik-yapilan-hatala",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Sık yapılan hatalar",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 58
+ },
+ {
+  "id": "or-t-delik-ve-jet-tasar-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 78
+ },
+ {
+  "id": "or-t-delik-ve-jet-tasar-ornek-girdiler-yer",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "delik",
+  "baslik": "Delik ve jet tasarımı — Örnek (girdiler yer tutucudur; çıktılar bu depodaki araçlardan alınmıştır, kendi çağrınla doğrula)",
+  "kaynak": "1d-boyutlandirma/delik-ve-jet-tasarimi",
+  "kelime": 103
+ },
+ {
+  "id": "or-t-hava-dagilimi-ve-b-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "hava",
+  "baslik": "Hava dağılımı ve bölgeler — Amaç",
+  "kaynak": "1d-boyutlandirma/hava-dagilimi-ve-bolgeler",
+  "kelime": 73
+ },
+ {
+  "id": "or-t-hava-dagilimi-ve-b-girdiler-si",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "hava",
+  "baslik": "Hava dağılımı ve bölgeler — Girdiler (SI)",
+  "kaynak": "1d-boyutlandirma/hava-dagilimi-ve-bolgeler",
+  "kelime": 148
+ },
+ {
+  "id": "or-t-hava-dagilimi-ve-b-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "hava",
+  "baslik": "Hava dağılımı ve bölgeler — Adımlar",
+  "kaynak": "1d-boyutlandirma/hava-dagilimi-ve-bolgeler",
+  "kelime": 82
+ },
+ {
+  "id": "or-t-hava-dagilimi-ve-b-hangi-sayi-hangi-a",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "hava",
+  "baslik": "Hava dağılımı ve bölgeler — Hangi sayı hangi araçtan",
+  "kaynak": "1d-boyutlandirma/hava-dagilimi-ve-bolgeler",
+  "kelime": 88
+ },
+ {
+  "id": "or-t-hava-dagilimi-ve-b-denetimler-tipik-d",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "hava",
+  "baslik": "Hava dağılımı ve bölgeler — Denetimler (tipik; **doğrulanmalı**)",
+  "kaynak": "1d-boyutlandirma/hava-dagilimi-ve-bolgeler",
+  "kelime": 114
+ },
+ {
+  "id": "or-t-hava-dagilimi-ve-b-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "hava",
+  "baslik": "Hava dağılımı ve bölgeler — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/hava-dagilimi-ve-bolgeler",
+  "kelime": 64
+ },
+ {
+  "id": "or-t-hava-dagilimi-ve-b-ornek-girdiler-yer",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "hava",
+  "baslik": "Hava dağılımı ve bölgeler — Örnek (girdiler yer tutucudur; çıktılar bu depodaki araçlardan alınmıştır, kendi çağrınla doğrula)",
+  "kaynak": "1d-boyutlandirma/hava-dagilimi-ve-bolgeler",
+  "kelime": 89
+ },
+ {
+  "id": "or-t-isterler-ve-calism-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Amaç",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 59
+ },
+ {
+  "id": "or-t-isterler-ve-calism-eksik-veri-once-so",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Eksik veri: önce sor, sonra hesapla <!-- kit-ek-2026-12 -->",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 248
+ },
+ {
+  "id": "or-t-isterler-ve-calism-girdiler-si",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Girdiler (SI)",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 197
+ },
+ {
+  "id": "or-t-isterler-ve-calism-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Adımlar",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 117
+ },
+ {
+  "id": "or-t-isterler-ve-calism-hangi-sayi-hangi-a",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Hangi sayı hangi araçtan",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 70
+ },
+ {
+  "id": "or-t-isterler-ve-calism-denetimler",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Denetimler",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 126
+ },
+ {
+  "id": "or-t-isterler-ve-calism-sik-yapilan-hatala",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Sık yapılan hatalar",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 52
+ },
+ {
+  "id": "or-t-isterler-ve-calism-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 48
+ },
+ {
+  "id": "or-t-isterler-ve-calism-ornek-yer-tutucu-s",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "isterler",
+  "baslik": "İsterler ve çalışma noktaları — Örnek (yer tutucu sayılar; gerçek tasarım verisi değildir)",
+  "kaynak": "1d-boyutlandirma/isterler-ve-calisma-noktalari",
+  "kelime": 96
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Amaç",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 49
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-model-lefebvre-isi",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Model (Lefebvre ısı dengesi)",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 95
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-girdiler-si",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Girdiler (SI)",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 114
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Adımlar",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 106
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-karar-sirasi",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Karar sırası",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 93
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-hangi-sayi-hangi-a",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Hangi sayı hangi araçtan",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 141
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-denetimler-tipik-d",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Denetimler (tipik; **doğrulanmalı**)",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 70
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-sik-yapilan-hatala",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Sık yapılan hatalar",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 65
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 70
+ },
+ {
+  "id": "or-t-liner-sogutma-ve-d-ornek-yer-tutucu-s",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "sogutma",
+  "baslik": "Liner soğutma ve duvar sıcaklığı — Örnek (yer tutucu senaryo; sayı içermez)",
+  "kaynak": "1d-boyutlandirma/liner-sogutma-ve-duvar-sicakligi",
+  "kelime": 88
+ },
+ {
+  "id": "or-t-mimariye-gore-fark-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "mimari",
+  "baslik": "Mimariye göre farklar — Amaç",
+  "kaynak": "1d-boyutlandirma/mimariye-gore-farklar",
+  "kelime": 51
+ },
+ {
+  "id": "or-t-mimariye-gore-fark-arac-kapsami-bugun",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "mimari",
+  "baslik": "Mimariye göre farklar — Araç kapsamı (bugünkü durum)",
+  "kaynak": "1d-boyutlandirma/mimariye-gore-farklar",
+  "kelime": 201
+ },
+ {
+  "id": "or-t-mimariye-gore-fark-mimari-basina-fark",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "mimari",
+  "baslik": "Mimariye göre farklar — Mimari başına farklar",
+  "kaynak": "1d-boyutlandirma/mimariye-gore-farklar",
+  "kelime": 532
+ },
+ {
+  "id": "or-t-mimariye-gore-fark-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "mimari",
+  "baslik": "Mimariye göre farklar — Adımlar",
+  "kaynak": "1d-boyutlandirma/mimariye-gore-farklar",
+  "kelime": 88
+ },
+ {
+  "id": "or-t-mimariye-gore-fark-sik-yapilan-hatala",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "mimari",
+  "baslik": "Mimariye göre farklar — Sık yapılan hatalar",
+  "kaynak": "1d-boyutlandirma/mimariye-gore-farklar",
+  "kelime": 46
+ },
+ {
+  "id": "or-t-mimariye-gore-fark-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "mimari",
+  "baslik": "Mimariye göre farklar — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/mimariye-gore-farklar",
+  "kelime": 59
+ },
+ {
+  "id": "or-t-mimariye-gore-fark-ornek-girdiler-yer",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "mimari",
+  "baslik": "Mimariye göre farklar — Örnek (girdiler yer tutucudur; çıktılar bu depodaki araçlardan alınmıştır, kendi çağrınla doğrula)",
+  "kaynak": "1d-boyutlandirma/mimariye-gore-farklar",
+  "kelime": 93
+ },
+ {
+  "id": "or-t-performans-ve-emis-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Amaç",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 48
+ },
+ {
+  "id": "or-t-performans-ve-emis-girdiler-si",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Girdiler (SI)",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 98
+ },
+ {
+  "id": "or-t-performans-ve-emis-tanimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Tanımlar",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 74
+ },
+ {
+  "id": "or-t-performans-ve-emis-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Adımlar",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 95
+ },
+ {
+  "id": "or-t-performans-ve-emis-hangi-sayi-hangi-a",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Hangi sayı hangi araçtan",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 163
+ },
+ {
+  "id": "or-t-performans-ve-emis-sorun-donus-adimi",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Sorun → dönüş adımı",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 150
+ },
+ {
+  "id": "or-t-performans-ve-emis-denetimler",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Denetimler",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 80
+ },
+ {
+  "id": "or-t-performans-ve-emis-korelasyon-gecerli",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Korelasyon geçerlilik aralığı <!-- kit-ek-2026-12 -->",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 117
+ },
+ {
+  "id": "or-t-performans-ve-emis-sik-yapilan-hatala",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Sık yapılan hatalar",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 51
+ },
+ {
+  "id": "or-t-performans-ve-emis-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 106
+ },
+ {
+  "id": "or-t-performans-ve-emis-ornek-girdiler-yer",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "performans",
+  "baslik": "Performans ve emisyon — Örnek (girdiler yer tutucudur; çıktılar bu depodaki araçlardan alınmıştır, kendi çağrınla doğrula)",
+  "kaynak": "1d-boyutlandirma/performans-ve-emisyon",
+  "kelime": 103
+ },
+ {
+  "id": "or-t-referans-boyutland-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "boyut",
+  "baslik": "Referans boyutlandırma (A_ref, D_ref, liner alanı, boy) — Amaç",
+  "kaynak": "1d-boyutlandirma/referans-boyutlandirma",
+  "kelime": 55
+ },
+ {
+  "id": "or-t-referans-boyutland-girdiler-si",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "boyut",
+  "baslik": "Referans boyutlandırma (A_ref, D_ref, liner alanı, boy) — Girdiler (SI)",
+  "kaynak": "1d-boyutlandirma/referans-boyutlandirma",
+  "kelime": 125
+ },
+ {
+  "id": "or-t-referans-boyutland-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "boyut",
+  "baslik": "Referans boyutlandırma (A_ref, D_ref, liner alanı, boy) — Adımlar",
+  "kaynak": "1d-boyutlandirma/referans-boyutlandirma",
+  "kelime": 159
+ },
+ {
+  "id": "or-t-referans-boyutland-hangi-sayi-hangi-a",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "boyut",
+  "baslik": "Referans boyutlandırma (A_ref, D_ref, liner alanı, boy) — Hangi sayı hangi araçtan",
+  "kaynak": "1d-boyutlandirma/referans-boyutlandirma",
+  "kelime": 144
+ },
+ {
+  "id": "or-t-referans-boyutland-denetimler-ve-kabu",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "boyut",
+  "baslik": "Referans boyutlandırma (A_ref, D_ref, liner alanı, boy) — Denetimler ve kabul aralıkları (tipik; **doğrulanmalı**)",
+  "kaynak": "1d-boyutlandirma/referans-boyutlandirma",
+  "kelime": 100
+ },
+ {
+  "id": "or-t-referans-boyutland-sik-yapilan-hatala",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "boyut",
+  "baslik": "Referans boyutlandırma (A_ref, D_ref, liner alanı, boy) — Sık yapılan hatalar",
+  "kaynak": "1d-boyutlandirma/referans-boyutlandirma",
+  "kelime": 58
+ },
+ {
+  "id": "or-t-referans-boyutland-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "boyut",
+  "baslik": "Referans boyutlandırma (A_ref, D_ref, liner alanı, boy) — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/referans-boyutlandirma",
+  "kelime": 56
+ },
+ {
+  "id": "or-t-referans-boyutland-ornek-girdiler-yer",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "boyut",
+  "baslik": "Referans boyutlandırma (A_ref, D_ref, liner alanı, boy) — Örnek (girdiler yer tutucudur; çıktılar bu depodaki araçlardan alınmıştır, kendi çağrınla doğrula)",
+  "kaynak": "1d-boyutlandirma/referans-boyutlandirma",
+  "kelime": 147
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Amaç",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 53
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-girdiler-si",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Girdiler (SI)",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 113
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Adımlar",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 281
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-hangi-sayi-hangi-a",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Hangi sayı hangi araçtan",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 161
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-denetimler-tipik-d",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Denetimler (tipik; **doğrulanmalı**)",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 85
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-swirl-sayisi-geome",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Swirl sayısı: geometrik ve CFD tanımı <!-- kit-ek-2026-12 -->",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 115
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-sik-yapilan-hatala",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Sık yapılan hatalar",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 46
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 73
+ },
+ {
+  "id": "or-t-swirler-ve-yakit-e-ornek-girdiler-yer",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "swirler",
+  "baslik": "Swirler ve yakıt enjeksiyonu — Örnek (girdiler yer tutucudur; çıktılar bu depodaki araçlardan alınmıştır, kendi çağrınla doğrula)",
+  "kaynak": "1d-boyutlandirma/swirler-ve-yakit-enjeksiyonu",
+  "kelime": 108
+ },
+ {
+  "id": "or-t-termodinamik-far-a-amac",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "termo",
+  "baslik": "Termodinamik: FAR ve alev sıcaklığı — Amaç",
+  "kaynak": "1d-boyutlandirma/termodinamik-far-alev",
+  "kelime": 56
+ },
+ {
+  "id": "or-t-termodinamik-far-a-girdiler-si",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "termo",
+  "baslik": "Termodinamik: FAR ve alev sıcaklığı — Girdiler (SI)",
+  "kaynak": "1d-boyutlandirma/termodinamik-far-alev",
+  "kelime": 82
+ },
+ {
+  "id": "or-t-termodinamik-far-a-adimlar",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "termo",
+  "baslik": "Termodinamik: FAR ve alev sıcaklığı — Adımlar",
+  "kaynak": "1d-boyutlandirma/termodinamik-far-alev",
+  "kelime": 87
+ },
+ {
+  "id": "or-t-termodinamik-far-a-hangi-sayi-hangi-a",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "termo",
+  "baslik": "Termodinamik: FAR ve alev sıcaklığı — Hangi sayı hangi araçtan",
+  "kaynak": "1d-boyutlandirma/termodinamik-far-alev",
+  "kelime": 114
+ },
+ {
+  "id": "or-t-termodinamik-far-a-denetimler",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "termo",
+  "baslik": "Termodinamik: FAR ve alev sıcaklığı — Denetimler",
+  "kaynak": "1d-boyutlandirma/termodinamik-far-alev",
+  "kelime": 94
+ },
+ {
+  "id": "or-t-termodinamik-far-a-fiziksel-yon-hatir",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "termo",
+  "baslik": "Termodinamik: FAR ve alev sıcaklığı — Fiziksel yön hatırlatmaları",
+  "kaynak": "1d-boyutlandirma/termodinamik-far-alev",
+  "kelime": 47
+ },
+ {
+  "id": "or-t-termodinamik-far-a-ornek-girdiler-yer",
+  "mimari": "ortak",
+  "grup": "tasarim",
+  "altgrup": "termo",
+  "baslik": "Termodinamik: FAR ve alev sıcaklığı — Örnek (girdiler yer tutucudur; çıktılar bu depodaki araçlardan alınmıştır, kendi çağrınla doğrula)",
+  "kaynak": "1d-boyutlandirma/termodinamik-far-alev",
+  "kelime": 120
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Amaç",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 38
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-girdiler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Girdiler",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 55
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Adımlar",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 331
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-kabul-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Kabul ölçütleri",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 67
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-karsilastirmanin-g",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Karşılaştırmanın güvenilmez olduğunu gösteren işaretler",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 79
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-kalibrasyondan-onc",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Kalibrasyondan önce <!-- kit-ek-2026-12 -->",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 108
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Sık hatalar",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 68
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-fizik-hatirlatmasi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Fizik hatırlatması",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 83
+ },
+ {
+  "id": "aj-a-1d-cfd-karsilastir-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "1D – CFD karşılaştırma ve kalibrasyon — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/1d-cfd-karsilastirma-kalibrasyon",
+  "kelime": 127
+ },
+ {
+  "id": "aj-a-aero-termal-son-is-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Aero-termal son işleme (h01–h17) — Amaç",
+  "kaynak": "3d-cfd/aero-termal-son-isleme",
+  "kelime": 57
+ },
+ {
+  "id": "aj-a-aero-termal-son-is-hesap-ailesi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Aero-termal son işleme (h01–h17) — Hesap ailesi",
+  "kaynak": "3d-cfd/aero-termal-son-isleme",
+  "kelime": 462
+ },
+ {
+  "id": "aj-a-aero-termal-son-is-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Aero-termal son işleme (h01–h17) — Adımlar",
+  "kaynak": "3d-cfd/aero-termal-son-isleme",
+  "kelime": 210
+ },
+ {
+  "id": "aj-a-aero-termal-son-is-sonucun-guvenilmez",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Aero-termal son işleme (h01–h17) — Sonucun güvenilmez olduğunu gösteren işaretler",
+  "kaynak": "3d-cfd/aero-termal-son-isleme",
+  "kelime": 73
+ },
+ {
+  "id": "aj-a-aero-termal-son-is-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Aero-termal son işleme (h01–h17) — Sık hatalar",
+  "kaynak": "3d-cfd/aero-termal-son-isleme",
+  "kelime": 58
+ },
+ {
+  "id": "aj-a-aero-termal-son-is-fizik-hatirlatmasi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Aero-termal son işleme (h01–h17) — Fizik hatırlatması",
+  "kaynak": "3d-cfd/aero-termal-son-isleme",
+  "kelime": 61
+ },
+ {
+  "id": "aj-a-aero-termal-son-is-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Aero-termal son işleme (h01–h17) — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/aero-termal-son-isleme",
+  "kelime": 67
+ },
+ {
+  "id": "aj-a-cfd-vaka-kurulumu-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "CFD vaka kurulumu — Amaç",
+  "kaynak": "3d-cfd/cfd-vaka-kurulumu",
+  "kelime": 26
+ },
+ {
+  "id": "aj-a-cfd-vaka-kurulumu-girdiler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "CFD vaka kurulumu — Girdiler",
+  "kaynak": "3d-cfd/cfd-vaka-kurulumu",
+  "kelime": 83
+ },
+ {
+  "id": "aj-a-cfd-vaka-kurulumu-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "CFD vaka kurulumu — Adımlar",
+  "kaynak": "3d-cfd/cfd-vaka-kurulumu",
+  "kelime": 441
+ },
+ {
+  "id": "aj-a-cfd-vaka-kurulumu-kabul-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "CFD vaka kurulumu — Kabul ölçütleri",
+  "kaynak": "3d-cfd/cfd-vaka-kurulumu",
+  "kelime": 54
+ },
+ {
+  "id": "aj-a-cfd-vaka-kurulumu-kurulumun-guvenilm",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "CFD vaka kurulumu — Kurulumun güvenilmez olduğunu gösteren işaretler",
+  "kaynak": "3d-cfd/cfd-vaka-kurulumu",
+  "kelime": 51
+ },
+ {
+  "id": "aj-a-cfd-vaka-kurulumu-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "CFD vaka kurulumu — Sık hatalar",
+  "kaynak": "3d-cfd/cfd-vaka-kurulumu",
+  "kelime": 97
+ },
+ {
+  "id": "aj-a-cfd-vaka-kurulumu-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "CFD vaka kurulumu — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/cfd-vaka-kurulumu",
+  "kelime": 84
+ },
+ {
+  "id": "aj-a-cikis-profili-otdf-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Çıkış profili: OTDF, RTDF — Amaç",
+  "kaynak": "3d-cfd/cikis-profili-otdf",
+  "kelime": 29
+ },
+ {
+  "id": "aj-a-cikis-profili-otdf-tanimlar-referans",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Çıkış profili: OTDF, RTDF — Tanımlar (referans h09; bütün ortalamalar debi ağırlıklı)",
+  "kaynak": "3d-cfd/cikis-profili-otdf",
+  "kelime": 86
+ },
+ {
+  "id": "aj-a-cikis-profili-otdf-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Çıkış profili: OTDF, RTDF — Adımlar",
+  "kaynak": "3d-cfd/cikis-profili-otdf",
+  "kelime": 258
+ },
+ {
+  "id": "aj-a-cikis-profili-otdf-kabul-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Çıkış profili: OTDF, RTDF — Kabul ölçütleri",
+  "kaynak": "3d-cfd/cikis-profili-otdf",
+  "kelime": 61
+ },
+ {
+  "id": "aj-a-cikis-profili-otdf-sonucun-guvenilmez",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Çıkış profili: OTDF, RTDF — Sonucun güvenilmez olduğunu gösteren işaretler",
+  "kaynak": "3d-cfd/cikis-profili-otdf",
+  "kelime": 101
+ },
+ {
+  "id": "aj-a-cikis-profili-otdf-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Çıkış profili: OTDF, RTDF — Sık hatalar",
+  "kaynak": "3d-cfd/cikis-profili-otdf",
+  "kelime": 68
+ },
+ {
+  "id": "aj-a-cikis-profili-otdf-fizik-hatirlatmasi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Çıkış profili: OTDF, RTDF — Fizik hatırlatması",
+  "kaynak": "3d-cfd/cikis-profili-otdf",
+  "kelime": 79
+ },
+ {
+  "id": "aj-a-cikis-profili-otdf-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Çıkış profili: OTDF, RTDF — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/cikis-profili-otdf",
+  "kelime": 85
+ },
+ {
+  "id": "aj-a-kesit-ve-gorselles-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Kesitler ve görselleştirme — Amaç",
+  "kaynak": "3d-cfd/kesit-ve-gorsellestirme",
+  "kelime": 76
+ },
+ {
+  "id": "aj-a-kesit-ve-gorselles-hangi-arac-ne-uret",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Kesitler ve görselleştirme — Hangi araç ne üretir",
+  "kaynak": "3d-cfd/kesit-ve-gorsellestirme",
+  "kelime": 148
+ },
+ {
+  "id": "aj-a-kesit-ve-gorselles-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Kesitler ve görselleştirme — Adımlar",
+  "kaynak": "3d-cfd/kesit-ve-gorsellestirme",
+  "kelime": 193
+ },
+ {
+  "id": "aj-a-kesit-ve-gorselles-kabul-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Kesitler ve görselleştirme — Kabul ölçütleri",
+  "kaynak": "3d-cfd/kesit-ve-gorsellestirme",
+  "kelime": 52
+ },
+ {
+  "id": "aj-a-kesit-ve-gorselles-sonucun-guvenilmez",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Kesitler ve görselleştirme — Sonucun güvenilmez olduğunu gösteren işaretler",
+  "kaynak": "3d-cfd/kesit-ve-gorsellestirme",
+  "kelime": 63
+ },
+ {
+  "id": "aj-a-kesit-ve-gorselles-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Kesitler ve görselleştirme — Sık hatalar",
+  "kaynak": "3d-cfd/kesit-ve-gorsellestirme",
+  "kelime": 115
+ },
+ {
+  "id": "aj-a-kesit-ve-gorselles-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Kesitler ve görselleştirme — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/kesit-ve-gorsellestirme",
+  "kelime": 94
+ },
+ {
+  "id": "aj-a-liner-sicakligi-ch-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Liner sıcaklığı ve CHT — Amaç",
+  "kaynak": "3d-cfd/liner-sicakligi-cht",
+  "kelime": 143
+ },
+ {
+  "id": "aj-a-liner-sicakligi-ch-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Liner sıcaklığı ve CHT — Adımlar",
+  "kaynak": "3d-cfd/liner-sicakligi-cht",
+  "kelime": 275
+ },
+ {
+  "id": "aj-a-liner-sicakligi-ch-kabul-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Liner sıcaklığı ve CHT — Kabul ölçütleri",
+  "kaynak": "3d-cfd/liner-sicakligi-cht",
+  "kelime": 50
+ },
+ {
+  "id": "aj-a-liner-sicakligi-ch-sonucun-guvenilmez",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Liner sıcaklığı ve CHT — Sonucun güvenilmez olduğunu gösteren işaretler",
+  "kaynak": "3d-cfd/liner-sicakligi-cht",
+  "kelime": 94
+ },
+ {
+  "id": "aj-a-liner-sicakligi-ch-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Liner sıcaklığı ve CHT — Sık hatalar",
+  "kaynak": "3d-cfd/liner-sicakligi-cht",
+  "kelime": 64
+ },
+ {
+  "id": "aj-a-liner-sicakligi-ch-fizik-hatirlatmasi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Liner sıcaklığı ve CHT — Fizik hatırlatması",
+  "kaynak": "3d-cfd/liner-sicakligi-cht",
+  "kelime": 90
+ },
+ {
+  "id": "aj-a-liner-sicakligi-ch-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Liner sıcaklığı ve CHT — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/liner-sicakligi-cht",
+  "kelime": 90
+ },
+ {
+  "id": "aj-a-reaktif-fgm-analiz-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Reaktif (FGM) analiz — Amaç",
+  "kaynak": "3d-cfd/reaktif-fgm-analizi",
+  "kelime": 71
+ },
+ {
+  "id": "aj-a-reaktif-fgm-analiz-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Reaktif (FGM) analiz — Adımlar",
+  "kaynak": "3d-cfd/reaktif-fgm-analizi",
+  "kelime": 287
+ },
+ {
+  "id": "aj-a-reaktif-fgm-analiz-kabul-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Reaktif (FGM) analiz — Kabul ölçütleri",
+  "kaynak": "3d-cfd/reaktif-fgm-analizi",
+  "kelime": 84
+ },
+ {
+  "id": "aj-a-reaktif-fgm-analiz-sonucun-guvenilmez",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Reaktif (FGM) analiz — Sonucun güvenilmez olduğunu gösteren işaretler",
+  "kaynak": "3d-cfd/reaktif-fgm-analizi",
+  "kelime": 91
+ },
+ {
+  "id": "aj-a-reaktif-fgm-analiz-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Reaktif (FGM) analiz — Sık hatalar",
+  "kaynak": "3d-cfd/reaktif-fgm-analizi",
+  "kelime": 80
+ },
+ {
+  "id": "aj-a-reaktif-fgm-analiz-fizik-hatirlatmasi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Reaktif (FGM) analiz — Fizik hatırlatması",
+  "kaynak": "3d-cfd/reaktif-fgm-analizi",
+  "kelime": 93
+ },
+ {
+  "id": "aj-a-reaktif-fgm-analiz-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Reaktif (FGM) analiz — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/reaktif-fgm-analizi",
+  "kelime": 59
+ },
+ {
+  "id": "aj-a-soguk-akis-analizi-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Soğuk akış analizi — Amaç",
+  "kaynak": "3d-cfd/soguk-akis-analizi",
+  "kelime": 28
+ },
+ {
+  "id": "aj-a-soguk-akis-analizi-girdiler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Soğuk akış analizi — Girdiler",
+  "kaynak": "3d-cfd/soguk-akis-analizi",
+  "kelime": 58
+ },
+ {
+  "id": "aj-a-soguk-akis-analizi-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Soğuk akış analizi — Adımlar",
+  "kaynak": "3d-cfd/soguk-akis-analizi",
+  "kelime": 260
+ },
+ {
+  "id": "aj-a-soguk-akis-analizi-kabul-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Soğuk akış analizi — Kabul ölçütleri",
+  "kaynak": "3d-cfd/soguk-akis-analizi",
+  "kelime": 102
+ },
+ {
+  "id": "aj-a-soguk-akis-analizi-sonucun-guvenilmez",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Soğuk akış analizi — Sonucun güvenilmez olduğunu gösteren işaretler",
+  "kaynak": "3d-cfd/soguk-akis-analizi",
+  "kelime": 50
+ },
+ {
+  "id": "aj-a-soguk-akis-analizi-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Soğuk akış analizi — Sık hatalar",
+  "kaynak": "3d-cfd/soguk-akis-analizi",
+  "kelime": 61
+ },
+ {
+  "id": "aj-a-soguk-akis-analizi-fizik-hatirlatmasi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Soğuk akış analizi — Fizik hatırlatması",
+  "kaynak": "3d-cfd/soguk-akis-analizi",
+  "kelime": 75
+ },
+ {
+  "id": "aj-a-soguk-akis-analizi-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Soğuk akış analizi — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/soguk-akis-analizi",
+  "kelime": 81
+ },
+ {
+  "id": "aj-a-yakinsama-ve-guven-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Yakınsama ve güvenilirlik — Amaç",
+  "kaynak": "3d-cfd/yakinsama-ve-guvenilirlik",
+  "kelime": 61
+ },
+ {
+  "id": "aj-a-yakinsama-ve-guven-adimlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Yakınsama ve güvenilirlik — Adımlar",
+  "kaynak": "3d-cfd/yakinsama-ve-guvenilirlik",
+  "kelime": 217
+ },
+ {
+  "id": "aj-a-yakinsama-ve-guven-karar-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Yakınsama ve güvenilirlik — Karar ölçütleri",
+  "kaynak": "3d-cfd/yakinsama-ve-guvenilirlik",
+  "kelime": 155
+ },
+ {
+  "id": "aj-a-yakinsama-ve-guven-yaniltici-durumlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Yakınsama ve güvenilirlik — Yanıltıcı durumlar",
+  "kaynak": "3d-cfd/yakinsama-ve-guvenilirlik",
+  "kelime": 117
+ },
+ {
+  "id": "aj-a-yakinsama-ve-guven-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Yakınsama ve güvenilirlik — Sık hatalar",
+  "kaynak": "3d-cfd/yakinsama-ve-guvenilirlik",
+  "kelime": 51
+ },
+ {
+  "id": "aj-a-yakinsama-ve-guven-ornek-ornek-sayila",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "cfd",
+  "baslik": "Yakınsama ve güvenilirlik — Örnek (ÖRNEK: sayılar uydurmadır)",
+  "kaynak": "3d-cfd/yakinsama-ve-guvenilirlik",
+  "kelime": 64
+ },
+ {
+  "id": "aj-k-basinc-kaybi-belirti-tanimi",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Basınç kaybı: yüksek ya da düşük — Belirti tanımı",
+  "kaynak": "kok-neden/basinc-kaybi",
+  "kelime": 100
+ },
+ {
+  "id": "aj-k-basinc-kaybi-kanit-tablosu",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Basınç kaybı: yüksek ya da düşük — Kanıt tablosu",
+  "kaynak": "kok-neden/basinc-kaybi",
+  "kelime": 162
+ },
+ {
+  "id": "aj-k-basinc-kaybi-fiziksel-mekanizma",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Basınç kaybı: yüksek ya da düşük — Fiziksel mekanizma",
+  "kaynak": "kok-neden/basinc-kaybi",
+  "kelime": 115
+ },
+ {
+  "id": "aj-k-basinc-kaybi-aday-tasarim-degis",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Basınç kaybı: yüksek ya da düşük — Aday tasarım değişiklikleri",
+  "kaynak": "kok-neden/basinc-kaybi",
+  "kelime": 204
+ },
+ {
+  "id": "aj-k-basinc-kaybi-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Basınç kaybı: yüksek ya da düşük — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/basinc-kaybi",
+  "kelime": 65
+ },
+ {
+  "id": "aj-k-basinc-kaybi-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Basınç kaybı: yüksek ya da düşük — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/basinc-kaybi",
+  "kelime": 88
+ },
+ {
+  "id": "aj-k-birincil-bolge-ve-altin-kural-yon",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Birincil bölge (PZ) karışım oranı ve hava dağılımı — Altın kural (yön)",
+  "kaynak": "kok-neden/birincil-bolge-ve-hava-dagilimi",
+  "kelime": 32
+ },
+ {
+  "id": "aj-k-birincil-bolge-ve-belirti-tanimi",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Birincil bölge (PZ) karışım oranı ve hava dağılımı — Belirti tanımı",
+  "kaynak": "kok-neden/birincil-bolge-ve-hava-dagilimi",
+  "kelime": 133
+ },
+ {
+  "id": "aj-k-birincil-bolge-ve-kanit-tablosu",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Birincil bölge (PZ) karışım oranı ve hava dağılımı — Kanıt tablosu",
+  "kaynak": "kok-neden/birincil-bolge-ve-hava-dagilimi",
+  "kelime": 223
+ },
+ {
+  "id": "aj-k-birincil-bolge-ve-fiziksel-mekanizma",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Birincil bölge (PZ) karışım oranı ve hava dağılımı — Fiziksel mekanizma",
+  "kaynak": "kok-neden/birincil-bolge-ve-hava-dagilimi",
+  "kelime": 104
+ },
+ {
+  "id": "aj-k-birincil-bolge-ve-aday-tasarim-degis",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Birincil bölge (PZ) karışım oranı ve hava dağılımı — Aday tasarım değişiklikleri",
+  "kaynak": "kok-neden/birincil-bolge-ve-hava-dagilimi",
+  "kelime": 255
+ },
+ {
+  "id": "aj-k-birincil-bolge-ve-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Birincil bölge (PZ) karışım oranı ve hava dağılımı — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/birincil-bolge-ve-hava-dagilimi",
+  "kelime": 81
+ },
+ {
+  "id": "aj-k-birincil-bolge-ve-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Birincil bölge (PZ) karışım oranı ve hava dağılımı — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/birincil-bolge-ve-hava-dagilimi",
+  "kelime": 97
+ },
+ {
+  "id": "aj-k-cikis-profili-otdf-belirti-tanimi",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Çıkış profili: OTDF, RTDF, sıcak paket — Belirti tanımı",
+  "kaynak": "kok-neden/cikis-profili-otdf",
+  "kelime": 107
+ },
+ {
+  "id": "aj-k-cikis-profili-otdf-kanit-tablosu",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Çıkış profili: OTDF, RTDF, sıcak paket — Kanıt tablosu",
+  "kaynak": "kok-neden/cikis-profili-otdf",
+  "kelime": 253
+ },
+ {
+  "id": "aj-k-cikis-profili-otdf-fiziksel-mekanizma",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Çıkış profili: OTDF, RTDF, sıcak paket — Fiziksel mekanizma",
+  "kaynak": "kok-neden/cikis-profili-otdf",
+  "kelime": 119
+ },
+ {
+  "id": "aj-k-cikis-profili-otdf-aday-tasarim-degis",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Çıkış profili: OTDF, RTDF, sıcak paket — Aday tasarım değişiklikleri",
+  "kaynak": "kok-neden/cikis-profili-otdf",
+  "kelime": 248
+ },
+ {
+  "id": "aj-k-cikis-profili-otdf-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Çıkış profili: OTDF, RTDF, sıcak paket — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/cikis-profili-otdf",
+  "kelime": 81
+ },
+ {
+  "id": "aj-k-cikis-profili-otdf-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Çıkış profili: OTDF, RTDF, sıcak paket — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/cikis-profili-otdf",
+  "kelime": 95
+ },
+ {
+  "id": "aj-k-karisim-ve-jet-nuf-belirti-tanimi",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Jet nüfuzu, delik akış katsayısı (C_d) ve karışım — Belirti tanımı",
+  "kaynak": "kok-neden/karisim-ve-jet-nufuzu",
+  "kelime": 107
+ },
+ {
+  "id": "aj-k-karisim-ve-jet-nuf-kanit-tablosu",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Jet nüfuzu, delik akış katsayısı (C_d) ve karışım — Kanıt tablosu",
+  "kaynak": "kok-neden/karisim-ve-jet-nufuzu",
+  "kelime": 219
+ },
+ {
+  "id": "aj-k-karisim-ve-jet-nuf-fiziksel-mekanizma",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Jet nüfuzu, delik akış katsayısı (C_d) ve karışım — Fiziksel mekanizma",
+  "kaynak": "kok-neden/karisim-ve-jet-nufuzu",
+  "kelime": 144
+ },
+ {
+  "id": "aj-k-karisim-ve-jet-nuf-aday-tasarim-degis",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Jet nüfuzu, delik akış katsayısı (C_d) ve karışım — Aday tasarım değişiklikleri",
+  "kaynak": "kok-neden/karisim-ve-jet-nufuzu",
+  "kelime": 254
+ },
+ {
+  "id": "aj-k-karisim-ve-jet-nuf-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Jet nüfuzu, delik akış katsayısı (C_d) ve karışım — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/karisim-ve-jet-nufuzu",
+  "kelime": 96
+ },
+ {
+  "id": "aj-k-karisim-ve-jet-nuf-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Jet nüfuzu, delik akış katsayısı (C_d) ve karışım — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/karisim-ve-jet-nufuzu",
+  "kelime": 112
+ },
+ {
+  "id": "aj-k-kok-neden-yontemi-ne-zaman-kullanili",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Kök neden yöntemi — Ne zaman kullanılır",
+  "kaynak": "kok-neden/kok-neden-yontemi",
+  "kelime": 25
+ },
+ {
+  "id": "aj-k-kok-neden-yontemi-temel-kurallar",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Kök neden yöntemi — Temel kurallar",
+  "kaynak": "kok-neden/kok-neden-yontemi",
+  "kelime": 103
+ },
+ {
+  "id": "aj-k-kok-neden-yontemi-adimlar",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Kök neden yöntemi — Adımlar",
+  "kaynak": "kok-neden/kok-neden-yontemi",
+  "kelime": 494
+ },
+ {
+  "id": "aj-k-kok-neden-yontemi-cevap-bicimi",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Kök neden yöntemi — Cevap biçimi",
+  "kaynak": "kok-neden/kok-neden-yontemi",
+  "kelime": 61
+ },
+ {
+  "id": "aj-k-kok-neden-yontemi-neden-etiketleri-1",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Kök neden yöntemi — Neden etiketleri (14 etiketlik sınıflandırma)",
+  "kaynak": "kok-neden/kok-neden-yontemi",
+  "kelime": 417
+ },
+ {
+  "id": "aj-k-kok-neden-yontemi-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Kök neden yöntemi — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/kok-neden-yontemi",
+  "kelime": 81
+ },
+ {
+  "id": "aj-k-kok-neden-yontemi-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Kök neden yöntemi — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/kok-neden-yontemi",
+  "kelime": 106
+ },
+ {
+  "id": "aj-k-liner-sicakligi-belirti-tanimi",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Liner ve kubbe metal sıcaklığı, sıcak noktalar — Belirti tanımı",
+  "kaynak": "kok-neden/liner-sicakligi",
+  "kelime": 115
+ },
+ {
+  "id": "aj-k-liner-sicakligi-kanit-tablosu",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Liner ve kubbe metal sıcaklığı, sıcak noktalar — Kanıt tablosu",
+  "kaynak": "kok-neden/liner-sicakligi",
+  "kelime": 216
+ },
+ {
+  "id": "aj-k-liner-sicakligi-fiziksel-mekanizma",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Liner ve kubbe metal sıcaklığı, sıcak noktalar — Fiziksel mekanizma",
+  "kaynak": "kok-neden/liner-sicakligi",
+  "kelime": 115
+ },
+ {
+  "id": "aj-k-liner-sicakligi-aday-tasarim-degis",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Liner ve kubbe metal sıcaklığı, sıcak noktalar — Aday tasarım değişiklikleri",
+  "kaynak": "kok-neden/liner-sicakligi",
+  "kelime": 235
+ },
+ {
+  "id": "aj-k-liner-sicakligi-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Liner ve kubbe metal sıcaklığı, sıcak noktalar — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/liner-sicakligi",
+  "kelime": 82
+ },
+ {
+  "id": "aj-k-liner-sicakligi-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Liner ve kubbe metal sıcaklığı, sıcak noktalar — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/liner-sicakligi",
+  "kelime": 117
+ },
+ {
+  "id": "aj-k-sayisal-guvenilirl-belirti-tanimi-ve",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Sayısal güvenilirlik (her analizin ilk adımı) — Belirti tanımı ve eşikler",
+  "kaynak": "kok-neden/sayisal-guvenilirlik",
+  "kelime": 159
+ },
+ {
+  "id": "aj-k-sayisal-guvenilirl-kanit-tablosu-hang",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Sayısal güvenilirlik (her analizin ilk adımı) — Kanıt tablosu: hangi bulgu hangi nedeni destekler",
+  "kaynak": "kok-neden/sayisal-guvenilirlik",
+  "kelime": 171
+ },
+ {
+  "id": "aj-k-sayisal-guvenilirl-fiziksel-sayisal-m",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Sayısal güvenilirlik (her analizin ilk adımı) — Fiziksel/sayısal mekanizma",
+  "kaynak": "kok-neden/sayisal-guvenilirlik",
+  "kelime": 86
+ },
+ {
+  "id": "aj-k-sayisal-guvenilirl-ne-yapilir-tasarim",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Sayısal güvenilirlik (her analizin ilk adımı) — Ne yapılır (tasarım değişikliği DEĞİL)",
+  "kaynak": "kok-neden/sayisal-guvenilirlik",
+  "kelime": 131
+ },
+ {
+  "id": "aj-k-sayisal-guvenilirl-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Sayısal güvenilirlik (her analizin ilk adımı) — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/sayisal-guvenilirlik",
+  "kelime": 79
+ },
+ {
+  "id": "aj-k-sayisal-guvenilirl-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "yontem",
+  "baslik": "Sayısal güvenilirlik (her analizin ilk adımı) — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/sayisal-guvenilirlik",
+  "kelime": 82
+ },
+ {
+  "id": "aj-k-tutusma-ve-lbo-belirti-tanimi",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Tutuşma, alev tutunma ve zayıf sönme (LBO) — Belirti tanımı",
+  "kaynak": "kok-neden/tutusma-ve-lbo",
+  "kelime": 129
+ },
+ {
+  "id": "aj-k-tutusma-ve-lbo-kanit-tablosu",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Tutuşma, alev tutunma ve zayıf sönme (LBO) — Kanıt tablosu",
+  "kaynak": "kok-neden/tutusma-ve-lbo",
+  "kelime": 220
+ },
+ {
+  "id": "aj-k-tutusma-ve-lbo-fiziksel-mekanizma",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Tutuşma, alev tutunma ve zayıf sönme (LBO) — Fiziksel mekanizma",
+  "kaynak": "kok-neden/tutusma-ve-lbo",
+  "kelime": 139
+ },
+ {
+  "id": "aj-k-tutusma-ve-lbo-atesleme-fizigi-ve",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Tutuşma, alev tutunma ve zayıf sönme (LBO) — Ateşleme fiziği ve geçici rejimde sönme <!-- kit-ek-2026-12 -->",
+  "kaynak": "kok-neden/tutusma-ve-lbo",
+  "kelime": 158
+ },
+ {
+  "id": "aj-k-tutusma-ve-lbo-aday-tasarim-degis",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Tutuşma, alev tutunma ve zayıf sönme (LBO) — Aday tasarım değişiklikleri",
+  "kaynak": "kok-neden/tutusma-ve-lbo",
+  "kelime": 189
+ },
+ {
+  "id": "aj-k-tutusma-ve-lbo-yanma-dinamigi-aku",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Tutuşma, alev tutunma ve zayıf sönme (LBO) — Yanma dinamiği / akustik (nitel; etiket `dinamik` — yeni etiket önerisi)",
+  "kaynak": "kok-neden/tutusma-ve-lbo",
+  "kelime": 126
+ },
+ {
+  "id": "aj-k-tutusma-ve-lbo-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Tutuşma, alev tutunma ve zayıf sönme (LBO) — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/tutusma-ve-lbo",
+  "kelime": 71
+ },
+ {
+  "id": "aj-k-tutusma-ve-lbo-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Tutuşma, alev tutunma ve zayıf sönme (LBO) — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/tutusma-ve-lbo",
+  "kelime": 103
+ },
+ {
+  "id": "aj-k-yanma-verimi-co-belirti-tanimi",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Yanma verimi, CO ve UHC — Belirti tanımı",
+  "kaynak": "kok-neden/yanma-verimi-co",
+  "kelime": 84
+ },
+ {
+  "id": "aj-k-yanma-verimi-co-kanit-tablosu",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Yanma verimi, CO ve UHC — Kanıt tablosu",
+  "kaynak": "kok-neden/yanma-verimi-co",
+  "kelime": 209
+ },
+ {
+  "id": "aj-k-yanma-verimi-co-fiziksel-mekanizma",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Yanma verimi, CO ve UHC — Fiziksel mekanizma",
+  "kaynak": "kok-neden/yanma-verimi-co",
+  "kelime": 107
+ },
+ {
+  "id": "aj-k-yanma-verimi-co-aday-tasarim-degis",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Yanma verimi, CO ve UHC — Aday tasarım değişiklikleri",
+  "kaynak": "kok-neden/yanma-verimi-co",
+  "kelime": 195
+ },
+ {
+  "id": "aj-k-yanma-verimi-co-nox-odunlesimi-nit",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Yanma verimi, CO ve UHC — NOx ödünleşimi (nitel; etiket `nox` — yeni etiket önerisi)",
+  "kaynak": "kok-neden/yanma-verimi-co",
+  "kelime": 73
+ },
+ {
+  "id": "aj-k-yanma-verimi-co-sik-akil-yurutme-h",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Yanma verimi, CO ve UHC — Sık akıl yürütme hataları",
+  "kaynak": "kok-neden/yanma-verimi-co",
+  "kelime": 71
+ },
+ {
+  "id": "aj-k-yanma-verimi-co-kisa-ornek-ogretic",
+  "mimari": "aerojet",
+  "grup": "kok-neden",
+  "altgrup": "belirti",
+  "baslik": "Yanma verimi, CO ve UHC — Kısa örnek (öğretici; sayılar gerçek tur sonucu değildir)",
+  "kaynak": "kok-neden/yanma-verimi-co",
+  "kelime": 91
+ },
+ {
+  "id": "aj-a-ag-bagimsizlik-cal-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ bağımsızlık çalışması — Amaç",
+  "kaynak": "mesher/ag-bagimsizlik-calismasi",
+  "kelime": 48
+ },
+ {
+  "id": "aj-a-ag-bagimsizlik-cal-izlenen-buyuklukle",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ bağımsızlık çalışması — İzlenen büyüklükler ve tolerans (başlangıç değerleri, doğrulanmalı)",
+  "kaynak": "mesher/ag-bagimsizlik-calismasi",
+  "kelime": 141
+ },
+ {
+  "id": "aj-a-ag-bagimsizlik-cal-prosedur",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ bağımsızlık çalışması — Prosedür",
+  "kaynak": "mesher/ag-bagimsizlik-calismasi",
+  "kelime": 275
+ },
+ {
+  "id": "aj-a-ag-bagimsizlik-cal-rapor-bicimi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ bağımsızlık çalışması — Rapor biçimi",
+  "kaynak": "mesher/ag-bagimsizlik-calismasi",
+  "kelime": 74
+ },
+ {
+  "id": "aj-a-ag-bagimsizlik-cal-kontroller",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ bağımsızlık çalışması — Kontroller",
+  "kaynak": "mesher/ag-bagimsizlik-calismasi",
+  "kelime": 92
+ },
+ {
+  "id": "aj-a-ag-bagimsizlik-cal-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ bağımsızlık çalışması — Sık yapılan hatalar",
+  "kaynak": "mesher/ag-bagimsizlik-calismasi",
+  "kelime": 71
+ },
+ {
+  "id": "aj-a-ag-bagimsizlik-cal-ornek-sayilar-uydu",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ bağımsızlık çalışması — Örnek (sayılar uydurmadır, yalnız biçimi gösterir)",
+  "kaynak": "mesher/ag-bagimsizlik-calismasi",
+  "kelime": 97
+ },
+ {
+  "id": "aj-a-ag-hata-ayiklama-v-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ hata ayıklama ve iyileştirme — Amaç",
+  "kaynak": "mesher/ag-hata-ayiklama-ve-iyilestirme",
+  "kelime": 90
+ },
+ {
+  "id": "aj-a-ag-hata-ayiklama-v-belirti-neden-ilk",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ hata ayıklama ve iyileştirme — Belirti → neden → ilk hamle",
+  "kaynak": "mesher/ag-hata-ayiklama-ve-iyilestirme",
+  "kelime": 328
+ },
+ {
+  "id": "aj-a-ag-hata-ayiklama-v-prosedur",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ hata ayıklama ve iyileştirme — Prosedür",
+  "kaynak": "mesher/ag-hata-ayiklama-ve-iyilestirme",
+  "kelime": 288
+ },
+ {
+  "id": "aj-a-ag-hata-ayiklama-v-kontroller",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ hata ayıklama ve iyileştirme — Kontroller",
+  "kaynak": "mesher/ag-hata-ayiklama-ve-iyilestirme",
+  "kelime": 53
+ },
+ {
+  "id": "aj-a-ag-hata-ayiklama-v-onay-gerektiren-ad",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ hata ayıklama ve iyileştirme — Onay gerektiren adımlar",
+  "kaynak": "mesher/ag-hata-ayiklama-ve-iyilestirme",
+  "kelime": 49
+ },
+ {
+  "id": "aj-a-ag-hata-ayiklama-v-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ hata ayıklama ve iyileştirme — Sık yapılan hatalar",
+  "kaynak": "mesher/ag-hata-ayiklama-ve-iyilestirme",
+  "kelime": 65
+ },
+ {
+  "id": "aj-a-ag-hata-ayiklama-v-ornek-gercek-vaka",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ hata ayıklama ve iyileştirme — Örnek (gerçek vaka notu: AeroJET S120)",
+  "kaynak": "mesher/ag-hata-ayiklama-ve-iyilestirme",
+  "kelime": 58
+ },
+ {
+  "id": "aj-a-ag-kalite-kabul-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ kalite kabul — Amaç",
+  "kaynak": "mesher/ag-kalite-kabul",
+  "kelime": 57
+ },
+ {
+  "id": "aj-a-ag-kalite-kabul-kabul-tablosu",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ kalite kabul — Kabul tablosu",
+  "kaynak": "mesher/ag-kalite-kabul",
+  "kelime": 201
+ },
+ {
+  "id": "aj-a-ag-kalite-kabul-prosedur",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ kalite kabul — Prosedür",
+  "kaynak": "mesher/ag-kalite-kabul",
+  "kelime": 177
+ },
+ {
+  "id": "aj-a-ag-kalite-kabul-rapor-bicimi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ kalite kabul — Rapor biçimi",
+  "kaynak": "mesher/ag-kalite-kabul",
+  "kelime": 50
+ },
+ {
+  "id": "aj-a-ag-kalite-kabul-kontroller",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ kalite kabul — Kontroller",
+  "kaynak": "mesher/ag-kalite-kabul",
+  "kelime": 106
+ },
+ {
+  "id": "aj-a-ag-kalite-kabul-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ kalite kabul — Sık yapılan hatalar",
+  "kaynak": "mesher/ag-kalite-kabul",
+  "kelime": 52
+ },
+ {
+  "id": "aj-a-ag-kalite-kabul-ornek-gercek-kosu",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Ağ kalite kabul — Örnek (gerçek koşu: AeroJET S120, medium, cfg'de `maxNonOrtho 75`)",
+  "kaynak": "mesher/ag-kalite-kabul",
+  "kelime": 123
+ },
+ {
+  "id": "aj-a-bolgesel-boyut-ata-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Bölgesel boyut atama — Amaç",
+  "kaynak": "mesher/bolgesel-boyut-atama",
+  "kelime": 71
+ },
+ {
+  "id": "aj-a-bolgesel-boyut-ata-kural-tablosu-boyu",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Bölgesel boyut atama — Kural tablosu (boyut = ölçü / N)",
+  "kaynak": "mesher/bolgesel-boyut-atama",
+  "kelime": 416
+ },
+ {
+  "id": "aj-a-bolgesel-boyut-ata-prosedur",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Bölgesel boyut atama — Prosedür",
+  "kaynak": "mesher/bolgesel-boyut-atama",
+  "kelime": 168
+ },
+ {
+  "id": "aj-a-bolgesel-boyut-ata-kontroller",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Bölgesel boyut atama — Kontroller",
+  "kaynak": "mesher/bolgesel-boyut-atama",
+  "kelime": 115
+ },
+ {
+  "id": "aj-a-bolgesel-boyut-ata-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Bölgesel boyut atama — Sık yapılan hatalar",
+  "kaynak": "mesher/bolgesel-boyut-atama",
+  "kelime": 81
+ },
+ {
+  "id": "aj-a-bolgesel-boyut-ata-ornek-gercek-vaka",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Bölgesel boyut atama — Örnek (gerçek vaka: AeroJET-CC-R02 medium ağı, uzunluklar mm)",
+  "kaynak": "mesher/bolgesel-boyut-atama",
+  "kelime": 68
+ },
+ {
+  "id": "aj-a-coarse-medium-fine-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Coarse / medium / fine seviyeleri — Amaç",
+  "kaynak": "mesher/coarse-medium-fine-seviyeleri",
+  "kelime": 49
+ },
+ {
+  "id": "aj-a-coarse-medium-fine-seviye-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Coarse / medium / fine seviyeleri — Seviye ölçütleri",
+  "kaynak": "mesher/coarse-medium-fine-seviyeleri",
+  "kelime": 310
+ },
+ {
+  "id": "aj-a-coarse-medium-fine-olcekleme-kurali",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Coarse / medium / fine seviyeleri — Ölçekleme kuralı",
+  "kaynak": "mesher/coarse-medium-fine-seviyeleri",
+  "kelime": 103
+ },
+ {
+  "id": "aj-a-coarse-medium-fine-prosedur",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Coarse / medium / fine seviyeleri — Prosedür",
+  "kaynak": "mesher/coarse-medium-fine-seviyeleri",
+  "kelime": 186
+ },
+ {
+  "id": "aj-a-coarse-medium-fine-kontroller",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Coarse / medium / fine seviyeleri — Kontroller",
+  "kaynak": "mesher/coarse-medium-fine-seviyeleri",
+  "kelime": 91
+ },
+ {
+  "id": "aj-a-coarse-medium-fine-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Coarse / medium / fine seviyeleri — Sık yapılan hatalar",
+  "kaynak": "mesher/coarse-medium-fine-seviyeleri",
+  "kelime": 76
+ },
+ {
+  "id": "aj-a-coarse-medium-fine-ornek-r-1-3-medium",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Coarse / medium / fine seviyeleri — Örnek (r = 1.3; medium gerçek AeroJET ayarı, coarse ve fine ondan ölçeklenmiş örnek değerlerdir, mm)",
+  "kaynak": "mesher/coarse-medium-fine-seviyeleri",
+  "kelime": 129
+ },
+ {
+  "id": "aj-a-geometri-ve-bolge-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Geometri ve bölge tanıma — Amaç",
+  "kaynak": "mesher/geometri-ve-bolge-tanima",
+  "kelime": 84
+ },
+ {
+  "id": "aj-a-geometri-ve-bolge-bolge-sozlugu",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Geometri ve bölge tanıma — Bölge sözlüğü",
+  "kaynak": "mesher/geometri-ve-bolge-tanima",
+  "kelime": 265
+ },
+ {
+  "id": "aj-a-geometri-ve-bolge-prosedur",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Geometri ve bölge tanıma — Prosedür",
+  "kaynak": "mesher/geometri-ve-bolge-tanima",
+  "kelime": 203
+ },
+ {
+  "id": "aj-a-geometri-ve-bolge-cfg-karsiligi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Geometri ve bölge tanıma — cfg karşılığı",
+  "kaynak": "mesher/geometri-ve-bolge-tanima",
+  "kelime": 45
+ },
+ {
+  "id": "aj-a-geometri-ve-bolge-kontroller",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Geometri ve bölge tanıma — Kontroller",
+  "kaynak": "mesher/geometri-ve-bolge-tanima",
+  "kelime": 79
+ },
+ {
+  "id": "aj-a-geometri-ve-bolge-ag-istegi-geldigin",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Geometri ve bölge tanıma — Ağ isteği geldiğinde önce sorulacaklar <!-- kit-ek-2026-12 -->",
+  "kaynak": "mesher/geometri-ve-bolge-tanima",
+  "kelime": 98
+ },
+ {
+  "id": "aj-a-geometri-ve-bolge-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Geometri ve bölge tanıma — Sık yapılan hatalar",
+  "kaynak": "mesher/geometri-ve-bolge-tanima",
+  "kelime": 66
+ },
+ {
+  "id": "aj-a-geometri-ve-bolge-ornek-gercek-vaka",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Geometri ve bölge tanıma — Örnek (gerçek vaka: AeroJET-CC-R02, 45° sektör)",
+  "kaynak": "mesher/geometri-ve-bolge-tanima",
+  "kelime": 103
+ },
+ {
+  "id": "aj-a-sinir-tabakasi-ve-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Sınır tabakası ve y+ — Amaç",
+  "kaynak": "mesher/sinir-tabakasi-ve-yplus",
+  "kelime": 28
+ },
+ {
+  "id": "aj-a-sinir-tabakasi-ve-girdiler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Sınır tabakası ve y+ — Girdiler",
+  "kaynak": "mesher/sinir-tabakasi-ve-yplus",
+  "kelime": 88
+ },
+ {
+  "id": "aj-a-sinir-tabakasi-ve-strateji-tablosu",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Sınır tabakası ve y+ — Strateji tablosu",
+  "kaynak": "mesher/sinir-tabakasi-ve-yplus",
+  "kelime": 122
+ },
+ {
+  "id": "aj-a-sinir-tabakasi-ve-layers-satiri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Sınır tabakası ve y+ — `layers` satırı",
+  "kaynak": "mesher/sinir-tabakasi-ve-yplus",
+  "kelime": 200
+ },
+ {
+  "id": "aj-a-sinir-tabakasi-ve-prosedur",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Sınır tabakası ve y+ — Prosedür",
+  "kaynak": "mesher/sinir-tabakasi-ve-yplus",
+  "kelime": 218
+ },
+ {
+  "id": "aj-a-sinir-tabakasi-ve-kabul-olcutleri",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Sınır tabakası ve y+ — Kabul ölçütleri",
+  "kaynak": "mesher/sinir-tabakasi-ve-yplus",
+  "kelime": 140
+ },
+ {
+  "id": "aj-a-sinir-tabakasi-ve-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Sınır tabakası ve y+ — Sık yapılan hatalar",
+  "kaynak": "mesher/sinir-tabakasi-ve-yplus",
+  "kelime": 70
+ },
+ {
+  "id": "aj-a-sinir-tabakasi-ve-ornek-gercek-olcum",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Sınır tabakası ve y+ — Örnek (gerçek ölçüm: AeroJET, h1 0.1 mm, 3 katman, 870 444 hücre, fgmEWTRealizableKEpsilon)",
+  "kaynak": "mesher/sinir-tabakasi-ve-yplus",
+  "kelime": 112
+ },
+ {
+  "id": "aj-a-workbench-ag-hucre-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Workbench ağ hücresi — Amaç",
+  "kaynak": "mesher/workbench-ag-hucresi",
+  "kelime": 64
+ },
+ {
+  "id": "aj-a-workbench-ag-hucre-araclar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Workbench ağ hücresi — Araçlar",
+  "kaynak": "mesher/workbench-ag-hucresi",
+  "kelime": 98
+ },
+ {
+  "id": "aj-a-workbench-ag-hucre-hucre-ayarlari-ve",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Workbench ağ hücresi — Hücre ayarları ve parametreler",
+  "kaynak": "mesher/workbench-ag-hucresi",
+  "kelime": 177
+ },
+ {
+  "id": "aj-a-workbench-ag-hucre-prosedur",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Workbench ağ hücresi — Prosedür",
+  "kaynak": "mesher/workbench-ag-hucresi",
+  "kelime": 213
+ },
+ {
+  "id": "aj-a-workbench-ag-hucre-kontroller",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Workbench ağ hücresi — Kontroller",
+  "kaynak": "mesher/workbench-ag-hucresi",
+  "kelime": 112
+ },
+ {
+  "id": "aj-a-workbench-ag-hucre-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "ag",
+  "baslik": "Workbench ağ hücresi — Sık yapılan hatalar",
+  "kaynak": "mesher/workbench-ag-hucresi",
+  "kelime": 105
+ },
+ {
+  "id": "aj-c-cad-imalat-kuralla-amac",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "CAD / imalat kuralları — Amaç",
+  "kaynak": "mitcad/cad-imalat-kurallari",
+  "kelime": 55
+ },
+ {
+  "id": "aj-c-cad-imalat-kuralla-kurallar-ve-esikle",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "CAD / imalat kuralları — Kurallar ve eşikler",
+  "kaynak": "mitcad/cad-imalat-kurallari",
+  "kelime": 308
+ },
+ {
+  "id": "aj-c-cad-imalat-kuralla-adimlar",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "CAD / imalat kuralları — Adımlar",
+  "kaynak": "mitcad/cad-imalat-kurallari",
+  "kelime": 181
+ },
+ {
+  "id": "aj-c-cad-imalat-kuralla-denetimler",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "CAD / imalat kuralları — Denetimler",
+  "kaynak": "mitcad/cad-imalat-kurallari",
+  "kelime": 100
+ },
+ {
+  "id": "aj-c-cad-imalat-kuralla-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "CAD / imalat kuralları — Sık yapılan hatalar",
+  "kaynak": "mitcad/cad-imalat-kurallari",
+  "kelime": 68
+ },
+ {
+  "id": "aj-c-cad-imalat-kuralla-ornek-ornektir",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "CAD / imalat kuralları — Örnek (örnektir)",
+  "kaynak": "mitcad/cad-imalat-kurallari",
+  "kelime": 75
+ },
+ {
+  "id": "aj-d-delik-sirasi-degis-amac",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Delik sırası değişikliği — Amaç",
+  "kaynak": "mitcad/delik-sirasi-degisikligi",
+  "kelime": 62
+ },
+ {
+  "id": "aj-d-delik-sirasi-degis-hangi-yol",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Delik sırası değişikliği — Hangi yol?",
+  "kaynak": "mitcad/delik-sirasi-degisikligi",
+  "kelime": 85
+ },
+ {
+  "id": "aj-d-delik-sirasi-degis-adimlar-canli-mitc",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Delik sırası değişikliği — Adımlar — canlı MitCad (çap / adet)",
+  "kaynak": "mitcad/delik-sirasi-degisikligi",
+  "kelime": 113
+ },
+ {
+  "id": "aj-d-delik-sirasi-degis-adimlar-cevrimdisi",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Delik sırası değişikliği — Adımlar — çevrimdışı kaydırma",
+  "kaynak": "mitcad/delik-sirasi-degisikligi",
+  "kelime": 148
+ },
+ {
+  "id": "aj-d-delik-sirasi-degis-denetimler",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Delik sırası değişikliği — Denetimler",
+  "kaynak": "mitcad/delik-sirasi-degisikligi",
+  "kelime": 100
+ },
+ {
+  "id": "aj-d-delik-sirasi-degis-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Delik sırası değişikliği — Sık yapılan hatalar",
+  "kaynak": "mitcad/delik-sirasi-degisikligi",
+  "kelime": 72
+ },
+ {
+  "id": "aj-d-delik-sirasi-degis-ornek-ornektir",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Delik sırası değişikliği — Örnek (örnektir)",
+  "kaynak": "mitcad/delik-sirasi-degisikligi",
+  "kelime": 77
+ },
+ {
+  "id": "aj-c-kesit-ve-gorsel-de-amac",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Kesit ve görsel denetim — Amaç",
+  "kaynak": "mitcad/kesit-ve-gorsel-denetim",
+  "kelime": 82
+ },
+ {
+  "id": "aj-c-kesit-ve-gorsel-de-adimlar",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Kesit ve görsel denetim — Adımlar",
+  "kaynak": "mitcad/kesit-ve-gorsel-denetim",
+  "kelime": 262
+ },
+ {
+  "id": "aj-c-kesit-ve-gorsel-de-denetim-listesi",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Kesit ve görsel denetim — Denetim listesi",
+  "kaynak": "mitcad/kesit-ve-gorsel-denetim",
+  "kelime": 104
+ },
+ {
+  "id": "aj-c-kesit-ve-gorsel-de-onay-gerektiren-ad",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Kesit ve görsel denetim — Onay gerektiren adımlar",
+  "kaynak": "mitcad/kesit-ve-gorsel-denetim",
+  "kelime": 52
+ },
+ {
+  "id": "aj-c-kesit-ve-gorsel-de-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Kesit ve görsel denetim — Sık yapılan hatalar",
+  "kaynak": "mitcad/kesit-ve-gorsel-denetim",
+  "kelime": 60
+ },
+ {
+  "id": "aj-c-kesit-ve-gorsel-de-ornek-ornektir",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Kesit ve görsel denetim — Örnek (örnektir)",
+  "kaynak": "mitcad/kesit-ve-gorsel-denetim",
+  "kelime": 47
+ },
+ {
+  "id": "aj-c-mitcad-hata-ayikla-amac",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad hata ayıklama — Amaç",
+  "kaynak": "mitcad/mitcad-hata-ayiklama",
+  "kelime": 48
+ },
+ {
+  "id": "aj-c-mitcad-hata-ayikla-once-durumu-oku-he",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad hata ayıklama — Önce durumu oku (hepsi yalnız okur)",
+  "kaynak": "mitcad/mitcad-hata-ayiklama",
+  "kelime": 58
+ },
+ {
+  "id": "aj-c-mitcad-hata-ayikla-belirti-neden-cozu",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad hata ayıklama — Belirti → neden → çözüm",
+  "kaynak": "mitcad/mitcad-hata-ayiklama",
+  "kelime": 358
+ },
+ {
+  "id": "aj-c-mitcad-hata-ayikla-kurtarma-sirasi-ba",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad hata ayıklama — Kurtarma sırası (başarısız özellik)",
+  "kaynak": "mitcad/mitcad-hata-ayiklama",
+  "kelime": 184
+ },
+ {
+  "id": "aj-c-mitcad-hata-ayikla-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad hata ayıklama — Sık yapılan hatalar",
+  "kaynak": "mitcad/mitcad-hata-ayiklama",
+  "kelime": 54
+ },
+ {
+  "id": "aj-c-mitcad-hata-ayikla-ornek-ornektir",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad hata ayıklama — Örnek (örnektir)",
+  "kaynak": "mitcad/mitcad-hata-ayiklama",
+  "kelime": 69
+ },
+ {
+  "id": "aj-c-mitcad-model-tanim-amac",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad model tanıma — Amaç",
+  "kaynak": "mitcad/mitcad-model-tanima",
+  "kelime": 44
+ },
+ {
+  "id": "aj-c-mitcad-model-tanim-yanma-odasi-sozlug",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad model tanıma — Yanma odası sözlüğü (AeroJET sözleşmesi)",
+  "kaynak": "mitcad/mitcad-model-tanima",
+  "kelime": 176
+ },
+ {
+  "id": "aj-c-mitcad-model-tanim-adimlar",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad model tanıma — Adımlar",
+  "kaynak": "mitcad/mitcad-model-tanima",
+  "kelime": 164
+ },
+ {
+  "id": "aj-c-mitcad-model-tanim-birimler",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad model tanıma — Birimler",
+  "kaynak": "mitcad/mitcad-model-tanima",
+  "kelime": 45
+ },
+ {
+  "id": "aj-c-mitcad-model-tanim-denetimler",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad model tanıma — Denetimler",
+  "kaynak": "mitcad/mitcad-model-tanima",
+  "kelime": 98
+ },
+ {
+  "id": "aj-c-mitcad-model-tanim-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad model tanıma — Sık yapılan hatalar",
+  "kaynak": "mitcad/mitcad-model-tanima",
+  "kelime": 45
+ },
+ {
+  "id": "aj-c-mitcad-model-tanim-ornek-ornektir",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "MitCad model tanıma — Örnek (örnektir)",
+  "kaynak": "mitcad/mitcad-model-tanima",
+  "kelime": 55
+ },
+ {
+  "id": "aj-c-parametre-okuma-ve-amac",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Parametre okuma ve adlandırma — Amaç",
+  "kaynak": "mitcad/parametre-okuma-ve-adlandirma",
+  "kelime": 47
+ },
+ {
+  "id": "aj-c-parametre-okuma-ve-ad-sozlesmesi",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Parametre okuma ve adlandırma — Ad sözleşmesi",
+  "kaynak": "mitcad/parametre-okuma-ve-adlandirma",
+  "kelime": 123
+ },
+ {
+  "id": "aj-c-parametre-okuma-ve-adimlar",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Parametre okuma ve adlandırma — Adımlar",
+  "kaynak": "mitcad/parametre-okuma-ve-adlandirma",
+  "kelime": 128
+ },
+ {
+  "id": "aj-c-parametre-okuma-ve-birimler",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Parametre okuma ve adlandırma — Birimler",
+  "kaynak": "mitcad/parametre-okuma-ve-adlandirma",
+  "kelime": 62
+ },
+ {
+  "id": "aj-c-parametre-okuma-ve-denetimler",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Parametre okuma ve adlandırma — Denetimler",
+  "kaynak": "mitcad/parametre-okuma-ve-adlandirma",
+  "kelime": 81
+ },
+ {
+  "id": "aj-c-parametre-okuma-ve-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Parametre okuma ve adlandırma — Sık yapılan hatalar",
+  "kaynak": "mitcad/parametre-okuma-ve-adlandirma",
+  "kelime": 54
+ },
+ {
+  "id": "aj-c-parametre-okuma-ve-ornek-ornektir",
+  "mimari": "aerojet",
+  "grup": "cad",
+  "altgrup": "mitcad",
+  "baslik": "Parametre okuma ve adlandırma — Örnek (örnektir)",
+  "kaynak": "mitcad/parametre-okuma-ve-adlandirma",
+  "kelime": 131
+ },
+ {
+  "id": "aj-d-revizyon-kaydetme-amac",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Revizyon kaydetme ve STEP dışa aktarma — Amaç",
+  "kaynak": "mitcad/revizyon-kaydetme-step-disa-aktarma",
+  "kelime": 61
+ },
+ {
+  "id": "aj-d-revizyon-kaydetme-adlandirma",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Revizyon kaydetme ve STEP dışa aktarma — Adlandırma",
+  "kaynak": "mitcad/revizyon-kaydetme-step-disa-aktarma",
+  "kelime": 59
+ },
+ {
+  "id": "aj-d-revizyon-kaydetme-adimlar",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Revizyon kaydetme ve STEP dışa aktarma — Adımlar",
+  "kaynak": "mitcad/revizyon-kaydetme-step-disa-aktarma",
+  "kelime": 199
+ },
+ {
+  "id": "aj-d-revizyon-kaydetme-yuz-adlandirma-adl",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Revizyon kaydetme ve STEP dışa aktarma — Yüz adlandırma (adlar eksikse)",
+  "kaynak": "mitcad/revizyon-kaydetme-step-disa-aktarma",
+  "kelime": 194
+ },
+ {
+  "id": "aj-d-revizyon-kaydetme-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Revizyon kaydetme ve STEP dışa aktarma — Sık yapılan hatalar",
+  "kaynak": "mitcad/revizyon-kaydetme-step-disa-aktarma",
+  "kelime": 58
+ },
+ {
+  "id": "aj-d-revizyon-kaydetme-ornek-ornektir",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Revizyon kaydetme ve STEP dışa aktarma — Örnek (örnektir)",
+  "kaynak": "mitcad/revizyon-kaydetme-step-disa-aktarma",
+  "kelime": 55
+ },
+ {
+  "id": "aj-d-swirler-ve-kubbe-d-amac",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Swirler ve kubbe değişikliği — Amaç",
+  "kaynak": "mitcad/swirler-ve-kubbe-degisikligi",
+  "kelime": 66
+ },
+ {
+  "id": "aj-d-swirler-ve-kubbe-d-parametreler-r02",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Swirler ve kubbe değişikliği — Parametreler (R02)",
+  "kaynak": "mitcad/swirler-ve-kubbe-degisikligi",
+  "kelime": 130
+ },
+ {
+  "id": "aj-d-swirler-ve-kubbe-d-adimlar",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Swirler ve kubbe değişikliği — Adımlar",
+  "kaynak": "mitcad/swirler-ve-kubbe-degisikligi",
+  "kelime": 191
+ },
+ {
+  "id": "aj-d-swirler-ve-kubbe-d-denetimler",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Swirler ve kubbe değişikliği — Denetimler",
+  "kaynak": "mitcad/swirler-ve-kubbe-degisikligi",
+  "kelime": 138
+ },
+ {
+  "id": "aj-d-swirler-ve-kubbe-d-sik-yapilan-hatala",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Swirler ve kubbe değişikliği — Sık yapılan hatalar",
+  "kaynak": "mitcad/swirler-ve-kubbe-degisikligi",
+  "kelime": 62
+ },
+ {
+  "id": "aj-d-swirler-ve-kubbe-d-ornek-ornektir",
+  "mimari": "aerojet",
+  "grup": "degisiklik",
+  "altgrup": "cad-degisiklik",
+  "baslik": "Swirler ve kubbe değişikliği — Örnek (örnektir)",
+  "kaynak": "mitcad/swirler-ve-kubbe-degisikligi",
+  "kelime": 75
+ },
+ {
+  "id": "or-y-eksik-veri-tumu",
+  "mimari": "ortak",
+  "grup": "yontem",
+  "altgrup": "kural",
+  "baslik": "Eksik veri: önce sor, sonra hesapla — Tümü",
+  "kaynak": "ortak/eksik-veri",
+  "kelime": 248
+ },
+ {
+  "id": "or-y-ornek-kullanimi-amac",
+  "mimari": "ortak",
+  "grup": "yontem",
+  "altgrup": "kural",
+  "baslik": "Çözülmüş örnekleri kullanma — Amaç",
+  "kaynak": "ortak/ornek-kullanimi",
+  "kelime": 53
+ },
+ {
+  "id": "or-y-ornek-kullanimi-yontem",
+  "mimari": "ortak",
+  "grup": "yontem",
+  "altgrup": "kural",
+  "baslik": "Çözülmüş örnekleri kullanma — Yöntem",
+  "kaynak": "ortak/ornek-kullanimi",
+  "kelime": 209
+ },
+ {
+  "id": "aj-a-apply-operations-a-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "apply_operations ile atomik kurulum — Amaç",
+  "kaynak": "workbench-mcp/apply-operations-atomik-kurulum",
+  "kelime": 98
+ },
+ {
+  "id": "aj-a-apply-operations-a-eylemler-tam-liste",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "apply_operations ile atomik kurulum — Eylemler (tam liste: `workbench://actions` kaynağı)",
+  "kaynak": "workbench-mcp/apply-operations-atomik-kurulum",
+  "kelime": 176
+ },
+ {
+  "id": "aj-a-apply-operations-a-yontem",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "apply_operations ile atomik kurulum — Yöntem",
+  "kaynak": "workbench-mcp/apply-operations-atomik-kurulum",
+  "kelime": 174
+ },
+ {
+  "id": "aj-a-apply-operations-a-ornek",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "apply_operations ile atomik kurulum — Örnek",
+  "kaynak": "workbench-mcp/apply-operations-atomik-kurulum",
+  "kelime": 63
+ },
+ {
+  "id": "aj-a-canli-gui-izleme-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Canlı GUI izleme — Amaç",
+  "kaynak": "workbench-mcp/canli-gui-izleme",
+  "kelime": 48
+ },
+ {
+  "id": "aj-a-canli-gui-izleme-iki-yol",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Canlı GUI izleme — İki yol",
+  "kaynak": "workbench-mcp/canli-gui-izleme",
+  "kelime": 170
+ },
+ {
+  "id": "aj-a-canli-gui-izleme-yontem-kullaniciyi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Canlı GUI izleme — Yöntem (kullanıcıyı izleme)",
+  "kaynak": "workbench-mcp/canli-gui-izleme",
+  "kelime": 71
+ },
+ {
+  "id": "aj-a-canli-gui-izleme-yontem-pencereyi-s",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Canlı GUI izleme — Yöntem (pencereyi sürme)",
+  "kaynak": "workbench-mcp/canli-gui-izleme",
+  "kelime": 114
+ },
+ {
+  "id": "aj-a-canli-gui-izleme-onay-gerektiren",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Canlı GUI izleme — Onay gerektiren",
+  "kaynak": "workbench-mcp/canli-gui-izleme",
+  "kelime": 98
+ },
+ {
+  "id": "aj-a-canli-gui-izleme-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Canlı GUI izleme — Sık hatalar",
+  "kaynak": "workbench-mcp/canli-gui-izleme",
+  "kelime": 81
+ },
+ {
+  "id": "aj-a-guncelleme-ve-is-i-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Güncelleme ve iş izleme — Amaç",
+  "kaynak": "workbench-mcp/guncelleme-ve-is-izleme",
+  "kelime": 42
+ },
+ {
+  "id": "aj-a-guncelleme-ve-is-i-araclar-workbench",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Güncelleme ve iş izleme — Araçlar (workbench)",
+  "kaynak": "workbench-mcp/guncelleme-ve-is-izleme",
+  "kelime": 144
+ },
+ {
+  "id": "aj-a-guncelleme-ve-is-i-yontem",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Güncelleme ve iş izleme — Yöntem",
+  "kaynak": "workbench-mcp/guncelleme-ve-is-izleme",
+  "kelime": 130
+ },
+ {
+  "id": "aj-a-guncelleme-ve-is-i-onay-gerektiren",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Güncelleme ve iş izleme — Onay gerektiren",
+  "kaynak": "workbench-mcp/guncelleme-ve-is-izleme",
+  "kelime": 45
+ },
+ {
+  "id": "aj-a-guncelleme-ve-is-i-denetimler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Güncelleme ve iş izleme — Denetimler",
+  "kaynak": "workbench-mcp/guncelleme-ve-is-izleme",
+  "kelime": 55
+ },
+ {
+  "id": "aj-a-guncelleme-ve-is-i-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Güncelleme ve iş izleme — Sık hatalar",
+  "kaynak": "workbench-mcp/guncelleme-ve-is-izleme",
+  "kelime": 112
+ },
+ {
+  "id": "aj-a-hata-kodlari-ve-so-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Hata kodları ve sorun giderme — Amaç",
+  "kaynak": "workbench-mcp/hata-kodlari-ve-sorun-giderme",
+  "kelime": 41
+ },
+ {
+  "id": "aj-a-hata-kodlari-ve-so-hata-kodlari",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Hata kodları ve sorun giderme — Hata kodları",
+  "kaynak": "workbench-mcp/hata-kodlari-ve-sorun-giderme",
+  "kelime": 262
+ },
+ {
+  "id": "aj-a-hata-kodlari-ve-so-tani-sirasi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Hata kodları ve sorun giderme — Tanı sırası",
+  "kaynak": "workbench-mcp/hata-kodlari-ve-sorun-giderme",
+  "kelime": 69
+ },
+ {
+  "id": "aj-a-hata-kodlari-ve-so-hucre-durumuna-gor",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Hata kodları ve sorun giderme — Hücre durumuna göre",
+  "kaynak": "workbench-mcp/hata-kodlari-ve-sorun-giderme",
+  "kelime": 114
+ },
+ {
+  "id": "aj-a-hata-kodlari-ve-so-sik-belirtiler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Hata kodları ve sorun giderme — Sık belirtiler",
+  "kaynak": "workbench-mcp/hata-kodlari-ve-sorun-giderme",
+  "kelime": 170
+ },
+ {
+  "id": "aj-a-hata-kodlari-ve-so-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Hata kodları ve sorun giderme — Sık hatalar",
+  "kaynak": "workbench-mcp/hata-kodlari-ve-sorun-giderme",
+  "kelime": 82
+ },
+ {
+  "id": "aj-a-isterler-ve-dogrul-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "İsterler ve doğrulama — Amaç",
+  "kaynak": "workbench-mcp/isterler-ve-dogrulama",
+  "kelime": 42
+ },
+ {
+  "id": "aj-a-isterler-ve-dogrul-isterler-hucresi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "İsterler ve doğrulama — İsterler hücresi",
+  "kaynak": "workbench-mcp/isterler-ve-dogrulama",
+  "kelime": 157
+ },
+ {
+  "id": "aj-a-isterler-ve-dogrul-araclar-workbench",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "İsterler ve doğrulama — Araçlar (workbench)",
+  "kaynak": "workbench-mcp/isterler-ve-dogrulama",
+  "kelime": 77
+ },
+ {
+  "id": "aj-a-isterler-ve-dogrul-dogrulama-araclari",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "İsterler ve doğrulama — Doğrulama araçları",
+  "kaynak": "workbench-mcp/isterler-ve-dogrulama",
+  "kelime": 45
+ },
+ {
+  "id": "aj-a-isterler-ve-dogrul-yontem",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "İsterler ve doğrulama — Yöntem",
+  "kaynak": "workbench-mcp/isterler-ve-dogrulama",
+  "kelime": 71
+ },
+ {
+  "id": "aj-a-isterler-ve-dogrul-kaydetme-oncesi-ko",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "İsterler ve doğrulama — Kaydetme öncesi kontrol listesi",
+  "kaynak": "workbench-mcp/isterler-ve-dogrulama",
+  "kelime": 167
+ },
+ {
+  "id": "aj-a-parametre-ve-tasar-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Parametreler ve tasarım noktaları — Amaç",
+  "kaynak": "workbench-mcp/parametre-ve-tasarim-noktalari",
+  "kelime": 41
+ },
+ {
+  "id": "aj-a-parametre-ve-tasar-kavramlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Parametreler ve tasarım noktaları — Kavramlar",
+  "kaynak": "workbench-mcp/parametre-ve-tasarim-noktalari",
+  "kelime": 77
+ },
+ {
+  "id": "aj-a-parametre-ve-tasar-araclar-workbench",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Parametreler ve tasarım noktaları — Araçlar (workbench)",
+  "kaynak": "workbench-mcp/parametre-ve-tasarim-noktalari",
+  "kelime": 144
+ },
+ {
+  "id": "aj-a-parametre-ve-tasar-yontem-delik-capi",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Parametreler ve tasarım noktaları — Yöntem (delik çapı taraması)",
+  "kaynak": "workbench-mcp/parametre-ve-tasarim-noktalari",
+  "kelime": 129
+ },
+ {
+  "id": "aj-a-parametre-ve-tasar-doe-ve-dogrudan-op",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Parametreler ve tasarım noktaları — DOE ve Doğrudan Optimizasyon",
+  "kaynak": "workbench-mcp/parametre-ve-tasarim-noktalari",
+  "kelime": 101
+ },
+ {
+  "id": "aj-a-parametre-ve-tasar-denetimler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Parametreler ve tasarım noktaları — Denetimler",
+  "kaynak": "workbench-mcp/parametre-ve-tasarim-noktalari",
+  "kelime": 63
+ },
+ {
+  "id": "aj-a-parametre-ve-tasar-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Parametreler ve tasarım noktaları — Sık hatalar",
+  "kaynak": "workbench-mcp/parametre-ve-tasarim-noktalari",
+  "kelime": 47
+ },
+ {
+  "id": "aj-a-parametre-ve-tasar-ornek",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Parametreler ve tasarım noktaları — Örnek",
+  "kaynak": "workbench-mcp/parametre-ve-tasarim-noktalari",
+  "kelime": 49
+ },
+ {
+  "id": "aj-a-sistem-ve-hucre-ba-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Sistem ekleme ve hücre bağlama — Amaç",
+  "kaynak": "workbench-mcp/sistem-ve-hucre-baglama",
+  "kelime": 48
+ },
+ {
+  "id": "aj-a-sistem-ve-hucre-ba-bag-kurallari-kayn",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Sistem ekleme ve hücre bağlama — Bağ kuralları (kaynak → hedef)",
+  "kaynak": "workbench-mcp/sistem-ve-hucre-baglama",
+  "kelime": 139
+ },
+ {
+  "id": "aj-a-sistem-ve-hucre-ba-yontem",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Sistem ekleme ve hücre bağlama — Yöntem",
+  "kaynak": "workbench-mcp/sistem-ve-hucre-baglama",
+  "kelime": 157
+ },
+ {
+  "id": "aj-a-sistem-ve-hucre-ba-hucre-ayarlari-bel",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Sistem ekleme ve hücre bağlama — Hücre ayarları (belgelenmiş örnek anahtarlar)",
+  "kaynak": "workbench-mcp/sistem-ve-hucre-baglama",
+  "kelime": 60
+ },
+ {
+  "id": "aj-a-sistem-ve-hucre-ba-onay-gerektiren",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Sistem ekleme ve hücre bağlama — Onay gerektiren",
+  "kaynak": "workbench-mcp/sistem-ve-hucre-baglama",
+  "kelime": 86
+ },
+ {
+  "id": "aj-a-sistem-ve-hucre-ba-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Sistem ekleme ve hücre bağlama — Sık hatalar",
+  "kaynak": "workbench-mcp/sistem-ve-hucre-baglama",
+  "kelime": 92
+ },
+ {
+  "id": "aj-a-uctan-uca-yanma-zi-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Uçtan uca yanma odası zinciri — Amaç",
+  "kaynak": "workbench-mcp/uctan-uca-yanma-zinciri",
+  "kelime": 50
+ },
+ {
+  "id": "aj-a-uctan-uca-yanma-zi-zincir",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Uçtan uca yanma odası zinciri — Zincir",
+  "kaynak": "workbench-mcp/uctan-uca-yanma-zinciri",
+  "kelime": 79
+ },
+ {
+  "id": "aj-a-uctan-uca-yanma-zi-adimlar-ve-kapilar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Uçtan uca yanma odası zinciri — Adımlar ve kapılar",
+  "kaynak": "workbench-mcp/uctan-uca-yanma-zinciri",
+  "kelime": 200
+ },
+ {
+  "id": "aj-a-uctan-uca-yanma-zi-sema-kurulumu-4-ad",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Uçtan uca yanma odası zinciri — Şema kurulumu (4. adım)",
+  "kaynak": "workbench-mcp/uctan-uca-yanma-zinciri",
+  "kelime": 95
+ },
+ {
+  "id": "aj-a-uctan-uca-yanma-zi-cozum-hucresi-ayar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Uçtan uca yanma odası zinciri — Çözüm hücresi ayarları (5. adım)",
+  "kaynak": "workbench-mcp/uctan-uca-yanma-zinciri",
+  "kelime": 158
+ },
+ {
+  "id": "aj-a-uctan-uca-yanma-zi-denetimler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Uçtan uca yanma odası zinciri — Denetimler",
+  "kaynak": "workbench-mcp/uctan-uca-yanma-zinciri",
+  "kelime": 74
+ },
+ {
+  "id": "aj-a-uctan-uca-yanma-zi-sik-hatalar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Uçtan uca yanma odası zinciri — Sık hatalar",
+  "kaynak": "workbench-mcp/uctan-uca-yanma-zinciri",
+  "kelime": 63
+ },
+ {
+  "id": "aj-a-uctan-uca-yanma-zi-ornek-ozet-akis",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Uçtan uca yanma odası zinciri — Örnek (özet akış)",
+  "kaynak": "workbench-mcp/uctan-uca-yanma-zinciri",
+  "kelime": 81
+ },
+ {
+  "id": "aj-a-workbench-proje-se-amac",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Workbench proje şeması — Amaç",
+  "kaynak": "workbench-mcp/workbench-proje-semasi",
+  "kelime": 42
+ },
+ {
+  "id": "aj-a-workbench-proje-se-kavramlar",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Workbench proje şeması — Kavramlar",
+  "kaynak": "workbench-mcp/workbench-proje-semasi",
+  "kelime": 82
+ },
+ {
+  "id": "aj-a-workbench-proje-se-hucre-basvurusu",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Workbench proje şeması — Hücre başvurusu",
+  "kaynak": "workbench-mcp/workbench-proje-semasi",
+  "kelime": 59
+ },
+ {
+  "id": "aj-a-workbench-proje-se-hucre-durumlari-st",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Workbench proje şeması — Hücre durumları (`state`)",
+  "kaynak": "workbench-mcp/workbench-proje-semasi",
+  "kelime": 88
+ },
+ {
+  "id": "aj-a-workbench-proje-se-kipler-ve-hedef",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Workbench proje şeması — Kipler ve hedef",
+  "kaynak": "workbench-mcp/workbench-proje-semasi",
+  "kelime": 58
+ },
+ {
+  "id": "aj-a-workbench-proje-se-yontem",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Workbench proje şeması — Yöntem",
+  "kaynak": "workbench-mcp/workbench-proje-semasi",
+  "kelime": 79
+ },
+ {
+  "id": "aj-a-workbench-proje-se-denetimler",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Workbench proje şeması — Denetimler",
+  "kaynak": "workbench-mcp/workbench-proje-semasi",
+  "kelime": 88
+ },
+ {
+  "id": "aj-a-workbench-proje-se-ornek",
+  "mimari": "aerojet",
+  "grup": "analiz",
+  "altgrup": "workbench",
+  "baslik": "Workbench proje şeması — Örnek",
+  "kaynak": "workbench-mcp/workbench-proje-semasi",
+  "kelime": 51
+ }
+]

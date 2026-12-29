@@ -1,0 +1,25 @@
+{
+  "_aciklama": "CAD / imalat tasarım kuralları (mekanik tasarım kriterleri). Eşikleri buradan değiştirin; kod bu dosyayı okur. 'onem': hata | uyari. Birimler mm (aksi belirtilmedikçe).",
+  "liner_min_cidar_mm": {"deger": 0.8, "onem": "hata", "gerekce": "Sac şekillendirme, kaynak ve oksidasyon payı (mikro turbojet sac liner ~0.5-1.2 mm)"},
+  "delik_min_cap_mm": {"deger": 1.0, "onem": "uyari", "gerekce": "Konvansiyonel delme/zımbalama sınırı; lazer delmede 0.3-0.5 mm'ye inilebilir"},
+  "delik_cap_kalinlik_orani_min": {"deger": 1.0, "onem": "uyari", "gerekce": "Zımbalamada d >= t; daha küçükte lazer/EDM gerekir"},
+  "cevresel_bag_orani_min": {"deger": 1.0, "onem": "hata", "gerekce": "Delikler arası köprü (s - d) >= 1.0 d (aralık >= 2d): çatlak ilerlemesi ve LCF"},
+  "eksenel_sira_bag_orani_min": {"deger": 1.0, "onem": "uyari", "gerekce": "Aynı duvardaki ardışık sıralar arasında köprü >= 1.0 x ortalama çap"},
+  "delik_bukum_mesafesi_orani_min": {"deger": 1.5, "onem": "uyari", "gerekce": "Delik kenarı ile büküm/eğrilik başlangıcı arası >= 1.5 d (şekillendirmede delik bozulması, gerilme yığılması)"},
+  "delik_uc_kenar_mesafesi_min_mm": {"deger": 3.0, "onem": "uyari", "gerekce": "Liner çıkış ucu / kubbe birleşimine en az mesafe (kaynak/flanş bölgesi)"},
+  "egik_yuzey_aci_max_deg": {"deger": 10.0, "onem": "uyari", "gerekce": "Eğik yüzeyde delik: eliptik kesit, Cd ve jet yönü değişir; lazer açısı gerekir"},
+  "bukum_yaricap_kalinlik_orani_min": {"deger": 2.0, "onem": "uyari", "gerekce": "Nikel alaşım sac için min. iç büküm yarıçapı ~2t"},
+  "anulus_min_bosluk_mm": {"deger": 3.0, "onem": "hata", "gerekce": "Liner-kasa arası en dar anülüs (montaj, akış, ısıl uzama)"},
+  "ngv_ortme_payi_mm": {"min": 0.0, "max": 3.0, "onem": "uyari", "gerekce": "Liner çıkışı NGV kanal yüksekliğini örtmeli (basamak türbine doğru inmemeli); fazla basamak kayıp yaratır"},
+  "eksenel_kayma_payi_mm": {"deger": 1.0, "onem": "hata", "gerekce": "Liner ile kasa/NGV arasındaki kayar bağlantıda ısıl uzamayı karşılayacak eksenel pay (kullanıcı verisi)"},
+  "radyal_sicak_bosluk_min_mm": {"deger": 1.0, "onem": "hata", "gerekce": "Sıcak durumda liner-kasa radyal boşluğu"},
+  "swirler_kubbe_bosluk_min_mm": {"deger": 2.0, "onem": "uyari", "gerekce": "Swirler örtüsü ile liner duvarları arası radyal mesafe (kubbe yüksekliği içinde)"},
+  "sektor_simetrisi": {"onem": "uyari", "gerekce": "Delik adetleri enjektör sayısının katı olmalı (periyodik sektör CFD ve hot-streak tekrarlanabilirliği)"},
+  "kasa_sicaklik_ofset_K": {"deger": 30.0, "gerekce": "Kasa metal sıcaklığı ≈ T3 + ofset (ısıl uzama farkı için)"},
+  "manuel_kontroller": [
+    "Swirler / ferrule yüzer (float) radyal boşluğu: model ilişkisi parametrik değil; montaj çiziminde >= ısıl uzama farkı + tolerans olmalı",
+    "Kaynak dikişlerinin delik sıralarına mesafesi (>= 3 t)",
+    "Liner destek/pim konumlarının ısıl serbestliği",
+    "Yakıt nozulu ucu - swirler hizalama toleransı"
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "project": "ornek_turbosaft_ters_akis",
+  "_aciklama": "Örnek küçük turboşaft (santrifüj kompresör) ters akışlı annular yanma odası isterleri; liner boyutlandırması run ile, dönüş kanalı reverse-flow ile. Tüm birimler SI. Değerler öğretim amaçlı örnektir.",
+  "combustor_type": "annular",
+  "fuel": {
+    "name": "Jet-A",
+    "hc_molar_ratio": 1.92,
+    "LHV_J_kg": 43200000.0,
+    "T_fuel_K": 300.0
+  },
+  "design_point": {
+    "name": "max_surekli",
+    "m_air_kg_s": 1.8,
+    "P3_Pa": 900000.0,
+    "T3_K": 560.0,
+    "T4_K": 1400.0,
+    "dP34_over_P3": 0.05,
+    "dP_diffuser_over_P3": 0.02,
+    "combustion_efficiency": 0.999
+  },
+  "off_design_points": [
+    {
+      "name": "kruvaz",
+      "m_air_kg_s": 1.5,
+      "P3_Pa": 750000.0,
+      "T3_K": 530.0,
+      "FAR": 0.018
+    },
+    {
+      "name": "rolanti",
+      "m_air_kg_s": 0.6,
+      "P3_Pa": 250000.0,
+      "T3_K": 400.0,
+      "FAR": 0.011,
+      "SMD_m": 8e-05
+    }
+  ],
+  "envelope": {
+    "compressor_exit": {
+      "r_hub_m": 0.115,
+      "r_tip_m": 0.125
+    },
+    "turbine_inlet": {
+      "r_hub_m": 0.085,
+      "r_tip_m": 0.11
+    },
+    "r_casing_outer_max_m": 0.19,
+    "r_casing_inner_min_m": 0.06,
+    "length_max_m": 0.22,
+    "prediffuser_area_ratio": 1.5,
+    "inner_bore_pressure_ratio": 0.3,
+    "shaft_speed_rpm": 40000
+  },
+  "targets": {
+    "pattern_factor_max": 0.25,
+    "liner_metal_T_max_K": 1200.0,
+    "creep_life_h": 10000.0,
+    "lcf_cycles": 10000.0,
+    "buckling_safety_factor_min": 3.0,
+    "lbo_margin_min": 1.5
+  },
+  "materials": {
+    "liner": "Haynes230",
+    "casing": "IN718",
+    "tbc": "TBC_YSZ"
+  },
+  "design_options": {
+    "phi_primary": 1.02,
+    "phi_secondary": 0.8,
+    "k_liner_area_ratio": 0.68,
+    "liner_thickness_m": 0.0012,
+    "tbc_thickness_m": 0.0003,
+    "dilution_rows": 1,
+    "cooling_type": "effusion"
+  }
+}

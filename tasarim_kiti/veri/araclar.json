@@ -1,0 +1,1474 @@
+{
+ "yanma-hesap": {
+  "aerojet_ister_analiz": {
+   "aciklama": "Mevcut AeroJET-CC-R02 geometrisini (değiştirilmiş) isterlere göre 1D değerlendirir: ΔP_L/P3, φ_pz, PF, metal sıcaklığı, başarısız kontroller. degisiklikler ör. {\"m_air_kg_s\": 0.45, \"T4_K\": 1100}; izinli: m_air_kg_s, P3_Pa, T3_K, T4_K, dP_liner_over_P3_target, dP34_over_P3.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "degisiklikler": {
+      "type": "object"
+     }
+    },
+    "required": []
+   }
+  },
+  "aerojet_revizyon": {
+   "aciklama": "Yeni isterlere göre delik çaplarını ayarlayıp yeni AeroJET revizyonu (.mitcad) yazar ve yeniden değerlendirir. Kasa, liner ve swirler değişmez. revizyon ör. 'R04'; var olan dosyanın üzerine yazmaz.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "degisiklikler": {
+      "type": "object"
+     },
+     "revizyon": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "degisiklikler",
+     "revizyon"
+    ]
+   }
+  },
+  "delik_siralari": {
+   "aciklama": "Modeldeki delik sıraları: x, θ (ilk deliğin motor ekseni etrafındaki açısı), çap, adet, adım.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "model": {
+      "type": "string",
+      "description": "ör. 'R02' ya da .mitcad yolu"
+     }
+    },
+    "required": []
+   }
+  },
+  "delik_kaydir": {
+   "aciklama": "Liner delik sıralarını eksenel (x) ve/veya çevresel (θ) yönde kaydırıp yeni revizyon .mitcad yazar; çakışma ve cidar denetimi yapar, 1D analizle değerlendirir. hareketler ör. {\"OL3\": {\"dx\": 2, \"dtheta_adim\": 0.5}}; anahtarlar: x, dx (mm), theta, dtheta (derece), dtheta_adim (adım katı; 0.5 = delikler eskilerin arasına). Öğrenci onayından sonra çağır; var olan dosyanın üzerine yazmaz.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "hareketler": {
+      "type": "object"
+     },
+     "revizyon": {
+      "type": "string"
+     },
+     "model": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "hareketler",
+     "revizyon"
+    ]
+   }
+  },
+  "stokiyometrik_far": {
+   "aciklama": "CH_y yakıtın stokiyometrik yakıt/hava kütle oranı.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "hc_orani": {
+      "type": "number",
+      "description": "H/C mol oranı (Jet-A 1.92)"
+     }
+    },
+    "required": []
+   }
+  },
+  "alev_sicakligi": {
+   "aciklama": "Jet-A için yakıt/hava oranı ve giriş sıcaklığından adyabatik ürün sıcaklığı (K). P3_Pa verilirse ayrışmalı denge sıcaklığı da döner.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "FAR": {
+      "type": "number",
+      "description": "yakıt/hava kütle oranı"
+     },
+     "T3_K": {
+      "type": "number",
+      "description": "hava giriş sıcaklığı, K"
+     },
+     "verim": {
+      "type": "number",
+      "description": "yanma verimi (0-1), varsayılan 1"
+     },
+     "P3_Pa": {
+      "type": "number",
+      "description": "basınç, Pa (isteğe bağlı)"
+     }
+    },
+    "required": [
+     "FAR",
+     "T3_K"
+    ]
+   }
+  },
+  "far_hesapla": {
+   "aciklama": "Jet-A için istenen çıkış sıcaklığını (T4) veren toplam yakıt/hava oranı.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "T4_K": {
+      "type": "number",
+      "description": "çıkış sıcaklığı, K"
+     },
+     "T3_K": {
+      "type": "number",
+      "description": "giriş sıcaklığı, K"
+     },
+     "verim": {
+      "type": "number",
+      "description": "yanma verimi, varsayılan 1"
+     }
+    },
+    "required": [
+     "T4_K",
+     "T3_K"
+    ]
+   }
+  },
+  "referans_alani": {
+   "aciklama": "Aerodinamik referans alanı: dP34/P3 = (R/2)(m sqrt(T3)/(A P3))^2 PLF.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "m_hava_kg_s": {
+      "type": "number",
+      "description": "hava debisi"
+     },
+     "T3_K": {
+      "type": "number",
+      "description": "K"
+     },
+     "P3_Pa": {
+      "type": "number",
+      "description": "Pa"
+     },
+     "dP34_P3": {
+      "type": "number",
+      "description": "toplam basınç kaybı oranı"
+     },
+     "PLF": {
+      "type": "number",
+      "description": "basınç kaybı faktörü"
+     }
+    },
+    "required": [
+     "m_hava_kg_s",
+     "T3_K",
+     "P3_Pa",
+     "dP34_P3",
+     "PLF"
+    ]
+   }
+  },
+  "theta_parametresi": {
+   "aciklama": "Lefebvre theta yükleme parametresi (SI birimler).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "P3_Pa": {
+      "type": "number",
+      "description": "Pa"
+     },
+     "A_ref_m2": {
+      "type": "number",
+      "description": "m2"
+     },
+     "D_ref_m": {
+      "type": "number",
+      "description": "referans (kasa) halka yüksekliği, m — çap değil"
+     },
+     "T3_K": {
+      "type": "number",
+      "description": "K"
+     },
+     "m_hava_kg_s": {
+      "type": "number",
+      "description": "kg/s"
+     },
+     "phi_pz": {
+      "type": "number",
+      "description": "birincil bölge eşdeğerlik oranı (b korelasyonu 0.6-1.4 aralığında geçerli)"
+     }
+    },
+    "required": [
+     "P3_Pa",
+     "A_ref_m2",
+     "D_ref_m",
+     "T3_K",
+     "m_hava_kg_s",
+     "phi_pz"
+    ]
+   }
+  },
+  "hava_dagilimi": {
+   "aciklama": "Jet-A için bölgesel hava dağılımı (toplam hava kesirleri).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "FAR": {
+      "type": "number",
+      "description": "toplam yakıt/hava oranı"
+     },
+     "phi_birincil": {
+      "type": "number",
+      "description": "birincil bölge phi"
+     },
+     "phi_ikincil": {
+      "type": "number",
+      "description": "ikincil bölge sonu kümülatif phi"
+     },
+     "f_sogutma": {
+      "type": "number",
+      "description": "soğutma hava kesri"
+     },
+     "kubbe_orani": {
+      "type": "number",
+      "description": "birincil havanın kubbe/swirler payı, varsayılan 0.5"
+     }
+    },
+    "required": [
+     "FAR",
+     "phi_birincil",
+     "phi_ikincil",
+     "f_sogutma"
+    ]
+   }
+  },
+  "swirler_boyutu": {
+   "aciklama": "Eksenel kanatlı swirler: etkin alan, dış/göbek çapı ve swirl sayısı.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "m_swirler_kg_s": {
+      "type": "number",
+      "description": "swirler başına debi"
+     },
+     "P3_Pa": {
+      "type": "number",
+      "description": "Pa"
+     },
+     "T3_K": {
+      "type": "number",
+      "description": "K"
+     },
+     "dP_Pa": {
+      "type": "number",
+      "description": "swirler basınç düşümü, Pa"
+     },
+     "kanat_acisi_deg": {
+      "type": "number",
+      "description": "derece, varsayılan 45"
+     },
+     "gobek_orani": {
+      "type": "number",
+      "description": "göbek/dış çap oranı, varsayılan 0.5"
+     }
+    },
+    "required": [
+     "m_swirler_kg_s",
+     "P3_Pa",
+     "T3_K",
+     "dP_Pa"
+    ]
+   }
+  },
+  "delik_cd": {
+   "aciklama": "Liner deliği boşaltma katsayısı (Kaddah): K = 1 + dP_L/q_anulus, alfa = m_delik/m_anulus.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "dPL_bolu_q_anulus": {
+      "type": "number",
+      "description": "liner basınç düşümü / anülüs dinamik basıncı"
+     },
+     "alfa": {
+      "type": "number",
+      "description": "delik debisi / anülüs debisi"
+     },
+     "dalmis": {
+      "type": "boolean",
+      "description": "dalmış (plunged) delik"
+     }
+    },
+    "required": [
+     "dPL_bolu_q_anulus",
+     "alfa"
+    ]
+   }
+  },
+  "burkulma_basinci": {
+   "aciklama": "Dış basınç altında silindirik liner kritik burkulma basıncı (Windenburg-Trilling).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "E_Pa": {
+      "type": "number",
+      "description": "elastisite modülü"
+     },
+     "nu": {
+      "type": "number",
+      "description": "Poisson oranı"
+     },
+     "t_m": {
+      "type": "number",
+      "description": "cidar kalınlığı"
+     },
+     "D_m": {
+      "type": "number",
+      "description": "çap"
+     },
+     "L_m": {
+      "type": "number",
+      "description": "destekler arası boy"
+     }
+    },
+    "required": [
+     "E_Pa",
+     "nu",
+     "t_m",
+     "D_m",
+     "L_m"
+    ]
+   }
+  },
+  "pattern_factor": {
+   "aciklama": "Çıkış sıcaklık dağılımı faktörü PF = 1 - exp(-1/(A (L/D) (dP_L/q_ref))).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "L_bolu_D": {
+      "type": "number",
+      "description": "liner boy/yükseklik"
+     },
+     "dPL_bolu_qref": {
+      "type": "number",
+      "description": "liner basınç düşümü / referans dinamik basınç"
+     },
+     "A": {
+      "type": "number",
+      "description": "korelasyon sabiti; varsayılan 0.07 (doğrulanmalı: Lefebvre annular için 0.05 verir)"
+     }
+    },
+    "required": [
+     "L_bolu_D",
+     "dPL_bolu_qref"
+    ]
+   }
+  },
+  "yanma_odasi_tasarla": {
+   "aciklama": "Annular yanma odasının uçtan uca 1D aero-termal + mekanik ön tasarımı (örnek turbofan zarfı, tasarım noktası değiştirilerek).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "m_hava_kg_s": {
+      "type": "number",
+      "description": "kg/s"
+     },
+     "P3_Pa": {
+      "type": "number",
+      "description": "Pa"
+     },
+     "T3_K": {
+      "type": "number",
+      "description": "K"
+     },
+     "T4_K": {
+      "type": "number",
+      "description": "K"
+     },
+     "dP34_P3": {
+      "type": "number",
+      "description": "varsayılan 0.055"
+     },
+     "liner_malzemesi": {
+      "type": "string",
+      "description": "Haynes230, HastelloyX, ... (varsayılan Haynes230)"
+     },
+     "sogutma": {
+      "type": "string",
+      "enum": [
+       "effusion",
+       "film",
+       "none"
+      ],
+      "description": "soğutma türü"
+     }
+    },
+    "required": [
+     "m_hava_kg_s",
+     "P3_Pa",
+     "T3_K",
+     "T4_K"
+    ]
+   }
+  }
+ },
+ "yanma-cfd": {
+  "kayitlar": {
+   "aciklama": "Ölçülmüş ve ölçülmemiş CFD kayıtlarını listeler.",
+   "parametreler": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  "ozet": {
+   "aciklama": "Bir CFD kaydının ölçülmüş sayıları (h01 debi, h02 basınç kaybı, h03 swirl, h04 kubbe yapışması, h05 geri akış, h06 alev tutunma, h07 karışım, h08 sprey, h09 çıkış OTDF/RTDF/T4/verim, h10 jet nüfuzu, h11 simetri, h12 süreler, h13 ağ/yakınsama, h14 hava kaynağı, h15 duvar gazı, h16 yakıt dengesi, h17 liner sıcaklığı).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string",
+      "description": "ör. 'Tur 11 it1657'"
+     },
+     "hesap": {
+      "type": "string",
+      "description": "isteğe bağlı tek grup, ör. 'h09'"
+     }
+    },
+    "required": [
+     "kayit"
+    ]
+   }
+  },
+  "tani_ozeti": {
+   "aciklama": "Kök neden analizi için kaydın kısa özeti: her hesaptan anahtar büyüklükler, delik sıraları (pay, Cd, nüfuz/kanal), liner en yüksek sıcaklıkları.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "kayit"
+    ]
+   }
+  },
+  "karsilastir": {
+   "aciklama": "İki kaydı karşılaştırır; en çok değişen büyüklükler (B - A).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit_a": {
+      "type": "string"
+     },
+     "kayit_b": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "kayit_a",
+     "kayit_b"
+    ]
+   }
+  },
+  "liner": {
+   "aciklama": "Liner metal sıcaklığı: kubbe/dış/iç en yüksek ve ortalama, en sıcak nokta yeri, >1200 K alan, duyarlılık ve resim yolları.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "kayit"
+    ]
+   }
+  },
+  "gorseller": {
+   "aciklama": "Kayda ait resimlerin yolları (öğrenciye gösterilir).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "kayit"
+    ]
+   }
+  },
+  "kurallar": {
+   "aciklama": "Zorunlu tasarım kuralları ve çalışma hedefleri.",
+   "parametreler": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  "olc": {
+   "aciklama": "CFD kaydında h01-h17 hesaplarını çalıştırır (uzun sürer).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     },
+     "hesap": {
+      "type": "string",
+      "description": "ör. 'h09,h17'; boşsa hepsi"
+     }
+    },
+    "required": [
+     "kayit"
+    ]
+   }
+  },
+  "ciz": {
+   "aciklama": "CFD sonucunun resmini üretir: kesit (hız/sıcaklık/φ), liner (metal sıcaklığı kesit/eğri/harita), liner_3b, tbc (kaplamalı-kaplamasız), liner_fark (kayit2 ile üst üste). Resim yollarını öğrenciye ver; yorumu dönen 'sayilar' ile yap.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     },
+     "tur_resmi": {
+      "type": "string",
+      "enum": [
+       "kesit",
+       "liner",
+       "liner_3b",
+       "tbc",
+       "liner_fark"
+      ]
+     },
+     "kayit2": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "kayit"
+    ]
+   }
+  },
+  "cad_kesit": {
+   "aciklama": "Turun z=0 CAD kesit resmini STEP'ten çizer (onceki verilirse üst üste); sac kopukluğu, kanat-cidar teması gibi geometri hatalarını göstermek için.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "tur": {
+      "type": "string",
+      "description": "ör. '18'"
+     },
+     "onceki": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "tur"
+    ]
+   }
+  },
+  "cfd_kesitler": {
+   "aciklama": "Herhangi bir CFD vakasından (geometri değişse de) kesit resimleri ve sayıları: çıkıştan girişe n eksenel kesit, iki periyodik yüzey ve farkları (periyodiklik denetimi), periyodik yüzeyler arası meridyen kesitleri, çıkış T4/OTDF. Ölçülmemiş yeni vakalar için vaka='MCFD-23' ya da klasör yolu.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     },
+     "vaka": {
+      "type": "string",
+      "description": "ör. 'MCFD-23' ya da case yolu"
+     },
+     "alanlar": {
+      "type": "string",
+      "description": "virgülle: T, Ux, Umag, p, Zmean, ...; varsayılan 'T,Ux,Zmean'"
+     },
+     "n": {
+      "type": "integer",
+      "description": "eksenel kesit sayısı (8)"
+     },
+     "aci": {
+      "type": "integer",
+      "description": "meridyen kesit sayısı (3)"
+     }
+    },
+    "required": []
+   }
+  },
+  "sicak_paket": {
+   "aciklama": "OTDF azaltma için kök neden: çıkıştaki sıcak gaz paketini flame tube içinde geriye izler; karışım eksikliği, seyreltme jeti nüfuzu, jetler arası boşluk, duvar boyunca sıcak gaz, geç yanma, paketi ıskalayan hava dilimleri. Geometri değişse de çalışır; yeni vaka için vaka='MCFD-23'.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     },
+     "vaka": {
+      "type": "string"
+     }
+    },
+    "required": []
+   }
+  },
+  "hava_dagilimi": {
+   "aciklama": "Geometriden bağımsız hava dağılımı: swirler/delik sırası/soğutma debileri ve payları, her sıranın birincil bölgeye (PZ) geri dönen payı, PZ ve diğer bölgelerdeki gazın kaynak yüzdeleri ve φ, swirl sayısı. Hedef verilirse (hedef_pz_hava %, hedef_swirl) ilk tasarım düzeltmesini hesaplar.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     },
+     "vaka": {
+      "type": "string"
+     },
+     "hedef_pz_hava": {
+      "type": "number"
+     },
+     "hedef_swirl": {
+      "type": "number"
+     },
+     "pz_son": {
+      "type": "number",
+      "description": "PZ sonu x [mm]; boşsa ilk sıra"
+     }
+    },
+    "required": []
+   }
+  },
+  "kural_denetle": {
+   "aciklama": "Zorunlu kuralları turun STEP dosyasından ölçer.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "tur_no": {
+      "type": "string",
+      "description": "ör. '13'"
+     }
+    },
+    "required": [
+     "tur_no"
+    ]
+   }
+  },
+  "yapisal": {
+   "aciklama": "Liner yapısal analizi (CalculiX), çok uzun sürer.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string"
+     },
+     "step_yolu": {
+      "type": "string"
+     },
+     "ad": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "kayit",
+     "step_yolu",
+     "ad"
+    ]
+   }
+  }
+ },
+ "yanma-atolye": {
+  "tur_durum": {
+   "aciklama": "Turların aşaması (CAD/kural/ağ/koşu/ölçüm), koşan iş ve boş disk. Yalnız okur.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "tur": {
+      "type": "string",
+      "description": "tur numarası, ör. 18"
+     }
+    },
+    "required": []
+   }
+  },
+  "tur_bekle": {
+   "aciklama": "Koşuda istenen iterasyonun kaydı yazılana kadar bekler (0 yazıldı, 3 koşu durdu, 4 süre doldu).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "tur": {
+      "type": "string",
+      "description": "tur numarası, ör. 18"
+     },
+     "iterasyon": {
+      "type": "integer"
+     },
+     "dakika": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "tur",
+     "iterasyon"
+    ]
+   }
+  },
+  "tur_kayit": {
+   "aciklama": "Ölçülecek kaydı turlar.json'a ekler; sonra olc ile ölç.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "tur": {
+      "type": "string",
+      "description": "tur numarası, ör. 18"
+     },
+     "iterasyon": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "tur"
+    ]
+   }
+  },
+  "mitcad_belgeler": {
+   "aciklama": "MitCad'de açık belgeler ve izinli klasörler.",
+   "parametreler": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  "mitcad_ac": {
+   "aciklama": "MitCad'de .mitcad modelini açar.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "yol": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "yol"
+    ]
+   }
+  },
+  "mitcad_parametreler": {
+   "aciklama": "Açık modelin yayınlanmış parametreleri (OL/IL delik çapları, SW_* swirler ölçüleri) ve değerleri.",
+   "parametreler": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  "mitcad_parametre_ayarla": {
+   "aciklama": "Açık modelde parametreleri değiştirir, ör. {\"OL4_d\": \"7.0 mm\", \"SW_Vane_angle\": \"40 deg\"}. Bir turda en çok 3 ölçü. Yazan işlem: öğrenci onayından sonra çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "degisiklikler": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "degisiklikler"
+    ]
+   }
+  },
+  "mitcad_kaydet": {
+   "aciklama": "Modeli yeni adla kaydeder (turN/turN.mitcad); önceki turun dosyasının üzerine yazma. Yazan işlem: öğrenci onayından sonra çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "yol": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "yol"
+    ]
+   }
+  },
+  "mitcad_step_yaz": {
+   "aciklama": "Akış gövdesini STEP olarak yazar (turN/cc.step). Yazan işlem: öğrenci onayından sonra çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "yol": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "yol"
+    ]
+   }
+  },
+  "ag_hazirla": {
+   "aciklama": "Ağ klasörünü önceki turun ayarlarıyla hazırlar (geometri, yüz numaraları, birincil jet inceltme gövdeleri). 'UYARI' çıkarsa sürdürme.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "tur": {
+      "type": "string",
+      "description": "tur numarası, ör. 18"
+     },
+     "onceki": {
+      "type": "string",
+      "description": "tur numarası, ör. 18"
+     }
+    },
+    "required": [
+     "tur",
+     "onceki"
+    ]
+   }
+  },
+  "ag_dogrula": {
+   "aciklama": "polyMesher mesh.cfg dosyasını doğrular.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "cfg": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "cfg"
+    ]
+   }
+  },
+  "ag_baslat": {
+   "aciklama": "polyMesher ağ işini başlatır, job_id döner. Uzun sürer. Yazan işlem: öğrenci onayından sonra çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "cfg": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "cfg"
+    ]
+   }
+  },
+  "ag_bekle": {
+   "aciklama": "Ağ işini en çok 10 dk bekler; finished false ise yeniden çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "job_id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "job_id"
+    ]
+   }
+  },
+  "ag_sonucu": {
+   "aciklama": "Ağ sonucu: karar, hücre sayısı, non-ortho, skewness, sınır tabakası.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "job_id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "job_id"
+    ]
+   }
+  },
+  "ag_gunlugu": {
+   "aciklama": "Ağ işinin günlüğü; filtre 'errors' ya da 'stages'.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "job_id": {
+      "type": "string"
+     },
+     "filtre": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "job_id"
+    ]
+   }
+  },
+  "kural_denetle": {
+   "aciklama": "Zorunlu CAD kurallarını turun STEP dosyasından ölçer (kubbe 1.0 mm, birincil uzaklık oranı ≥ 0.5, köşe ≤ 45°, göbek 4.6 mm). 0 dönmezse ağa geçme.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "tur": {
+      "type": "string",
+      "description": "tur numarası, ör. 18"
+     }
+    },
+    "required": [
+     "tur"
+    ]
+   }
+  },
+  "olc": {
+   "aciklama": "Kaydı h01-h17 hesaplarıyla ölçer (önce tur_kayit). Sonra tani_ozeti/ozet ile incelenir.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "kayit": {
+      "type": "string",
+      "description": "ör. 'Tur 18 it500'"
+     }
+    },
+    "required": [
+     "kayit"
+    ]
+   }
+  },
+  "proje_ozeti": {
+   "aciklama": "MiHAD Workbench proje şeması: son sistemler, hücre durumları.",
+   "parametreler": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  "sistem_ekle": {
+   "aciklama": "Şemaya sistem ekler: 'external_data' (ağ) ya da 'mihad_corrected' (çözücü; aktar_from = ağ hücresi). Başlık 'Tur N' ile başlamalı. Yazan işlem: öğrenci onayından sonra çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "sablon": {
+      "type": "string"
+     },
+     "baslik": {
+      "type": "string"
+     },
+     "aktar_from": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sablon",
+     "baslik"
+    ]
+   }
+  },
+  "hucre_ayarla": {
+   "aciklama": "Hücre ayarlarını yazar, ör. çözüm hücresine {\"run_mode\": \"parallel\", \"nprocs\": 6, \"init_source\": \"none\", \"iterations\": 3000}. Yazan işlem: öğrenci onayından sonra çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "hucre": {
+      "type": "string"
+     },
+     "ayarlar": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "hucre",
+     "ayarlar"
+    ]
+   }
+  },
+  "proje_kaydet": {
+   "aciklama": "MiHAD projesini kaydeder. Yazan işlem: öğrenci onayından sonra çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  },
+  "vaka": {
+   "aciklama": "Çözücü vakası betiği: 'hazirla' (önceki turun ayarları + FGM tablosu; onceki gerekli), 'kontrol' (0 dönmeli), 'bounded' (it. 500'den önce).",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "islem": {
+      "type": "string"
+     },
+     "tur": {
+      "type": "string",
+      "description": "tur numarası, ör. 18"
+     },
+     "onceki": {
+      "type": "string",
+      "description": "tur numarası, ör. 18"
+     }
+    },
+    "required": [
+     "islem",
+     "tur"
+    ]
+   }
+  },
+  "guncelle": {
+   "aciklama": "Bir hücreyi günceller (ağ, kurulum ya da çözüm; çözüm = koşuyu başlatır), update_id döner. Yazan işlem: öğrenci onayından sonra çağır.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "hucre": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "hucre"
+    ]
+   }
+  },
+  "guncelleme_durumu": {
+   "aciklama": "Güncellemeyi 40 s bekler; finished true olana dek yinele.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "update_id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "update_id"
+    ]
+   }
+  },
+  "guncelleme_durdur": {
+   "aciklama": "Koşuyu nazikçe durdurur (yazar ve durur). Yalnız öğrenci isterse.",
+   "parametreler": {
+    "type": "object",
+    "properties": {
+     "update_id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "update_id"
+    ]
+   }
+  }
+ },
+ "mitcad": {
+  "document_list": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "document_new": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "document_open": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "document_save": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "model_command": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "model_query": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "model_reference": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "model_export": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "model_render": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "model_insert_board": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_state": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_screenshot": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_select": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_camera": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_command": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_guide": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_log": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_bounds": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_navigate": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_pick": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "feedback_refine": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  }
+ },
+ "polymesher": {
+  "server_info": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "list_cases": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "prepare_case": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "inspect_geometry": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "suggest_patches": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "create_cfg": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "read_cfg": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "edit_cfg": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "validate_cfg": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "diff_cfg": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "cfg_key_reference": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "list_docs": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "read_doc": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "start_mesh_job": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "wait_job": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "get_job": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "tail_job_log": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "cancel_job": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "list_jobs": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "get_mesh_result": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "get_job_result": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "check_mesh_quality": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "run_check_mesh": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "check_yplus": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "compare_runs": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "tune_mesh": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "diagnose_debug": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "read_debug_report": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "open_gui": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "gui_command": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "gui_sessions": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "gui_snapshot": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "gui_watch": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  }
+ },
+ "workbench": {
+  "list_projects": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "create_project": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "describe_project": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "list_templates": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "add_system": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "delete_system": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "duplicate_system": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "modify_system": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "connect_cells": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "connection_options": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "disconnect": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "get_cell": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "set_cell_settings": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "reset_cell": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "replace_cell_source": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "parameters": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "design_points": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "requirements": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "list_design_data": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "plan_update": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "update": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "get_update_status": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "cancel_update": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "tail_cell_log": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "watch_cell": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "validate_project": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "save_project": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "apply_operations": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "auto_layout": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "get_journal": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "gui_command": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "gui_sessions": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "gui_snapshot": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "gui_watch": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "open_workbench": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "list_sessions": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "server_info": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "read_doc": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  }
+ },
+ "mihad-canli": {
+  "ui_state": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "project_get": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "settings_catalog": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "settings_set": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "run_location_set": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "list_parameters": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "set_parameter": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "expose_parameter": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "add_design_point": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "set_design_point_value": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "update": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "job_wait": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_screenshot": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_watch": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "add_requirement": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "requirements_report": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "validate": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "undo": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "redo": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "project_save": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "controls_list": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "control_click": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "cell_action": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_dialog": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  }
+ },
+ "mihad-cfd-canli": {
+  "ui_state": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "case_get": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "case_open": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "settings_catalog": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "settings_get": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "settings_set": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "settings_add_item": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "settings_remove_item": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "check_case": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "case_write": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "initialize": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "calculate": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "job_wait": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "interrupt": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "solver_log": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "console_command": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "outline_open": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_screenshot": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "ui_watch": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "undo": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "redo": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  }
+ },
+ "rag": {
+  "bilgi_ara": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  },
+  "belge_oku": {
+   "aciklama": "(şema için sunucuya bakın: argüman adlarını skill dosyalarından alın)"
+  }
+ }
+}
