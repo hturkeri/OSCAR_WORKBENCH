@@ -912,6 +912,8 @@ target_sources(mitcad_geometry PRIVATE
 target_sources(mitcad_geometry PRIVATE
   src/smooth_fit.cpp
   src/smooth_fit.hpp
+  src/self_crossing.cpp
+  src/self_crossing.hpp
   src/deform_body.cpp
   include/mitcad/geometry/deform_body.hpp
   src/face_blend.cpp

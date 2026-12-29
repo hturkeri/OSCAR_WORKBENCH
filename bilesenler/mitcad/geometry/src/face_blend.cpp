@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <map>
@@ -54,6 +55,7 @@
 
 #include "face_select.hpp"
 #include "history.hpp"
+#include "self_crossing.hpp"
 #include "smooth_fit.hpp"
 #include "util.hpp"
 
@@ -66,6 +68,8 @@ constexpr double kRadius = 1.0e-3;          // the share a radius may be off
 constexpr double kFit = 2.0e-6;             // mm, between the sections
 constexpr double kOverhang = 3.0;           // radii between two ends
 constexpr double kWide = 2.2;               // rad, wider arcs are of degree 4
+constexpr double kFlat = 1.5e-3;            // rad, the least between the faces
+constexpr double kTurn = 1.0e-3;            // the least a section goes ahead of its ball
 
 using EdgeFaceMap = NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>;
 
@@ -447,9 +451,9 @@ std::vector<Section> roll(const Roller& roller, const Section& seed, double way,
   double step = 0.25 * full;
   gp_Vec along = seed.along() * way;
   double hanging = 0.0;
+  bool away = false; // has been farther from the seed than a step
   int extra = 0;
   closed = false;
-  double gone_through = 0.0;
   while (path.size() < 20000) {
     throw_if_cancelled();
     const Section& last = path.back();
@@ -464,7 +468,7 @@ std::vector<Section> roll(const Roller& roller, const Section& seed, double way,
         roller.advance(last.centre.Translated(t * step), gp_Dir(t), r, last, false);
     const bool fine = next && next->along().Magnitude() > 0.5 &&
                       std::abs(next->along().Dot(t)) > std::cos(0.12) && reach(*next, last) < 1.5 * step &&
-                      next->angle() > 0.01 && next->angle() < M_PI - 0.01;
+                      next->angle() > kFlat && next->angle() < M_PI - 0.01;
     if (!fine) {
       step *= 0.5;
       if (step < 1.0e-4 * full) {
@@ -474,7 +478,9 @@ std::vector<Section> roll(const Roller& roller, const Section& seed, double way,
     }
     path.push_back(*next);
     along = t;
-    gone_through += step;
+    // (A path much smaller than the ball is walked in small steps: it is
+    // round as soon as it comes back, not after so many full steps.)
+    away = away || reach(*next, seed) > 2.0 * step;
     if (next->on[0].gone || next->on[1].gone) {
       hanging += step;
       if (next->on[0].gone && next->on[1].gone) {
@@ -484,13 +490,13 @@ std::vector<Section> roll(const Roller& roller, const Section& seed, double way,
       } else if (hanging > (kOverhang + 1.0) * r) {
         break;
       }
-    } else if (gone_through > 4.0 * full && reach(*next, seed) < 1.01 * step && next->along().Dot(seed.along()) * way > 0.0) {
+    } else if (away && path.size() > 8 && reach(*next, seed) < 1.01 * step && next->along().Dot(seed.along()) * way > 0.0) {
       // Round, and at the start again (the last step dropped).
       const gp_Vec back(next->centre, seed.centre);
       if (std::abs(back.Dot(t)) < 1.01 * step && (back - t * back.Dot(t)).Magnitude() < 0.1 * step + 1.0e-6) {
         closed = true;
         path.pop_back();
-        while (path.size() > 8 && reach(path.back(), seed) < 0.3 * full) {
+        while (path.size() > 8 && reach(path.back(), seed) < 0.3 * step) {
           path.pop_back();
         }
         break;
@@ -608,8 +614,11 @@ struct Law {
   }
   double operator()(double s) const {
     const double x = position(s);
-    if (at.size() == 1 || x <= at.front().position) {
+    if (at.size() == 1) {
       return at.front().radius;
+    }
+    if (x <= at.front().position) {
+      return beyond(x, at[0], at[1]);
     }
     for (std::size_t k = 0; k + 1 < at.size(); ++k) {
       if (x <= at[k + 1].position) {
@@ -617,8 +626,19 @@ struct Law {
         return at[k].radius + (at[k + 1].radius - at[k].radius) * (smooth ? eased(t) : t);
       }
     }
-    return at.back().radius;
+    return beyond(x, at.back(), at[at.size() - 2]);
   }
+  // The radius past the law's outer positions: it holds on, and past the
+  // path's own ends (a slanted end of the blend reaches a little over them)
+  // an even law goes on as it came, without a corner there.
+  double beyond(double x, const BlendRadius& end, const BlendRadius& inner) const {
+    if (smooth || !at_end(end)) {
+      return end.radius;
+    }
+    const double slope = (end.radius - inner.radius) / (end.position - inner.position);
+    return std::clamp(end.radius + slope * (x - end.position), 0.5 * end.radius, 2.0 * end.radius);
+  }
+  static bool at_end(const BlendRadius& r) { return r.position < 1.0e-6 || r.position > 1.0 - 1.0e-6; }
   double mean() const {
     double sum = at.front().radius * at.front().position + at.back().radius * (1.0 - at.back().position);
     for (std::size_t k = 0; k + 1 < at.size(); ++k) {
@@ -630,7 +650,7 @@ struct Law {
   std::vector<double> corners() const {
     std::vector<double> out;
     for (const BlendRadius& r : at) {
-      if (at.size() > 1) {
+      if (at.size() > 1 && (smooth || !at_end(r))) {
         const double x = reverse ? 1.0 - r.position : r.position;
         out.push_back(from + length * x);
       }
@@ -699,7 +719,7 @@ public:
         const double to = way > 0.0 ? std::min(end, last.s + step) : std::max(end, last.s - step);
         const std::optional<Section> next = advance(to, last);
         const bool fine = next && next->p[0].Distance(last.p[0]) < 3.0 * step + 0.5 * m_law(to) &&
-                          next->p[1].Distance(last.p[1]) < 3.0 * step + 0.5 * m_law(to) && next->angle() > 0.005 &&
+                          next->p[1].Distance(last.p[1]) < 3.0 * step + 0.5 * m_law(to) && next->angle() > 0.5 * kFlat &&
                           next->angle() < M_PI - 0.005;
         if (!fine) {
           step *= 0.5;
@@ -976,6 +996,7 @@ double facing(const Cloud& side, const Cloud& other) {
 struct Seeds {
   std::vector<Section> found;
   double nearest = 0.0; // the faces' distance, between points of them
+  bool flat = false;    // the faces run on into each other without an angle
 };
 
 Seeds seeds_of(const Roller& roller, const std::array<Cloud, 2>& clouds, double radius) {
@@ -1003,6 +1024,7 @@ Seeds seeds_of(const Roller& roller, const std::array<Cloud, 2>& clouds, double 
   seeds.nearest = std::sqrt(seeds.nearest);
   std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) { return x.off < y.off; });
   int tried = 0;
+  int flat = 0;
   for (const Pair& pair : pairs) {
     if (++tried > 400 || seeds.found.size() >= 60) {
       break;
@@ -1013,17 +1035,19 @@ Seeds seeds_of(const Roller& roller, const std::array<Cloud, 2>& clouds, double 
     guess.on[0] = {a.face, a.u, a.v, false};
     guess.on[1] = {b.face, b.u, b.v, false};
     guess.n = {a.n, b.n};
-    if (guess.along().Magnitude() < 0.5 || a.n.Crossed(b.n).Magnitude() < 0.02) {
+    if (guess.along().Magnitude() < 0.5 || a.n.Crossed(b.n).Magnitude() < kFlat) {
+      flat += a.n.Dot(b.n) > 0.0 ? 1 : 0;
       continue;
     }
     const gp_Pnt middle((a.p.Translated(a.n * radius).XYZ() + b.p.Translated(b.n * radius).XYZ()) * 0.5);
     const std::optional<Section> ball = roller.advance(middle, gp_Dir(guess.along()), radius, guess, false);
-    if (!ball || ball->on[0].gone || ball->on[1].gone || ball->along().Magnitude() < 0.5 || ball->angle() < 0.01 ||
+    if (!ball || ball->on[0].gone || ball->on[1].gone || ball->along().Magnitude() < 0.5 || ball->angle() < kFlat ||
         ball->angle() > M_PI - 0.01) {
       continue;
     }
     seeds.found.push_back(*ball);
   }
+  seeds.flat = 2 * flat > tried;
   return seeds;
 }
 
@@ -1262,8 +1286,12 @@ void lay_on(const TopoDS_Edge& edge, const occ::handle<Geom2d_Curve>& on, const 
   double first = 0.0, last = 0.0;
   const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge, first, last);
   double off = 0.0;
-  for (int i = 0; i <= 60; ++i) {
-    const double t = first + (last - first) * i / 60;
+  // (Often enough to see the ripples of a curve fitted span by span: what is
+  // missed between two places would lie outside the edge's tolerance.)
+  const occ::handle<Geom_BSplineCurve> spline = occ::down_cast<Geom_BSplineCurve>(curve);
+  const int steps = std::clamp(spline.IsNull() ? 60 : 12 * (spline->NbKnots() - 1), 240, 6000);
+  for (int i = 0; i <= steps; ++i) {
+    const double t = first + (last - first) * i / steps;
     const gp_Pnt2d uv = on->Value(t);
     off = std::max(off, curve->Value(t).Distance(surface->Value(uv.X(), uv.Y())));
   }
@@ -1271,7 +1299,7 @@ void lay_on(const TopoDS_Edge& edge, const occ::handle<Geom2d_Curve>& on, const 
     throw std::runtime_error("an edge of the blend came off it by " + number(off) + " mm");
   }
   BRep_Builder builder;
-  builder.UpdateEdge(edge, on, surface, TopLoc_Location(), std::max(BRep_Tool::Tolerance(edge), off * 1.05 + 1.0e-8));
+  builder.UpdateEdge(edge, on, surface, TopLoc_Location(), std::max(BRep_Tool::Tolerance(edge), off * 1.1 + 1.0e-7));
   for (TopExp_Explorer it(edge, TopAbs_VERTEX); it.More(); it.Next()) {
     builder.UpdateVertex(TopoDS::Vertex(it.Current()), BRep_Tool::Tolerance(edge) * 1.01);
   }
@@ -1310,6 +1338,11 @@ public:
     surfaces();
     check_fit();
     verify();
+    check_turn();
+    if (m_trim_refusal) {
+      // (Only now: what the blend without trimming is refused for says more.)
+      std::rethrow_exception(m_trim_refusal);
+    }
     return assemble();
   }
 
@@ -1445,8 +1478,22 @@ private:
       }
     }
     if (m_asked.trim && m_one_body && m_sides[0].sign != m_sides[1].sign) {
-      throw std::invalid_argument("the ball rolls on the front of one face and on the back of the other, which one body "
-                                  "cannot be trimmed and joined to; turn the side of one of them");
+      refuse_trim([] {
+        throw std::invalid_argument("the ball rolls on the front of one face and on the back of the other, which one "
+                                    "body cannot be trimmed and joined to; turn the side of one of them");
+      });
+    }
+  }
+
+  // Keeps the first refusal of the trimming until the blend itself is made.
+  void refuse_trim(const std::function<void()>& refusal) {
+    if (m_trim_refusal) {
+      return;
+    }
+    try {
+      refusal();
+    } catch (const std::invalid_argument&) {
+      m_trim_refusal = std::current_exception();
     }
   }
 
@@ -1471,6 +1518,10 @@ private:
         refuse("the ball is too small to reach from one face to the other: they are farther apart than its diameter; "
                "enlarge the radius",
                detail, face_places());
+      }
+      if (seeds.flat) {
+        refuse("the faces run on into each other almost without an angle, so there is no corner between them to blend",
+               "they meet at less than " + number(kFlat * 180.0 / M_PI) + " degrees", face_places());
       }
       refuse("no ball of this radius touches both faces from these sides; it is too large for them, or a side needs "
              "turning",
@@ -1619,12 +1670,15 @@ private:
       const double s = *at[static_cast<std::size_t>(leaver)];
       if (m_asked.trim) {
         const Section here = section_near(s);
-        refuse(std::string("the ball runs off the ") + which(leaver) + " side's faces while it still rolls on the " +
-                   which(1 - leaver) + " side's, more than three radii before those end, so the blend cannot trim both; "
-                                       "extend the shorter faces, or make the blend without trimming",
-               "the " + std::string(which(leaver)) + " contact leaves at " + number(s) + " mm of the path of " +
-                   number(m_spine.length) + " mm",
-               {point_place(here.p[static_cast<std::size_t>(leaver)])});
+        refuse_trim([&] {
+          refuse(std::string("the ball runs off the ") + which(leaver) + " side's faces while it still rolls on the " +
+                     which(1 - leaver) +
+                     " side's, more than three radii before those end, so the blend cannot trim both; "
+                     "extend the shorter faces, or make the blend without trimming",
+                 "the " + std::string(which(leaver)) + " contact leaves at " + number(s) + " mm of the path of " +
+                     number(m_spine.length) + " mm",
+                 {point_place(here.p[static_cast<std::size_t>(leaver)])});
+        });
       }
       m_infos.push_back(std::string("The blend ends square where the ball runs off the ") + which(leaver) +
                         " side's faces, before the " + which(1 - leaver) + " side's end");
@@ -1842,6 +1896,101 @@ private:
     }
   }
 
+  // The sheet passes through itself where a section does not go ahead with
+  // the ball: where the ball's path curves more tightly than the section
+  // reaches toward the inside of the curve. Looked for on the finished
+  // surfaces, and where two far parts of the sheet cross each other.
+  void check_turn() const {
+    for (const Patch& patch : m_patches) {
+      const auto ahead = [&](double s, double v) {
+        if (s < std::max(patch.from, m_start.at(v)) || s > std::min(patch.to, m_finish.at(v)) || v < 0.0 || v > 1.0) {
+          return std::numeric_limits<double>::infinity();
+        }
+        gp_Pnt p;
+        gp_Vec ds, dv;
+        patch.surface->D1(s, v, p, ds, dv);
+        return ds.Dot(gp_Vec(m_spine.plane(s).second));
+      };
+      const int along = std::clamp(4 * patch.surface->NbUKnots(), 120, 2000);
+      constexpr int kAcross = 24;
+      double least = std::numeric_limits<double>::infinity();
+      double s = patch.from, v = 0.0;
+      const auto lower = [&](double at_s, double at_v) {
+        const double here = ahead(at_s, at_v);
+        if (here < least) {
+          least = here;
+          s = at_s;
+          v = at_v;
+          return true;
+        }
+        return false;
+      };
+      for (int i = 0; i <= along; ++i) {
+        for (int j = 0; j <= kAcross; ++j) {
+          lower(patch.from + (patch.to - patch.from) * i / along, static_cast<double>(j) / kAcross);
+        }
+      }
+      double step_s = (patch.to - patch.from) / along;
+      double step_v = 1.0 / kAcross;
+      for (int halving = 0; halving < 16 && least > kTurn;) {
+        const double s0 = s, v0 = v;
+        bool found = false;
+        for (const int i : {-1, 0, 1}) {
+          for (const int j : {-1, 0, 1}) {
+            found = lower(s0 + i * step_s, v0 + j * step_v) || found;
+          }
+        }
+        if (!found) {
+          step_s *= 0.5;
+          step_v *= 0.5;
+          ++halving;
+        }
+      }
+      if (least < kTurn) {
+        const double r = m_law(s);
+        gp_Pnt p;
+        gp_Vec d1, d2;
+        m_spine.curve->D2(std::clamp(s, 0.0, m_spine.length), p, d1, d2);
+        const double bend = d1.Crossed(d2).Magnitude() / std::pow(d1.Magnitude(), 3);
+        refuse("the ball's path turns more tightly than the ball is round, so the blend would pass through itself; use "
+               "another radius",
+               "the path's radius there is " + number(1.0 / std::max(bend, 1.0e-12)) + " mm, the ball's " + number(r) + " mm",
+               {point_place(patch.surface->Value(s, v))});
+      }
+    }
+  }
+
+  // The same of the finished sheet as a whole.
+  void check_crossing() const {
+    BRep_Builder builder;
+    TopoDS_Compound sheet;
+    builder.MakeCompound(sheet);
+    std::vector<Shape::NamedFace> names;
+    for (const Patch& patch : m_patches) {
+      builder.Add(sheet, patch.face);
+      names.push_back({patch.face, {m_feature + ":blend"}});
+    }
+    const Shape blend(sheet, names);
+    double widest = 0.0;
+    for (const BlendRadius& r : m_law.at) {
+      widest = std::max(widest, r.radius);
+    }
+    const detail::CrossingSearch search =
+        detail::find_crossing(blend, 0.02 * m_size, [&](const detail::OnFace& a, const detail::OnFace& b) {
+          double way = std::abs(a.uv.X() - b.uv.X());
+          if (m_spine.closed) {
+            way = std::min(way, m_spine.length - way);
+          }
+          return std::max(way, widest * std::abs(a.uv.Y() - b.uv.Y()));
+        });
+    if (search.found) {
+      refuse("two parts of the blend pass through each other; use another radius",
+             "they lie " + number(std::abs(search.found->one.uv.X() - search.found->other.uv.X())) +
+                 " mm apart along the ball's path",
+             {point_place(search.found->at)});
+    }
+  }
+
   // The finished surfaces against the faces and the law, off the fit's own
   // places.
   void verify() const {
@@ -1938,6 +2087,7 @@ private:
       }
     }
     blend_faces(outlines, contacts, ends);
+    check_crossing();
 
     FaceBlendResult result;
     std::vector<Cut::Piece> blend;
@@ -2000,18 +2150,31 @@ private:
     if (!splitter.IsDone() || splitter.HasErrors()) {
       throw std::runtime_error("the faces could not be cut along the blend");
     }
+    // The faces the blend was asked for on; the others are not cut by it.
+    std::set<int> picked_faces;
+    for (std::size_t i = 0; i < 2; ++i) {
+      for (const Support& support : m_sides[i].faces) {
+        if (on[i]) {
+          picked_faces.insert(support.index);
+        }
+      }
+    }
     std::vector<Cut::Piece> pieces;
+    std::vector<bool> picked;
     for (int f = 0; f < body.face_count(); ++f) {
       const TopoDS_Face& face = body.face(f);
+      const bool is_picked = picked_faces.count(f) != 0;
       const NCollection_List<TopoDS_Shape>& images = splitter.Modified(face);
       if (images.IsEmpty()) {
         if (!splitter.IsDeleted(face)) {
           pieces.push_back({face, body.face_names(f)});
+          picked.push_back(is_picked);
         }
         continue;
       }
       for (NCollection_List<TopoDS_Shape>::Iterator it(images); it.More(); it.Next()) {
         pieces.push_back({TopoDS::Face(it.Value().Oriented(face.Orientation())), body.face_names(f)});
+        picked.push_back(is_picked);
       }
     }
     // The contacts' parts, and which pieces lie under the blend.
@@ -2075,6 +2238,14 @@ private:
           if (i == 1) {
             across.Reverse(); // from this contact toward the other
           }
+          double c0 = 0.0, c1 = 0.0;
+          if (BRep_Tool::Curve(part, c0, c1)->Value(s).Distance(at) > 5.0 * kGap) {
+            // (The cut took the face's own edge for the contact.)
+            refuse(std::string("the blend's border runs along the ") + which(static_cast<int>(i)) +
+                       " side's own border, so there is nothing to trim there; use a slightly different radius, or make "
+                       "the blend without trimming",
+                   "the contact lies on an edge of the faces", {point_place(at)});
+          }
           for (NCollection_List<TopoDS_Shape>::Iterator it(beside.FindFromIndex(slot)); it.More(); it.Next()) {
             const int k = piece_of(it.Value());
             const TopoDS_Face forward = TopoDS::Face(pieces[static_cast<std::size_t>(k)].face.Oriented(TopAbs_FORWARD));
@@ -2112,24 +2283,65 @@ private:
         }
       }
     }
-    // What hangs on the pieces under the blend goes with them.
-    while (!goes.empty()) {
-      const int k = goes.back();
-      goes.pop_back();
+    const auto neighbours = [&](int k, const std::function<void(int)>& visit) {
       for (TopExp_Explorer it(pieces[static_cast<std::size_t>(k)].face, TopAbs_EDGE); it.More(); it.Next()) {
         if (contact_parts.Contains(it.Current())) {
           continue;
         }
         for (NCollection_List<TopoDS_Shape>::Iterator other(beside.FindFromKey(it.Current())); other.More(); other.Next()) {
-          const int n = piece_of(other.Value());
-          int& now = state[static_cast<std::size_t>(n)];
-          if (now == 1) {
-            not_cut(body_side, m_track->nodes()[m_track->nodes().size() / 2].p[body_side]);
+          visit(piece_of(other.Value()));
+        }
+      }
+    };
+    // What hangs on the pieces under the blend goes with them, as far as the
+    // selected faces reach: the contacts must cut those in two.
+    while (!goes.empty()) {
+      const int k = goes.back();
+      goes.pop_back();
+      neighbours(k, [&](int n) {
+        int& now = state[static_cast<std::size_t>(n)];
+        if (!picked[static_cast<std::size_t>(n)]) {
+          return;
+        }
+        if (now == 1) {
+          not_cut(body_side, m_track->nodes()[m_track->nodes().size() / 2].p[body_side]);
+        }
+        if (now == 0) {
+          now = 2;
+          goes.push_back(n);
+        }
+      });
+    }
+    // Other faces of the body go where they hang on nothing else than what
+    // goes. One that also hangs on what stays (a wall across the contact's
+    // end) stays whole, joined to that.
+    std::vector<bool> seen(pieces.size(), false);
+    for (std::size_t first = 0; first < pieces.size(); ++first) {
+      if (picked[first] || seen[first]) {
+        continue;
+      }
+      std::vector<int> group;
+      std::vector<int> open{static_cast<int>(first)};
+      seen[first] = true;
+      bool on_going = false;
+      bool on_staying = false;
+      while (!open.empty()) {
+        const int k = open.back();
+        open.pop_back();
+        group.push_back(k);
+        neighbours(k, [&](int n) {
+          const auto at = static_cast<std::size_t>(n);
+          if (picked[at]) {
+            (state[at] == 2 ? on_going : on_staying) = true;
+          } else if (!seen[at]) {
+            seen[at] = true;
+            open.push_back(n);
           }
-          if (now == 0) {
-            now = 2;
-            goes.push_back(n);
-          }
+        });
+      }
+      if (on_going && !on_staying) {
+        for (const int k : group) {
+          state[static_cast<std::size_t>(k)] = 2;
         }
       }
     }
@@ -2351,6 +2563,7 @@ private:
   int m_degree = 2;
   std::vector<Patch> m_patches;
   std::vector<std::string> m_infos;
+  std::exception_ptr m_trim_refusal;
 };
 
 } // namespace
