@@ -858,9 +858,10 @@ impl DocState {
         }
         // A match added or edited is refused where it does not meet its
         // target; one saved before that was measured keeps its face, with a
-        // warning, until it is edited (mitcad#455).
+        // warning, until it is edited (mitcad#455). So does one added with an
+        // explicit `false`: the exported script of such a design.
         if let FeatureDef::MatchSurface(matched) = &mut resolved {
-            matched.measured = true;
+            matched.measured = Some(old.is_some() || matched.measured != Some(false));
         }
         // A bend table's CSV text or shipped table becomes its rows, and a
         // table or an unfold equation is checked as it is entered

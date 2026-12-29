@@ -197,6 +197,70 @@ std::vector<double> ChainCurve::knots() const {
   return found;
 }
 
+std::vector<ChainCurve::RateJump> ChainCurve::rate_jumps(double size) const {
+  std::vector<double> shares;
+  for (const Piece& piece : m_pieces) {
+    if (piece.face.IsNull()) {
+      continue;
+    }
+    const auto on_edge = [&](double share) { return piece.on_face->Value(piece.lengths.parameter(share * piece.lengths.length())); };
+    for (const bool along_u : {true, false}) {
+      const BRepAdaptor_Surface& surface = *piece.surface;
+      const int n = along_u ? surface.NbUIntervals(GeomAbs_C3) : surface.NbVIntervals(GeomAbs_C3);
+      NCollection_Array1<double> knots(1, n + 1);
+      along_u ? surface.UIntervals(knots, GeomAbs_C3) : surface.VIntervals(knots, GeomAbs_C3);
+      if (n < 2) {
+        continue;
+      }
+      constexpr int kSteps = 2000;
+      const auto way = [&](double share) { return along_u ? on_edge(share).X() : on_edge(share).Y(); };
+      double before = way(0.0);
+      for (int i = 1; i <= kSteps; ++i) {
+        const double after = way(static_cast<double>(i) / kSteps);
+        for (int k = 2; k <= n; ++k) {
+          const double knot = knots(k);
+          if ((before < knot) == (after < knot)) {
+            continue;
+          }
+          double low = static_cast<double>(i - 1) / kSteps;
+          double high = static_cast<double>(i) / kSteps;
+          for (int step = 0; step < 50; ++step) {
+            const double mid = 0.5 * (low + high);
+            ((way(mid) < knot) == (before < knot) ? low : high) = mid;
+          }
+          shares.push_back((piece.start + 0.5 * (low + high) * piece.lengths.length()) / m_length);
+        }
+        before = after;
+      }
+    }
+  }
+  shares.insert(shares.end(), m_joints.begin(), m_joints.end());
+  if (m_closed) {
+    shares.push_back(0.0);
+  }
+  std::sort(shares.begin(), shares.end());
+  // At a corner each side is compared with its own edge.
+  const std::vector<double> turns = corners();
+  constexpr double kBeside = 1.0e-7;
+  std::vector<RateJump> found;
+  for (const double share : shares) {
+    if ((!m_closed && (share < 2.0 * kBeside || share > 1.0 - 2.0 * kBeside)) ||
+        (!found.empty() && share - found.back().share < 2.0 * kBeside) ||
+        std::any_of(turns.begin(), turns.end(), [&](double at) { return std::abs(at - share) < 2.0 * kBeside; })) {
+      continue;
+    }
+    const ChainStation before = station(place(share - kBeside), 3);
+    const ChainStation after = station(place(share + kBeside), 3);
+    const double one = before.face.rate(before.out);
+    const double other =
+        (before.face.normal().Dot(after.face.normal()) < 0.0 ? -1.0 : 1.0) * after.face.rate(after.out);
+    if (std::abs(other - one) > 0.3 * rate_allowed(one, other, size)) {
+      found.push_back({share, other - one, before.face.normal()});
+    }
+  }
+  return found;
+}
+
 gp_Pnt ChainCurve::point(const ChainPlace& place) const { return m_pieces[place.piece].curve->Value(place.at); }
 
 ChainStation ChainCurve::station(const ChainPlace& place, int order) const {
@@ -349,8 +413,7 @@ BorderMiss border_miss(const SurfacePoint& face, const ChainStation& border, Con
     their_rate = std::clamp(our_rate, (*rates)[0], (*rates)[1]);
   }
   miss.rate = std::abs(our_rate - their_rate);
-  weigh(miss.rate, std::max(0.05 * std::max(std::abs(our_rate), std::abs(their_rate)), 1.0e-3 / (size * size)),
-        "rate");
+  weigh(miss.rate, rate_allowed(our_rate, their_rate, size), "rate");
   return miss;
 }
 

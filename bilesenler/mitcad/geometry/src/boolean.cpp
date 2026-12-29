@@ -2550,6 +2550,27 @@ BooleanResult merged_boolean(BooleanOp op, const std::vector<const Shape*>& targ
           continue;
         }
       }
+      // A surface body cut by a solid keeps its faces outside the solid:
+      // nothing of it is a solid piece as below. One wholly inside is cut
+      // away, one the tool only touches stays as it is.
+      if (op == BooleanOp::Cut && !has_solid(*targets[i]) && has_solid(tool)) {
+        std::vector<detail::FaceNamer::Piece> sheets =
+            run_operation(op, {{targets[i], static_cast<int>(i)}}, tool, tool_tag, true).sheets();
+        const double before = analysis::surface_properties(targets[i]->occt()).Mass();
+        double after = 0.0;
+        for (const detail::FaceNamer::Piece& sheet : sheets) {
+          after += analysis::surface_properties(sheet.shape->occt()).Mass();
+        }
+        if (std::abs(before - after) <= 1.0e-9 * std::max(1.0, before)) {
+          continue;
+        }
+        trace.note("surface body");
+        result.touched[i] = true;
+        for (const detail::FaceNamer::Piece& sheet : sheets) {
+          result.pieces.push_back({sheet.shape, {i}});
+        }
+        continue;
+      }
       if (op == BooleanOp::Cut) {
         bool changed = false;
         if (const auto tiled = tiled_cut(*targets[i], static_cast<int>(i), tool, tool_tag, changed)) {

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <ctime>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -961,6 +962,133 @@ void test_a_target_whose_rate_steps_is_told() {
   CHECK(made->infos().size() == 1 && made->infos().front().find("jumps") != std::string::npos);
 }
 
+// A target of degree 5 along its edge, C4 everywhere, whose rate across waves
+// along it (6 c(y), a wave each `period`): nothing jumps, so a match either
+// meets the rate all along or is refused, and tells of no jumps.
+void test_a_waving_rate_is_met_or_refused() {
+  constexpr double kLong = 200.0;
+  constexpr double kDeep = 40.0;
+  for (const double period : {10.0, 6.0, 4.0}) {
+    constexpr int kDegree5 = 5;
+    const int n = std::min(400, static_cast<int>(12.0 * kLong / period) + 6);
+    const int spans = n - kDegree5;
+    NCollection_Array1<double> knots(1, spans + 1);
+    NCollection_Array1<int> counts(1, spans + 1);
+    std::vector<double> flat;
+    for (int i = 0; i <= spans; ++i) {
+      knots(i + 1) = static_cast<double>(i) / spans;
+      counts(i + 1) = i == 0 || i == spans ? kDegree5 + 1 : 1;
+      flat.insert(flat.end(), static_cast<std::size_t>(counts(i + 1)), knots(i + 1));
+    }
+    NCollection_Array2<gp_Pnt> poles(1, 4, 1, n);
+    for (int j = 0; j < n; ++j) {
+      double y = 0.0;
+      for (int k = 1; k <= kDegree5; ++k) {
+        y += kLong * flat[static_cast<std::size_t>(j + k)] / kDegree5;
+      }
+      // z = a x^2 + c(y) x^3 as a Bezier curve over x from -kDeep to 0.
+      const double a = 0.002;
+      const double c = 2.0e-5 * std::cos(2.0 * kPi * y / period);
+      const double z = a * kDeep * kDeep - c * kDeep * kDeep * kDeep;
+      const double slope = -2.0 * a * kDeep + 3.0 * c * kDeep * kDeep;
+      poles(1, j + 1) = gp_Pnt(-kDeep, y, z);
+      poles(2, j + 1) = gp_Pnt(-2.0 * kDeep / 3.0, y, z + slope * kDeep / 3.0);
+      poles(3, j + 1) = gp_Pnt(-kDeep / 3.0, y, 0.0);
+      poles(4, j + 1) = gp_Pnt(0.0, y, 0.0);
+    }
+    NCollection_Array1<double> ends(1, 2);
+    ends(1) = 0.0;
+    ends(2) = 1.0;
+    NCollection_Array1<int> four(1, 2);
+    four.Init(4);
+    const g::ShapePtr target = whole("F2:waves", new Geom_BSplineSurface(poles, ends, knots, four, counts, 3, kDegree5));
+    const occ::handle<Geom_Surface> plane = new Geom_Plane(gp_Ax3(gp_Pnt(0, 0, 2), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)));
+    const g::ShapePtr flat_face = patch("F1:flat", plane, 5, 85, 0, kLong);
+    const gp_Pnt rim(0, 0.4871 * kLong, 0);
+    g::ShapePtr made;
+    try {
+      made = g::match_surface(*flat_face, "", chain(target, {rim}), Continuity::G3);
+    } catch (const std::exception& e) {
+      std::printf("a rate that waves each %.0f mm: %.120s\n", period, e.what());
+      CHECK(period < 10.0 && std::string(e.what()).find("G3") != std::string::npos);
+      continue;
+    }
+    check_border("a plane to a face whose rate waves G3",
+                 across(*made, free_edge(*made, rim), *target, {free_edge(*target, rim)}, 0.002, 0.998), Continuity::G3);
+    CHECK(made->infos().empty());
+  }
+}
+
+// A strip far longer than its edge moves only near it.
+void test_a_long_strip_moves_near_its_edge() {
+  const occ::handle<Geom_Surface> round =
+      new Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, -25), gp_Dir(0, 1, 0), gp_Dir(0, 0, 1)), 25.0);
+  const g::ShapePtr target = patch("F2:round", round, -1.0, 0.0, 0.0, 30.0);
+  const occ::handle<Geom_Surface> plane = new Geom_Plane(gp_Ax3(gp_Pnt(0, 0, 3), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)));
+  const gp_Pnt rim(0, 15, 0);
+  for (const double length : {400.0, 1200.0}) {
+    const g::ShapePtr strip = patch("F1:strip", plane, 6, 6 + length, 0, 30);
+    for (const Continuity c : {Continuity::G2, Continuity::G3}) {
+      const g::ShapePtr made = g::match_surface(*strip, "", chain(target, {rim}), c);
+      check_border((std::to_string(static_cast<int>(length)) + " mm strip to a cylinder " + named(c)).c_str(),
+                   across(*made, free_edge(*made, rim), *target, {free_edge(*target, rim)}), c);
+      const gp_Pnt end(6 + length, 15, 3);
+      CHECK(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(end).Shape(), made->occt()).Value() < 1.0e-3);
+      check_usable(*made, *target, 0.0);
+    }
+  }
+}
+
+// The hole's rim of trimmed faces of many control points: a sphere's zone met
+// in little time.
+void test_large_nets_are_matched() {
+  const occ::handle<Geom_Surface> ball = new Geom_SphericalSurface(gp_Ax3(gp_Pnt(1, 0, -20), gp_Dir(0, 0, 1)), 25.0);
+  const g::ShapePtr target = patch("F2:zone", ball, 0, 2 * kPi, 0.9, 1.3);
+  const gp_Pnt rim = ball->Value(1.0, 0.9);
+  const auto bent = [](double u, double v) {
+    const double x = 80 * u - 40;
+    const double y = 80 * v - 40;
+    return gp_Pnt(x, y, 1.5 * std::sin(x / 9.0) * std::cos(y / 11.0));
+  };
+  struct Case {
+    int net;
+    Continuity continuity;
+  };
+  for (const Case& one : {Case{9, Continuity::G3}, Case{12, Continuity::G3}, Case{20, Continuity::G3},
+                          Case{40, Continuity::G3}, Case{80, Continuity::G2}}) {
+    const occ::handle<Geom_Surface> net = spline(bent, one.net, one.net);
+    const g::ShapePtr face = sheet("F1:net", net, {box2d(0, 1, 0, 1), {circle2d(0.5, 0.5, 0.25)}});
+    const std::clock_t start = std::clock();
+    const g::ShapePtr made =
+        g::match_surface(*face, "", chain(target, {rim}), one.continuity, moved(face, {net->Value(0.75, 0.5)}));
+    const double took = static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+    std::printf("net of %d: %.1f s\n", one.net, took);
+    CHECK(took < 60.0); // 200 before for the net of 20
+    check_border(("a net of " + std::to_string(one.net) + " to a sphere " + named(one.continuity)).c_str(),
+                 across(*made, free_edge(*made, rim), *target, {free_edge(*target, rim)}),
+                 std::min(one.continuity, Continuity::G2));
+    if (one.continuity != Continuity::G3) {
+      continue;
+    }
+    // The sections above reach over the net's knots just inside the border,
+    // where the rate may jump: here by the derivatives at the border.
+    const g::ShapePtr both = g::stitch({made.get(), target.get()}, 0.001);
+    g::ContinuityTolerances tolerances;
+    tolerances.rate = 0.05;
+    int borders = 0;
+    for (int e = 0; e < both->edge_count(); ++e) {
+      const auto beside = both->edge_faces(e);
+      if (beside[0] >= 0 && beside[1] >= 0 && beside[0] != beside[1]) {
+        const g::EdgeContinuity found = g::edge_continuity(*both, {e}, 501, tolerances).front();
+        std::printf("  curvature rate %.3f of the larger (0.05 allowed)\n", found.rate_share);
+        CHECK(found.rate_share <= 0.05);
+        ++borders;
+      }
+    }
+    CHECK(borders == 1);
+  }
+}
+
 // A hole's rim onto a sphere's circle that lies off its middle, G3.
 void test_a_rim_off_its_middle_meets_g3() {
   const occ::handle<Geom_Surface> plane = new Geom_Plane(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)));
@@ -1208,6 +1336,9 @@ MITCAD_BUNDLED_TEST(surface_trimmed_match) {
   test::guarded("plain_shapes", test::test_plain_shapes_meet_g3);
   test::guarded("part_ends", test::test_a_part_counts_from_the_end_it_says);
   test::guarded("rate_steps", test::test_a_target_whose_rate_steps_is_told);
+  test::guarded("waving_rate", test::test_a_waving_rate_is_met_or_refused);
+  test::guarded("long_strips", test::test_a_long_strip_moves_near_its_edge);
+  test::guarded("large_nets", test::test_large_nets_are_matched);
   // No operation changed its inputs.
   CHECK(mitcad::geometry::input_changes().empty());
   if (test::failures == 0) {

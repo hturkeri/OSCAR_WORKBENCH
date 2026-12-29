@@ -54,6 +54,9 @@ impl<K: Kernel> ReportApi<K> for Document<K> {
                 item.entry.name,
                 item.entry.def.type_name()
             );
+            for info in self.infos(item.entry.uid) {
+                let _ = writeln!(text, "    info: {info}");
+            }
         }
         let bodies = self.bodies();
         let _ = writeln!(text, "Bodies: {}", bodies.len());

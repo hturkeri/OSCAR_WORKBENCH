@@ -8,3 +8,7 @@ add_test(NAME cli.match_whole_side
 add_test(NAME cli.match_saved_before
   COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/match_saved_before.json"
           --open "${CMAKE_CURRENT_SOURCE_DIR}/tests/match_saved_before.mitcad")
+# The script exported from that design builds the same match again.
+add_test(NAME cli.match_saved_before_script
+  COMMAND mitcad-cli export-script "${CMAKE_CURRENT_SOURCE_DIR}/tests/match_saved_before.mitcad"
+          --check)

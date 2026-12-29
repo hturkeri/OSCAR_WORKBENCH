@@ -2,6 +2,7 @@
 #include "spline_field.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -82,36 +83,60 @@ public:
       }
       m_from[at(i)] = from;
     }
-    for (int i = 0; i < m_n; ++i) {
-      if (i % 256 == 0) {
-        throw_if_cancelled();
+    // A block of columns at a time, less what the blocks before it hold, so
+    // that the parts in use stay in the processor's caches.
+    constexpr int kBlock = 48;
+    for (int first = 0; first < m_n; first += kBlock) {
+      throw_if_cancelled();
+      const int last = std::min(first + kBlock, m_n);
+      const int rows = std::min(last + m_band, m_n);
+      for (int k = std::max(0, first - m_band) / kBlock * kBlock; k < first; k += kBlock) {
+        for (int i = first; i < std::min(k + kBlock + m_band, rows); ++i) {
+          for (int j = first; j < std::min(last, i + 1); ++j) {
+            const int from = std::max({k, m_from[at(i)], m_from[at(j)]});
+            if (from < k + kBlock) {
+              entry(i, j) -= dot(&entry(i, from), &entry(j, from), k + kBlock - from);
+            }
+          }
+        }
       }
-      const int from = m_from[at(i)];
-      for (int j = from; j < i; ++j) {
-        const int k = std::max(from, m_from[at(j)]);
-        const double rest = k < j ? dot(&entry(i, k), &entry(j, k), j - k) : 0.0;
-        entry(i, j) = (entry(i, j) - rest) / entry(j, j);
+      for (int i = first; i < rows; ++i) {
+        for (int j = std::max(first, m_from[at(i)]); j < std::min(last, i + 1); ++j) {
+          const int from = std::max({first, m_from[at(i)], m_from[at(j)]});
+          const double rest = from < j ? dot(&entry(i, from), &entry(j, from), j - from) : 0.0;
+          const double value = entry(i, j) - rest;
+          if (j < i) {
+            entry(i, j) = value / entry(j, j);
+          } else if (value > 0.0) {
+            entry(i, i) = std::sqrt(value);
+          } else {
+            throw UnevenField();
+          }
+        }
       }
-      const double rest = from < i ? dot(&entry(i, from), &entry(i, from), i - from) : 0.0;
-      const double pivot = entry(i, i) - rest;
-      if (!(pivot > 0.0)) {
-        throw std::runtime_error("the smooth surface's equations could not be solved");
-      }
-      entry(i, i) = std::sqrt(pivot);
     }
   }
 
-  void solve(std::vector<double>& x) const {
+  // At three right sides together: the matrix, too large for the
+  // processor's caches, is gone through once for all.
+  void solve(std::array<std::vector<double>, 3>& sides) const {
     for (int i = 0; i < m_n; ++i) {
       const int from = m_from[at(i)];
-      const double rest = from < i ? dot(&entry(i, from), &x[at(from)], i - from) : 0.0;
-      x[at(i)] = (x[at(i)] - rest) / entry(i, i);
+      for (std::vector<double>& x : sides) {
+        const double rest = from < i ? dot(&entry(i, from), &x[at(from)], i - from) : 0.0;
+        x[at(i)] = (x[at(i)] - rest) / entry(i, i);
+      }
     }
     for (int i = m_n - 1; i >= 0; --i) {
-      const double value = x[at(i)] / entry(i, i);
-      x[at(i)] = value;
-      for (int j = m_from[at(i)]; j < i; ++j) {
-        x[at(j)] -= entry(i, j) * value;
+      const int from = m_from[at(i)];
+      const double* row = &entry(i, from);
+      for (std::vector<double>& x : sides) {
+        const double value = x[at(i)] / entry(i, i);
+        x[at(i)] = value;
+        double* before = &x[at(from)];
+        for (int j = 0; j < i - from; ++j) {
+          before[j] -= row[j] * value;
+        }
       }
     }
   }
@@ -419,7 +444,17 @@ std::vector<double> SplineSpace::places() const {
 SplineField::SplineField(SplineSpace u, SplineSpace v)
     : m_u(std::move(u)), m_v(std::move(v)), m_c(at(m_u.count()) * at(m_v.count()), {0.0, 0.0, 0.0}) {}
 
+void SplineField::keep_still(const std::array<int, 4>& functions) { m_still = functions; }
+
+bool SplineField::moves_at(double u, double v) const {
+  return !((m_still[0] > 0 && u <= m_u.first()) || (m_still[1] > 0 && u >= m_u.last()) ||
+           (m_still[2] > 0 && v <= m_v.first()) || (m_still[3] > 0 && v >= m_v.last()));
+}
+
 gp_Vec SplineField::along(double u, double v, const gp_Vec2d& d, int order) const {
+  if (!moves_at(u, v)) {
+    return {};
+  }
   SplineSpace::Values bu;
   SplineSpace::Values bv;
   const int pu = m_u.evaluate(u, order, bu);
@@ -459,7 +494,7 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
   const Numbering number(m_u, m_v);
   const int n = number.fast * number.slow;
   BandedMatrix matrix(n, number.band);
-  const int most_rounds = std::max(200, static_cast<int>(std::min(kWork / (4.0 * n * number.band), 1.0e6)));
+  const int most_rounds = std::max(100, static_cast<int>(std::min(kWork / (4.0 * n * number.band), 1.0e6)));
   const int nu = m_u.count();
   const int nv = m_v.count();
   // Which functions of a way meet each other.
@@ -517,6 +552,18 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
   }
   // A little of the field itself, so that what no condition holds stays 0.
   add_energy(0, 1.0e-7);
+  // Nothing at a still end: so stiff that nothing moves it.
+  const auto still = [&](int iu, int iv) {
+    return iu < m_still[0] || iu >= nu - m_still[1] || iv < m_still[2] || iv >= nv - m_still[3];
+  };
+  for (int i = 0; i < nu; ++i) {
+    for (int j = 0; j < nv; ++j) {
+      if (still(i, j)) {
+        const int k = number(i, j);
+        matrix.add(k, k, 1.0e12 * matrix.diagonal(k));
+      }
+    }
+  }
   struct Row {
     std::vector<int> index;
     std::vector<double> share;
@@ -568,100 +615,129 @@ double SplineField::solve(int bending, double scale_u, double scale_v, const std
   matrix.factor();
   double missed = 0.0;
   std::vector<double> squares(conditions.size(), 0.0);
-  for (int x = 0; x < 3; ++x) {
-    const auto part = [x](const gp_Vec& vector) { return vector.Coord(x + 1); };
-    std::vector<double> asked(conditions.size());
-    for (std::size_t r = 0; r < conditions.size(); ++r) {
-      asked[r] = part(conditions[r].value);
-    }
-    // The field for these right sides of the conditions, and what each
-    // condition gets of it.
-    std::vector<double> solution;
-    const auto answered = [&](const std::vector<double>& right, std::vector<double>& got) {
-      solution.assign(at(n), 0.0);
+  using Sides = std::array<std::vector<double>, 3>; // of x, y and z
+  const auto dot = [](const std::vector<double>& a, const std::vector<double>& b) {
+    return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
+  };
+  // The field for these right sides of the conditions, and what each
+  // condition gets of it.
+  Sides solution;
+  const auto answered = [&](const Sides& right, Sides& got) {
+    for (std::size_t x = 0; x < 3; ++x) {
+      solution[x].assign(at(n), 0.0);
       for (std::size_t r = 0; r < rows.size(); ++r) {
-        const double push = right[r] * roots[r];
+        const double push = right[x][r] * roots[r];
         for (std::size_t a = 0; a < rows[r].index.size(); ++a) {
-          solution[at(rows[r].index[a])] += push * rows[r].share[a];
+          solution[x][at(rows[r].index[a])] += push * rows[r].share[a];
         }
       }
-      matrix.solve(solution);
-      got.resize(rows.size());
+    }
+    matrix.solve(solution);
+    for (std::size_t x = 0; x < 3; ++x) {
+      got[x].resize(rows.size());
       for (std::size_t r = 0; r < rows.size(); ++r) {
         double value = 0.0;
         for (std::size_t a = 0; a < rows[r].index.size(); ++a) {
-          value += solution[at(rows[r].index[a])] * rows[r].share[a];
+          value += solution[x][at(rows[r].index[a])] * rows[r].share[a];
         }
-        got[r] = value * roots[r];
+        got[x][r] = value * roots[r];
       }
-    };
-    const auto dot = [](const std::vector<double>& a, const std::vector<double>& b) {
-      return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
-    };
-    // The multipliers of the conditions (each times the root of its weight)
-    // by conjugate residuals, started afresh from what is truly missed every
-    // few steps; the best are kept, also where the conditions cannot all be
-    // met.
-    std::vector<double> multipliers(rows.size());
-    for (std::size_t r = 0; r < rows.size(); ++r) {
-      multipliers[r] = asked[r] * roots[r];
     }
-    std::vector<double> best;
-    std::vector<double> left(rows.size());
-    std::vector<double> got, way, way_got, left_got;
-    double least = std::numeric_limits<double>::infinity();
-    int rounds = 0;
-    for (int start = 0; start <= kStarts; ++start) {
-      throw_if_cancelled();
-      answered(multipliers, got);
+  };
+  // The multipliers of the conditions (each times the root of its weight)
+  // by conjugate residuals, started afresh from what is truly missed every
+  // few steps; the best are kept, also where the conditions cannot all be
+  // met. x, y and z do not touch each other and only step together.
+  Sides asked;
+  Sides multipliers;
+  Sides left;
+  for (std::size_t x = 0; x < 3; ++x) {
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+      asked[x].push_back(conditions[r].value.Coord(static_cast<int>(x) + 1));
+      multipliers[x].push_back(asked[x][r] * roots[r]);
+    }
+    left[x].resize(rows.size());
+  }
+  Sides best = multipliers;
+  Sides got, way, way_got, left_got;
+  std::array<double, 3> least;
+  least.fill(std::numeric_limits<double>::infinity());
+  std::array<double, 3> bend{};
+  std::array<bool, 3> going{true, true, true};
+  const auto any = [](const std::array<bool, 3>& of) { return of[0] || of[1] || of[2]; };
+  int rounds = 0;
+  for (int start = 0; start <= kStarts; ++start) {
+    throw_if_cancelled();
+    answered(multipliers, got);
+    for (std::size_t x = 0; x < 3; ++x) {
+      if (!going[x]) {
+        continue;
+      }
       double worst = 0.0;
       double sum = 0.0;
       for (std::size_t r = 0; r < rows.size(); ++r) {
-        left[r] = asked[r] * roots[r] - got[r];
-        sum += left[r] * left[r];
-        worst = std::max(worst, std::abs(left[r]) / (roots[r] * conditions[r].enough));
+        left[x][r] = asked[x][r] * roots[r] - got[x][r];
+        sum += left[x][r] * left[x][r];
+        worst = std::max(worst, std::abs(left[x][r]) / (roots[r] * conditions[r].enough));
       }
-      const bool better = sum < 0.9 * least;
-      if (sum < least) {
-        least = sum;
-        best = multipliers;
+      const bool better = sum < 0.9 * least[x];
+      if (sum < least[x]) {
+        least[x] = sum;
+        best[x] = multipliers[x];
       }
-      if (!better || worst < 1.0 || start == kStarts || !exact || rounds >= most_rounds) {
+      going[x] = better && !(worst < 1.0) && start < kStarts && exact && rounds < most_rounds;
+    }
+    if (!any(going)) {
+      break;
+    }
+    way = left;
+    answered(way, way_got);
+    left_got = way_got;
+    for (std::size_t x = 0; x < 3; ++x) {
+      bend[x] = dot(left[x], left_got[x]);
+    }
+    std::array<bool, 3> stepping = going;
+    for (int round = 0; round < kRounds; ++round) {
+      std::array<double, 3> size{};
+      for (std::size_t x = 0; x < 3; ++x) {
+        size[x] = stepping[x] ? dot(way_got[x], way_got[x]) : 0.0;
+        stepping[x] = stepping[x] && bend[x] > 0.0 && size[x] > 0.0;
+      }
+      if (!any(stepping)) {
         break;
       }
-      way = left;
-      answered(way, way_got);
-      left_got = way_got;
-      double bend = dot(left, left_got);
-      for (int round = 0; round < kRounds; ++round) {
-        const double size = dot(way_got, way_got);
-        if (!(bend > 0.0) || !(size > 0.0)) {
-          break;
+      ++rounds;
+      for (std::size_t x = 0; x < 3; ++x) {
+        const double step = stepping[x] ? bend[x] / size[x] : 0.0;
+        for (std::size_t r = 0; stepping[x] && r < rows.size(); ++r) {
+          multipliers[x][r] += step * way[x][r];
+          left[x][r] -= step * way_got[x][r];
         }
-        const double step = bend / size;
-        ++rounds;
-        for (std::size_t r = 0; r < rows.size(); ++r) {
-          multipliers[r] += step * way[r];
-          left[r] -= step * way_got[r];
+      }
+      answered(left, left_got);
+      for (std::size_t x = 0; x < 3; ++x) {
+        if (!stepping[x]) {
+          continue;
         }
-        answered(left, left_got);
-        const double next = dot(left, left_got);
-        const double turn = next / bend;
-        bend = next;
+        const double next = dot(left[x], left_got[x]);
+        const double turn = next / bend[x];
+        bend[x] = next;
         for (std::size_t r = 0; r < rows.size(); ++r) {
-          way[r] = left[r] + turn * way[r];
-          way_got[r] = left_got[r] + turn * way_got[r];
+          way[x][r] = left[x][r] + turn * way[x][r];
+          way_got[x][r] = left_got[x][r] + turn * way_got[x][r];
         }
       }
     }
-    answered(best, got);
+  }
+  answered(best, got);
+  for (std::size_t x = 0; x < 3; ++x) {
     for (std::size_t r = 0; r < rows.size(); ++r) {
-      left[r] = asked[r] - got[r] / roots[r];
-      squares[r] += left[r] * left[r];
+      const double off = asked[x][r] - got[x][r] / roots[r];
+      squares[r] += off * off;
     }
     for (int i = 0; i < nu; ++i) {
       for (int j = 0; j < nv; ++j) {
-        m_c[at(i) * at(nv) + at(j)][at(x)] = solution[at(number(i, j))];
+        m_c[at(i) * at(nv) + at(j)][x] = still(i, j) ? 0.0 : solution[x][at(number(i, j))];
       }
     }
   }
