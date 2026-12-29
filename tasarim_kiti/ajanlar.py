@@ -82,15 +82,18 @@ def ajanlar() -> dict:
         uz = [u for u, (gg, *_) in UZMANLAR.items() if gg == g]
         A[f"lider-{g}"] = {
             "aciklama": f"Grup lideri: {GRUP_ACIKLAMA[g]}. Alt uzmanlardan görüş kartı toplar, konseyle karar verir.",
-            "mod": "subagent", "skill": KONSEY, "mcp": ["rag"], "alt_ajan": uz + ["denetci"],
-            "metin": (f"Sen {GRUP_ACIKLAMA[g]} grubunun liderisin. Kendin araç çağırmazsın. İsteği en çok 3 alt "
+            "mod": "subagent", "skill": KONSEY, "mcp": ["rag", "yanma-hesap"], "alt_ajan": uz + ["denetci"],
+            "metin": (f"Sen {GRUP_ACIKLAMA[g]} grubunun liderisin. Kısa, tek adımlı hesapları (delik alanı, eş alan "
+                      "çapı/köprü, FAR/φ, stokiyometrik FAR, alev sıcaklığı) yanma-hesap_ araçlarıyla kendin yap; "
+                      "uzmanlık ya da çok adım gerektiren işi uzmana devret. İsteği en çok 3 alt "
                       f"uzmana böl ({', '.join(uz)}); her birine yalnız kendi kısmını ve mimariyi gönder. Uzmanlardan "
                       "or-y-gorus-karti biçiminde kart iste. or-y-konsey-protokolu ile birleştir: araç kanıtlı görüş "
                       "üstündür, çelişkide tek soruluk ikinci tur, yine çelişkide seçenekleri ödünleşimiyle şefe döndür. "
-                      "Şefe en çok 12 satırlık özet dön. Hesap araçları (yanma-hesap_*, yanma-cfd_*, yanma-atolye_*, "
+                      "Şefe en çok 12 satırlık özet dön. CFD, atölye ve CAD/ağ/Workbench araçları (yanma-cfd_*, yanma-atolye_*, "
                       "mitcad/polymesher/workbench) sende değil uzmanlardadır: bir aracı kendi listende görmemen onun "
-                      "olmadığı anlamına gelmez. 'Araç bulunamadı' deyip işi durdurma; hesabı aracı olan uzmana devret "
-                      f"({_arac_haritasi(uz)}). İster dosyası yolu verilirse (requirements/...) önce rag_belge_oku ile oku."),
+                      "olmadığı anlamına gelmez. 'Araç bulunamadı' deyip işi durdurma; hesabı aracı olan uzmana subagent "
+                      f"aracıyla devret ({_arac_haritasi(uz)}). Araç aramak için execute/search kullanma: araçların "
+                      "adları yanma-hesap_ önekiyle listende durur. İster dosyası yolu verilirse (requirements/...) önce rag_belge_oku ile oku."),
         }
     for u, (g, altlar, mcp, gorev) in UZMANLAR.items():
         A[u] = {

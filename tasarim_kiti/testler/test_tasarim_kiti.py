@@ -75,7 +75,7 @@ class Ajanlar(unittest.TestCase):
         """Lider araç görmez; yönergesi hesabı aracı olan uzmana devretmeyi söylemeli (2. ödev teslimindeki VETO)."""
         A = self.kur.AJANLAR
         for l in [a for a in A if a.startswith("lider-")]:
-            self.assertEqual(A[l]["mcp"], ["rag"])
+            self.assertEqual(A[l]["mcp"], ["rag", "yanma-hesap"])
             self.assertIn("devret", A[l]["metin"])
         m = A["lider-tasarim"]["metin"]
         self.assertIn("t-boyut: yanma-hesap", m)
@@ -99,6 +99,24 @@ class Ajanlar(unittest.TestCase):
         self.assertIn("Araçla sentez", m)
         self.assertIn("çıktısı ya da kendi varsayımıdır", m)
 
+    def test_alt_ajan_derinligi_uzmana_yeter(self):
+        """Sınav 2 3. tur: lider uzmanı çağıramadı, 'Subagent depth limit reached (1)'."""
+        with tempfile.TemporaryDirectory() as t:
+            self.kur.opencode_json(Path(t), "openai/m", {}, url="yok")
+            d = json.loads((Path(t) / "opencode.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(d["experimental"]["subagent_depth"], 2)
+
+    def test_hesap_araclari_sorusuz_calisir(self):
+        """MCP varsayılanı 'ask': alt ajanda cevapsız kalır, araç çalışmaz (Sınav 2, Luna turu)."""
+        with tempfile.TemporaryDirectory() as t:
+            self.kur.opencode_json(Path(t), "openai/m", {"rag": {}, "yanma-hesap": {}}, url="yok")
+            izin = json.loads((Path(t) / "opencode.json").read_text(encoding="utf-8"))["permissions"]
+        etki = {p["action"]: p["effect"] for p in izin}
+        self.assertEqual(etki["yanma-hesap_*"], "allow")
+        self.assertEqual(etki["rag_*"], "allow")
+        self.assertEqual(etki["yanma-hesap_aerojet_revizyon"], "ask")
+        self.assertEqual(etki["shell"], "deny")
+
     def test_lider_araci_yok_diye_durmaz(self):
         """3. denemede lider, tüm ajanlara eklenen 'araç listende yoksa DUR' kuralı yüzünden devretmedi."""
         with tempfile.TemporaryDirectory() as t:
@@ -106,7 +124,7 @@ class Ajanlar(unittest.TestCase):
             lider = (Path(t) / ".opencode" / "agents" / "lider-tasarim.md").read_text(encoding="utf-8")
             uzman = (Path(t) / ".opencode" / "agents" / "t-boyut.md").read_text(encoding="utf-8")
         self.assertNotIn("listende yoksa, çalışmıyorsa ya da hata veriyorsa DUR", lider)
-        self.assertIn("işi durdurma gerekçesi DEĞİLDİR", lider)
+        self.assertIn("yanma-hesap_delik_esdeger", lider)
         self.assertIn("yanma-hesap_ters_akis_tasarla", uzman)
         self.assertIn("yanma-hesap_delik_esdeger", uzman)
 

@@ -4,7 +4,7 @@ Her kayıt: (mimari, grup, altgrup, slug, başlık, açıklama, gövde). Gövded
 aralıklardır; hesap her zaman araçla yapılır.
 """
 
-ARAC = ("Sayılar `yanma-hesap_combustor` aracından gelir; kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa "
+ARAC = ("Sayılar `yanma-hesap_` önekli araçlardan gelir (ör. `yanma-hesap_delik_esdeger`, `yanma-hesap_stokiyometrik_far`; CLI gerekirse `yanma-hesap_combustor`); kafadan hesap ve birim dönüşümü yapma. Eksik girdi varsa "
         "`or-y-eksik-veri-tumu` kuralına göre sor ve dur.")
 
 K = []

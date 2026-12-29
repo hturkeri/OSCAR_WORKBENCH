@@ -62,10 +62,11 @@ ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısının sonucunda
                "kullan; araç listeni yanma-hesap_ önekiyle tara. Delik alanı/rol payı (yanma-hesap_delik_alanlari), delik "
                "sayısı değişince eş alan çapı ve köprü (yanma-hesap_delik_esdeger) ve debilerden FAR/φ/LBO oranı "
                "(yanma-hesap_yakit_hava_orani) dosya yazmayan araçlarla hesaplanır; bunlar için analyze koşma.")
-LIDER_ARAC_KURALI = ("\n\nHesap kuralı: sen sayı üretmez, hesap aracı çağırmazsın; araçlar alt uzmanlardadır. Senin "
-                     "listende araç görünmemesi normaldir ve işi durdurma gerekçesi DEĞİLDİR: hesabı her zaman aracı olan "
-                     "uzmana subagent olarak devret ve kartını bekle. Yalnız uzman 'araç çalışmadı' diye dönerse bunu "
-                     "şefe olduğu gibi aktar; tahminle doldurma.")
+LIDER_ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısından gelir. Kısa hesapları yanma-hesap_ araçlarıyla "
+                     "kendin yap (ör. yanma-hesap_delik_alanlari, yanma-hesap_delik_esdeger, yanma-hesap_yakit_hava_orani, "
+                     "yanma-hesap_stokiyometrik_far); listende olmayan araç (CFD, CAD, ağ, Workbench) gerekiyorsa işi "
+                     "durdurma, aracı olan uzmana subagent ile devret. Yalnız araç hata verirse bunu şefe olduğu gibi "
+                     "aktar; tahminle doldurma.")
 SEF_ARAC_KURALI = ("\n\nHesap kuralı: sen sayı üretmezsin; sayılar uzmanların araç çağrılarından gelir. Bir uzman aracı "
                    "çalışmadığı için sonuç veremezse bunu öğrenciye olduğu gibi aktar, tahminle doldurma.")
 # Bütün ajanlara: eksik/belirsiz girdide dur ve sor; korelasyonu geçerlilik aralığı dışına taşıma.
@@ -250,9 +251,20 @@ def opencode_json(hedef: Path, model: str, sunucular: dict, url: str = "http://l
         # model araç yerine kendi betiğini yazamaz.
         "agent": {ad: {"disable": True} for ad in ("build", "plan", "general", "explore")},
         "mcp": {"timeout": {"startup": 60000, "execution": 3600000}, "servers": sunucular},
+        # Hiyerarşi şef → lider → uzman iki kat alt ajan ister; opencode varsayılanı 1'dir ve lider uzmanı çağıramaz
+        # ("Subagent depth limit reached (1)"): bütün hesap araçları uzmanlarda olduğundan hiçbir sayı gelmez.
+        "experimental": {"subagent_depth": 3},
         "permissions": [{"action": a, "resource": "*", "effect": "deny"}
                         for a in ("shell", "edit", "webfetch", "websearch", "glob", "grep")]
-                       + [{"action": "read", "resource": "*", "effect": "allow"}],
+                       + [{"action": "read", "resource": "*", "effect": "allow"}]
+                       # MCP araçlarının varsayılanı 'ask'tır; alt ajandaki soru cevapsız kalır ve araç hiç çalışmaz
+                       # (Sınav 2, GPT 5.6 Luna turu). Ajan dosyasındaki 'allow' bunu kaldırmadığı için hesap
+                       # sunucuları burada açılır; liderlerdeki 'deny' kuralları yine geçerlidir. Dosya yazan araçlar
+                       # öğrenciye sorulur.
+                       + [{"action": f"{s}_*", "resource": "*", "effect": "allow"}
+                          for s in ("rag", "yanma-hesap", "yanma-cfd", "yanma-atolye") if s in sunucular]
+                       + [{"action": f"yanma-hesap_{a}", "resource": "*", "effect": "ask"}
+                          for a in ("aerojet_revizyon", "delik_kaydir") if "yanma-hesap" in sunucular],
     }
     if not yerlesik_saglayici(url):
         d["provider"] = saglayici_tanimi(model, url, anahtar_ortam, baglam)
