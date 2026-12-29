@@ -45,7 +45,9 @@ struct FaceBlend {
   // ball's contacts, tangent to the faces there, instead of arcs.
   std::optional<double> rho;
   // The faces are cut along the contacts; what lies beyond them, seen from
-  // the blend, goes.
+  // the blend, goes, with the faces that hang on nothing else. Only the
+  // faces given are cut: another face of the body across a contact's end
+  // stays whole, joined to what is left of them and not to the blend.
   bool trim = false;
   // One body of the cut bodies and the blend (with `trim`).
   bool stitch = false;
@@ -70,11 +72,15 @@ struct FaceBlendResult {
 // The blend ends where the contacts leave the faces: its end runs from the
 // one's end to the other's where they are at most three radii apart along
 // the path; farther apart it ends square where the first contact leaves
-// (refused with `trim`). A path that closes gives a closed blend.
+// (refused with `trim`). A path that closes gives a closed blend. An even
+// law from 0 to 1 goes on evenly over the little a slanted end reaches past
+// them.
 //
 // Refused in words (placed_error): solids; no ball of the radius touches
 // both face sets from the sides given; a ball that does not fit into a
-// hollow of a face or cuts into the faces; a corner between faces of one
+// hollow of a face or cuts into the faces; a path that turns more tightly
+// than the ball is round, over which the blend would pass through itself;
+// faces that meet at less than 0.09 degrees; a corner between faces of one
 // set under the ball; a contact that does not cut its face in two (`trim`);
 // a result off its faces by 0.001 mm, out of tangency by 0.05 degree or off
 // its radius by 0.1 %.

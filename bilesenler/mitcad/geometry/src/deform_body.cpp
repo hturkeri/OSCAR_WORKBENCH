@@ -20,6 +20,7 @@
 #include <BRepGProp.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -29,6 +30,7 @@
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomAdaptor_Surface.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_Curve.hxx>
 #include <Geom_Line.hxx>
 #include <Geom_Plane.hxx>
@@ -48,6 +50,7 @@
 
 #include "face_select.hpp"
 #include "history.hpp"
+#include "self_crossing.hpp"
 #include "smooth_fit.hpp"
 #include "util.hpp"
 
@@ -62,10 +65,12 @@ constexpr double kInfinite = std::numeric_limits<double>::infinity();
 constexpr double kFitTolerance = 5.0e-6;
 constexpr double kLocalFitTolerance = 4.0e-5;
 constexpr int kMostPatches = 160;
+// Space folds over where a small volume becomes less than this times itself.
+constexpr double kFolded = 1.0e-3;
 
 std::string number(double value) {
   char text[32];
-  std::snprintf(text, sizeof text, "%.4g", value);
+  std::snprintf(text, sizeof text, "%.5g", value);
   return text;
 }
 
@@ -96,6 +101,19 @@ double share(PullFalloff falloff, double t) {
     break;
   }
   return 1.0 - eased(t);
+}
+
+// The steepest a falloff is, over its radius.
+double steepest(PullFalloff falloff) {
+  switch (falloff) {
+  case PullFalloff::Round:
+    return 2.3947; // at t^4 = 3/11
+  case PullFalloff::Sharp:
+    return 2.5487; // at t^2 = 1/15
+  case PullFalloff::Smooth:
+    break;
+  }
+  return 1.875; // at the middle
 }
 
 const char* kind_name(Kind kind) {
@@ -148,6 +166,13 @@ public:
     for (std::size_t i = 0; i < 3; ++i) {
       m_size = std::max(m_size, m_model_box.high[i] - m_model_box.low[i]);
     }
+    m_step = 1.0e-5 * m_size;
+    for (const PulledPoint& pull : m_is.pulls) {
+      m_step = std::min(m_step, 2.0e-4 * pull.radius);
+    }
+    for (const KeptBox& kept : m_is.kept) {
+      m_step = std::min(m_step, 2.0e-4 * kept.transition);
+    }
     if (!(m_size > 0.0) || !std::isfinite(m_size)) {
       throw std::invalid_argument("the body has no size");
     }
@@ -181,6 +206,9 @@ public:
     }
     m_start_inside = m_from > box.low[2] + slack;
     m_end_inside = m_to < box.high[2] - slack;
+    m_step = std::min(m_step, 2.0e-4 * (m_to - m_from));
+    m_inner = m_is.amount < 0.0 ? -box.low[0] : box.high[0];
+    m_seen_box = box;
     if ((m_start_inside || m_end_inside) && !m_is.smooth && m_is.kind != Kind::Bend) {
       const std::string kind = kind_name(m_is.kind);
       throw std::invalid_argument(
@@ -206,7 +234,7 @@ public:
 
   // The images of the axes' directions, by differences.
   std::array<gp_Vec, 3> derivative(const gp_Pnt& p) const {
-    const double h = 1.0e-5 * m_size;
+    const double h = m_step;
     std::array<gp_Vec, 3> out;
     const std::array<gp_Vec, 3> axes{gp_Vec(h, 0, 0), gp_Vec(0, h, 0), gp_Vec(0, 0, h)};
     for (std::size_t i = 0; i < 3; ++i) {
@@ -264,6 +292,57 @@ public:
       return std::nullopt;
     }
     return section(level ? 0.5 * (seen.low[2] + seen.high[2]) : m_to);
+  }
+
+  // Whether no two points of the body can come together, told without a
+  // look at them: the pulls together are less steep than space itself, or
+  // the bend goes round a body thinner than its radius, by no more than half
+  // a turn or past itself.
+  bool one_to_one() const {
+    if (!m_is.kept.empty()) {
+      return false;
+    }
+    switch (m_is.kind) {
+    case Kind::Pull: {
+      double steep = 0.0;
+      for (const PulledPoint& pull : m_is.pulls) {
+        steep += steepest(pull.falloff) * pull.offset.Magnitude() / pull.radius;
+      }
+      return steep < 1.0 - 2.0 * kFolded;
+    }
+    case Kind::Bend: {
+      const double sharpest = std::abs(m_is.amount) * (m_is.smooth ? 1.875 : 1.0) / (m_to - m_from);
+      return m_inner * sharpest < 1.0 - 2.0 * kFolded && (std::abs(m_is.amount) <= M_PI || bent_box_is_clear());
+    }
+    case Kind::Stretch:
+      return !m_is.smooth || (1.0 - m_is.amount) * 1.875 < 1.0 - 2.0 * kFolded;
+    default:
+      return true;
+    }
+  }
+
+  // The size of the smallest thing the map does within `reach` of the point:
+  // infinite where it does nothing by itself there.
+  double scale_within(const gp_Pnt& p, double reach) const {
+    double size = kInfinite;
+    for (const PulledPoint& pull : m_is.pulls) {
+      if (p.Distance(pull.point) < pull.radius + reach) {
+        size = std::min(size, pull.radius);
+      }
+    }
+    for (const KeptBox& kept : m_is.kept) {
+      const double off = outside(kept, p);
+      if (off > -reach && off < kept.transition + reach) {
+        size = std::min(size, 2.0 * kept.transition);
+      }
+    }
+    if (m_start_inside || m_end_inside) {
+      const double a = p.Transformed(m_to_frame).Z();
+      if (a > m_from - reach && a < m_to + reach) {
+        size = std::min(size, 2.0 * (m_to - m_from));
+      }
+    }
+    return size;
   }
 
   // How long a patch may be at the point (mm).
@@ -350,6 +429,8 @@ public:
   }
   double along(const gp_Pnt& p) const { return p.Transformed(m_to_frame).Z(); }
 
+  const char* name() const { return kind_name(m_is.kind); }
+
   // What the fold's refusal says.
   std::string fold_words() const {
     switch (m_is.kind) {
@@ -364,7 +445,89 @@ public:
     }
   }
 
+  // What the refusal of a body that passes through itself says.
+  std::string crossing_words() const {
+    if (m_is.kind == Kind::Bend) {
+      return "the bend brings parts of the body together so that they pass through each other; bend by a smaller angle, "
+             "or over a longer range";
+    }
+    return std::string("the ") + kind_name(m_is.kind) +
+           " brings parts of the body together so that they pass through each other; use a smaller amount";
+  }
+
 private:
+  // Whether the body's box, bent by more than half a turn, passes clear of
+  // itself: cut into slabs square to the axis, those more than half a turn
+  // apart are held against each other in the plane of the bend (nearer ones
+  // cannot meet while the body is thinner than the bend's radius).
+  bool bent_box_is_clear() const {
+    constexpr int kSlabs = 120;
+    struct Slab {
+      double from = 0.0, to = 0.0; // the bend's angle
+      std::array<gp_XY, 4> corners;
+    };
+    std::vector<double> cuts;
+    if (m_start_inside) {
+      cuts.push_back(m_seen_box.low[2]);
+    }
+    for (int i = 0; i <= kSlabs; ++i) {
+      cuts.push_back(m_from + (m_to - m_from) * i / kSlabs);
+    }
+    if (m_end_inside) {
+      cuts.push_back(m_seen_box.high[2]);
+    }
+    std::vector<Slab> slabs;
+    double widest = 0.0;
+    for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+      const std::array<double, 3> a = bent(cuts[i]);
+      const std::array<double, 3> b = bent(cuts[i + 1]);
+      const auto place = [&](const std::array<double, 3>& axis, double x) {
+        return gp_XY(axis[1] + x * std::cos(axis[2]), axis[0] - x * std::sin(axis[2]));
+      };
+      slabs.push_back({std::abs(a[2]), std::abs(b[2]),
+                       {place(a, m_seen_box.low[0]), place(a, m_seen_box.high[0]), place(b, m_seen_box.high[0]),
+                        place(b, m_seen_box.low[0])}});
+      if (std::abs(b[2] - a[2]) > 0.0) {
+        for (const double x : {m_seen_box.low[0], m_seen_box.high[0]}) {
+          widest = std::max(widest, place(a, x).Subtracted(place(b, x)).Modulus() * std::abs(b[2] - a[2]));
+        }
+      }
+    }
+    // What a slab's round sides stand off its corners' quadrangle, at most.
+    const double margin = 2.0 * widest + 1.0e-6 * m_size;
+    const auto apart = [&](const Slab& one, const Slab& other) {
+      for (const Slab* of : {&one, &other}) {
+        for (std::size_t k = 0; k < 4; ++k) {
+          const gp_XY side = of->corners[(k + 1) % 4] - of->corners[k];
+          const double length = side.Modulus();
+          if (length < 1.0e-12) {
+            continue;
+          }
+          const gp_XY n(side.Y() / length, -side.X() / length);
+          std::array<double, 2> low{kInfinite, kInfinite}, high{-kInfinite, -kInfinite};
+          for (std::size_t c = 0; c < 4; ++c) {
+            low[0] = std::min(low[0], n.Dot(one.corners[c]));
+            high[0] = std::max(high[0], n.Dot(one.corners[c]));
+            low[1] = std::min(low[1], n.Dot(other.corners[c]));
+            high[1] = std::max(high[1], n.Dot(other.corners[c]));
+          }
+          if (low[1] - high[0] > margin || low[0] - high[1] > margin) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    for (std::size_t i = 0; i < slabs.size(); ++i) {
+      for (std::size_t j = i + 1; j < slabs.size(); ++j) {
+        if (slabs[j].to - slabs[i].from > M_PI && !apart(slabs[i], slabs[j])) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   static double test_angle(int i, int n) { return M_PI * (i + 0.5) / n; }
 
   // How far outside the box a point lies along the axis it is farthest out
@@ -510,6 +673,9 @@ private:
   bool m_start_inside = false;
   bool m_end_inside = false;
   double m_size = 0.0;
+  double m_step = 0.0;  // of the differences
+  double m_inner = 0.0; // (Bend) how far the body reaches toward its inside
+  Box m_seen_box;       // the body in the frame's coordinates
   Box m_model_box;
 };
 
@@ -566,6 +732,17 @@ public:
     const TopoDS_Shape result = rebuilt(m_body.occt());
     regularity();
     if (!BRepCheck_Analyzer(result).IsValid()) {
+      // (Said as what it is where parts of the body came together.)
+      Shape broken(result, {});
+      std::vector<int> whole;
+      for (int f = 0; f < broken.face_count(); ++f) {
+        if (BRepCheck_Analyzer(broken.face(f)).IsValid()) {
+          whole.push_back(f); // (no other one can be cut into triangles)
+        }
+      }
+      if (!whole.empty()) {
+        check_crossing(broken, whole);
+      }
       const std::optional<detail::CheckFinding> finding = detail::check_finding(result);
       throw std::invalid_argument(placed_error(
           "the deformed body is not valid: its faces cross each other or themselves; use a smaller deformation",
@@ -593,6 +770,7 @@ public:
       }
       shape->set_open_edge_names(open);
     }
+    check_crossing(*shape);
     if (m_deviation > 1.0e-4) {
       shape->add_info("The deformed faces lie within " + number(m_deviation) + " mm of the exact deformation");
     }
@@ -643,6 +821,7 @@ private:
       }
       keep_in_bounds(*surface, u0, u1, v0, v1);
       check_folds(*surface, u0, u1, v0, v1);
+      check_local_folds(face, *surface, {u0, u1, v0, v1});
       if (const occ::handle<Geom_Plane> plane = plane_image(face, *surface, u0, u1, v0, v1); !plane.IsNull()) {
         image.surface = plane;
         image.same_parameters = false;
@@ -704,10 +883,197 @@ private:
       for (int j = 0; j <= kSteps; ++j) {
         const gp_Pnt p = surface.Value(u0 + (u1 - u0) * i / kSteps, v0 + (v1 - v0) * j / kSteps);
         // (Of a trimmed face the parts cut away do not matter.)
-        if (!(m_map.volume_ratio(p) > 1.0e-3) && in_box(p) && on_body(p)) {
+        if (!(m_map.volume_ratio(p) > kFolded) && in_box(p) && on_body(p)) {
           refuse_fold(m_map, p);
         }
       }
+    }
+  }
+
+  // A place downhill of a start where the map's volume ratio is least: from
+  // step to step, each half as long once none leads further down. `ratio` is
+  // infinite where no part of the body lies.
+  template <std::size_t N>
+  static double least_ratio(std::array<double, N>& at, std::array<double, N> step,
+                            const std::function<double(const std::array<double, N>&)>& ratio) {
+    double least = ratio(at);
+    for (int halving = 0; halving < 16 && least > kFolded;) {
+      std::array<double, N> best = at;
+      double lower = least;
+      // Every way with -1, 0 or 1 step along each of the parameters.
+      int ways = 1;
+      for (std::size_t k = 0; k < N; ++k) {
+        ways *= 3;
+      }
+      for (int way = 0; way < ways; ++way) {
+        std::array<double, N> to = at;
+        int rest = way;
+        for (std::size_t k = 0; k < N; ++k) {
+          to[k] += step[k] * (rest % 3 - 1);
+          rest /= 3;
+        }
+        const double here = ratio(to);
+        if (here < lower) {
+          lower = here;
+          best = to;
+        }
+      }
+      if (lower < least) {
+        at = best;
+        least = lower;
+      } else {
+        for (double& s : step) {
+          s *= 0.5;
+        }
+        ++halving;
+      }
+    }
+    return least;
+  }
+
+  // The fold check where the map does something small against the face: its
+  // parameters are halved until the cells are a small part of that, and the
+  // least volume ratio is looked for from the lowest of them.
+  void check_local_folds(const TopoDS_Face& face, const Geom_Surface& surface, const std::array<double, 4>& range) const {
+    if (!m_map.local() || m_map.one_to_one()) {
+      return;
+    }
+    const BRepTopAdaptor_FClass2d inside(face, 1.0e-9);
+    const std::function<double(const std::array<double, 2>&)> ratio = [&](const std::array<double, 2>& uv) {
+      if (uv[0] < range[0] || uv[0] > range[1] || uv[1] < range[2] || uv[1] > range[3] ||
+          inside.Perform(gp_Pnt2d(uv[0], uv[1]), false) == TopAbs_OUT) {
+        return kInfinite;
+      }
+      return m_map.volume_ratio(surface.Value(uv[0], uv[1]));
+    };
+    struct Cell {
+      std::array<double, 2> middle{};
+      std::array<double, 2> half{};
+    };
+    std::vector<Cell> open;
+    constexpr int kStart = 8;
+    const std::array<double, 2> half{(range[1] - range[0]) / (2 * kStart), (range[3] - range[2]) / (2 * kStart)};
+    for (int i = 0; i < kStart; ++i) {
+      for (int j = 0; j < kStart; ++j) {
+        open.push_back({{range[0] + half[0] * (2 * i + 1), range[2] + half[1] * (2 * j + 1)}, half});
+      }
+    }
+    std::vector<std::pair<double, Cell>> low;
+    for (std::size_t looked = 0; !open.empty() && looked < 200000; ++looked) {
+      const Cell cell = open.back();
+      open.pop_back();
+      const auto point = [&](double i, double j) {
+        return surface.Value(cell.middle[0] + cell.half[0] * i, cell.middle[1] + cell.half[1] * j);
+      };
+      const gp_Pnt p = point(0, 0);
+      const double along_u = std::max(p.Distance(point(1, 0)), p.Distance(point(-1, 0)));
+      const double along_v = std::max(p.Distance(point(0, 1)), p.Distance(point(0, -1)));
+      const double reach = 1.2 * std::max({along_u, along_v, p.Distance(point(1, 1)), p.Distance(point(-1, 1)),
+                                           p.Distance(point(1, -1)), p.Distance(point(-1, -1))});
+      const double scale = m_map.scale_within(p, reach);
+      if (!std::isfinite(scale)) {
+        continue;
+      }
+      if (reach > 0.12 * scale) {
+        const std::size_t k = along_u >= along_v ? 0 : 1;
+        for (const double side : {-0.5, 0.5}) {
+          Cell part = cell;
+          part.middle[k] += side * cell.half[k];
+          part.half[k] *= 0.5;
+          open.push_back(part);
+        }
+        continue;
+      }
+      // (A cell across the face's border is looked at by its corners too.)
+      Cell best = cell;
+      double least = ratio(cell.middle);
+      for (const double i : {-1.0, 1.0}) {
+        for (const double j : {-1.0, 1.0}) {
+          const std::array<double, 2> corner{cell.middle[0] + i * cell.half[0], cell.middle[1] + j * cell.half[1]};
+          const double here = std::isfinite(least) ? kInfinite : ratio(corner);
+          if (here < least) {
+            least = here;
+            best.middle = corner;
+          }
+        }
+      }
+      if (std::isfinite(least)) {
+        low.push_back({least, best});
+      }
+    }
+    constexpr std::size_t kStarts = 12;
+    const std::size_t starts = std::min(kStarts, low.size());
+    std::partial_sort(low.begin(), low.begin() + static_cast<std::ptrdiff_t>(starts), low.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (std::size_t k = 0; k < starts; ++k) {
+      std::array<double, 2> at = low[k].second.middle;
+      if (!(least_ratio<2>(at, low[k].second.half, ratio) > kFolded)) {
+        refuse_fold(m_map, surface.Value(at[0], at[1]));
+      }
+    }
+  }
+
+  // The point of the body as it was that a point of a new face comes from.
+  gp_Pnt before(const detail::OnFace& on) const {
+    const auto f = static_cast<std::size_t>(on.face);
+    const occ::handle<Geom_Surface> surface = placed_surface(TopoDS::Face(m_body.face(on.face).Oriented(TopAbs_FORWARD)));
+    if (m_faces[f].same_parameters) {
+      return surface->Value(on.uv.X(), on.uv.Y());
+    }
+    // A plane made anew: the parameters of the old one whose image it is.
+    const gp_Pnt wanted = m_faces[f].surface->Value(on.uv.X(), on.uv.Y());
+    double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+    BRepTools::UVBounds(m_body.face(on.face), u0, u1, v0, v1);
+    gp_Pnt2d uv;
+    double nearest = kInfinite;
+    constexpr int kSteps = 12;
+    for (int i = 0; i <= kSteps; ++i) {
+      for (int j = 0; j <= kSteps; ++j) {
+        const gp_Pnt2d at(u0 + (u1 - u0) * i / kSteps, v0 + (v1 - v0) * j / kSteps);
+        const double d = m_map(surface->Value(at.X(), at.Y())).Distance(wanted);
+        if (d < nearest) {
+          nearest = d;
+          uv = at;
+        }
+      }
+    }
+    for (int round = 0; round < 20 && nearest > 1.0e-7; ++round) {
+      const double h = 1.0e-5 * std::max(u1 - u0, v1 - v0);
+      const auto image = [&](double du, double dv) { return m_map(surface->Value(uv.X() + du, uv.Y() + dv)); };
+      const gp_Vec du = gp_Vec(image(-h, 0), image(h, 0)) / (2.0 * h);
+      const gp_Vec dv = gp_Vec(image(0, -h), image(0, h)) / (2.0 * h);
+      const gp_Vec off(image(0, 0), wanted);
+      const double e = du.Dot(du), g = dv.Dot(dv), m = du.Dot(dv);
+      const double det = e * g - m * m;
+      if (!(det > 1.0e-14 * e * g)) {
+        break;
+      }
+      uv.SetCoord(uv.X() + (off.Dot(du) * g - off.Dot(dv) * m) / det, uv.Y() + (off.Dot(dv) * e - off.Dot(du) * m) / det);
+      nearest = image(0, 0).Distance(wanted);
+    }
+    return surface->Value(uv.X(), uv.Y());
+  }
+
+  // Parts of the body that lay apart must not pass through each other, as the
+  // straight ends beside a bend of more than half a turn do.
+  void check_crossing(Shape& result, const std::vector<int>& faces = {}) const {
+    if (m_map.one_to_one()) {
+      return;
+    }
+    const detail::CrossingSearch search =
+        detail::find_crossing(result, faces, 0.01 * m_map.size(), [&](const detail::OnFace& a, const detail::OnFace& b) {
+          return before(a).Distance(before(b));
+        });
+    if (search.found) {
+      const gp_Pnt a = before(search.found->one);
+      const gp_Pnt b = before(search.found->other);
+      throw std::invalid_argument(worded(m_map.crossing_words(),
+                                         "points that lay " + number(a.Distance(b)) + " mm apart come together",
+                                         {point_place(search.found->at)}));
+    }
+    if (!search.finished) {
+      result.add_note("It could not be checked that the body does not pass through itself after the " +
+                      std::string(m_map.name()) + ": it is too large or too finely shaped; look at it before going on");
     }
   }
   bool in_box(const gp_Pnt& p) const { return m_map.model_box().distance(p) <= 1.0e-6 * m_map.size(); }
@@ -739,8 +1105,13 @@ private:
 
   // The fold check inside the body and round what the map does locally.
   void check_inside() const {
+    if (m_map.one_to_one()) {
+      return;
+    }
     std::vector<gp_Pnt> points = m_map.critical();
-    if (TopExp_Explorer(m_body.occt(), TopAbs_SOLID).More()) {
+    const bool solid = TopExp_Explorer(m_body.occt(), TopAbs_SOLID).More();
+    if (solid) {
+      search_inside(points);
       constexpr int kSteps = 14;
       const Box& box = m_map.model_box();
       for (int i = 0; i <= kSteps; ++i) {
@@ -755,8 +1126,53 @@ private:
     }
     int tested = 0;
     for (const gp_Pnt& p : points) {
-      if (in_box(p) && !(m_map.volume_ratio(p) > 1.0e-3) && ++tested < 4000 && on_body(p)) {
+      if (in_box(p) && !(m_map.volume_ratio(p) > kFolded) && ++tested < 4000 && on_body(p)) {
         refuse_fold(m_map, p);
+      }
+    }
+  }
+
+  // The least volume ratio inside a solid, from the lowest of the points: in
+  // all of its box first, and where space folds there, on the body.
+  void search_inside(const std::vector<gp_Pnt>& points) const {
+    std::vector<std::pair<double, gp_Pnt>> low;
+    for (const gp_Pnt& p : points) {
+      if (in_box(p)) {
+        low.push_back({m_map.volume_ratio(p), p});
+      }
+    }
+    std::sort(low.begin(), low.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    const std::function<double(const std::array<double, 3>&)> anywhere = [&](const std::array<double, 3>& x) {
+      const gp_Pnt p(x[0], x[1], x[2]);
+      return in_box(p) ? m_map.volume_ratio(p) : kInfinite;
+    };
+    const std::function<double(const std::array<double, 3>&)> on_it = [&](const std::array<double, 3>& x) {
+      const gp_Pnt p(x[0], x[1], x[2]);
+      return in_box(p) && on_body(p) ? m_map.volume_ratio(p) : kInfinite;
+    };
+    const auto place = [](const gp_Pnt& p) { return std::array<double, 3>{p.X(), p.Y(), p.Z()}; };
+    constexpr std::size_t kStarts = 8;
+    bool folds = false;
+    for (std::size_t k = 0; k < std::min(kStarts, low.size()) && !folds; ++k) {
+      std::array<double, 3> at = place(low[k].second);
+      const double step = 0.05 * m_map.scale_within(low[k].second, 0.0);
+      if (std::isfinite(step) && !(least_ratio<3>(at, {step, step, step}, anywhere) > kFolded)) {
+        folds = true;
+        if (on_body(gp_Pnt(at[0], at[1], at[2]))) {
+          refuse_fold(m_map, gp_Pnt(at[0], at[1], at[2]));
+        }
+      }
+    }
+    std::size_t started = 0;
+    for (std::size_t k = 0; k < std::min<std::size_t>(200, low.size()) && folds && started < 3; ++k) {
+      std::array<double, 3> at = place(low[k].second);
+      const double step = 0.05 * m_map.scale_within(low[k].second, 0.0);
+      if (!std::isfinite(step) || !on_body(low[k].second)) {
+        continue;
+      }
+      ++started;
+      if (!(least_ratio<3>(at, {step, step, step}, on_it) > kFolded)) {
+        refuse_fold(m_map, gp_Pnt(at[0], at[1], at[2]));
       }
     }
   }
@@ -938,7 +1354,7 @@ private:
       if (off > std::max(10.0 * kDeformTolerance, 4.0 * worn)) {
         refuse_fit(off, edge_place(m_body.edge_name(e)));
       }
-      const double tolerance = std::max(Precision::Confusion(), off * 1.05);
+      const double tolerance = std::max(Precision::Confusion(), off * 1.1 + 1.0e-8);
       builder.UpdateEdge(made, tolerance);
       TopoDS_Vertex start;
       TopoDS_Vertex finish;
@@ -1026,11 +1442,14 @@ private:
     const TopLoc_Location here;
     BRep_Builder builder;
     double off = 0.0;
-    constexpr int kSteps = 200;
+    // (Often enough to see the ripples between a fitted curve's knots: the
+    // edge's tolerance covers them.)
+    const occ::handle<Geom_BSplineCurve> spline = occ::down_cast<Geom_BSplineCurve>(image);
+    const int steps = std::clamp(spline.IsNull() ? 200 : 12 * (spline->NbKnots() - 1), 200, 8000);
     if (!face.same_parameters) {
       const gp_Pln plane = occ::down_cast<Geom_Plane>(face.surface)->Pln();
-      for (int i = 0; i <= kSteps && !image.IsNull(); ++i) {
-        off = std::max(off, plane.Distance(image->Value(first + (last - first) * i / kSteps)));
+      for (int i = 0; i <= steps && !image.IsNull(); ++i) {
+        off = std::max(off, plane.Distance(image->Value(first + (last - first) * i / steps)));
       }
       return off;
     }
@@ -1057,8 +1476,8 @@ private:
       builder.Range(made, face.surface, here, a, b);
       return 0.0;
     }
-    for (int i = 0; i <= kSteps; ++i) {
-      const double t = first + (last - first) * i / kSteps;
+    for (int i = 0; i <= steps; ++i) {
+      const double t = first + (last - first) * i / steps;
       const gp_Pnt p = image->Value(t);
       for (const occ::handle<Geom2d_Curve>& on : {one, two}) {
         if (!on.IsNull()) {

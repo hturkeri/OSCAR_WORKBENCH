@@ -5501,6 +5501,13 @@ if(BUILD_TESTING)
   endforeach()
 endif()
 
+# Face Blends and deformed bodies that would pass through themselves or fold,
+# refused in words, beside ones that just do not.
+if(BUILD_TESTING)
+  add_test(NAME cli.surface_self_crossing
+    COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/surface_self_crossing.json")
+endif()
+
 # Surface Deviation, Highlight Lines and Section Curvature: balls, boxes, a
 # cylinder, a torus, a rounded box and free-form sheets against their known
 # distances, lit areas and curvatures, following their parameters, refused

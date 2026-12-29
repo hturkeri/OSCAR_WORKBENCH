@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -433,6 +434,62 @@ void test_a_kept_region_stays() {
   CHECK(far > 20.0);
 }
 
+// A pull along a sheet folds it past an offset of its radius / the steepest
+// slope of its falloff, however small it is against the sheet and wherever
+// it lies between the places looked at.
+void test_small_pulls_fold_where_they_should() {
+  const g::ShapePtr sheet = plane_sheet(1000.0, 1000.0);
+  const g::ShapePtr plate = named(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, -10), 1000.0, 1000.0, 10.0).Shape());
+  g::Deformation d;
+  for (const double radius : {5.0, 30.0}) {
+    for (const auto& [falloff, slope] : {std::pair(g::PullFalloff::Smooth, 1.875), std::pair(g::PullFalloff::Round, 2.3947),
+                                         std::pair(g::PullFalloff::Sharp, 2.5487)}) {
+      for (const gp_Dir& along : {gp_Dir(1, 0, 0), gp_Dir(0.6, -0.8, 0)}) {
+        for (const g::ShapePtr& body : {sheet, plate}) {
+          for (const double share : {0.99, 1.01}) {
+            d.pulls = {{gp_Pnt(437.3, 211.9, 0), gp_Vec(along) * (share * radius / slope), radius, falloff}};
+            const bool folds = refusal([&] { g::deform_body(*body, d); }).find("folds the body over") != std::string::npos;
+            CHECK(folds == (share > 1.0));
+          }
+        }
+      }
+    }
+  }
+  // Beside a trimmed sheet's hole nothing is refused for what is cut away.
+  const g::ShapePtr ring = named(BRepAlgoAPI_Cut(sheet->occt(), BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(437.3, 211.9, -5), gp_Dir(0, 0, 1)), 4.9, 10.0).Shape()).Shape());
+  d.pulls = {{gp_Pnt(437.3, 211.9, 0), gp_Vec(4, 0, 0), 5.0, g::PullFalloff::Smooth}};
+  CHECK(refusal([&] { g::deform_body(*ring, d); }).empty());
+}
+
+// The straight ends beside a bend of more than half a turn.
+void test_ends_that_cross_are_refused() {
+  const auto rod = [](double length) { return named(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 2.0, length).Shape()); };
+  const auto bent = [](const g::ShapePtr& body, double degrees, double from, double to) {
+    g::Deformation d = along(Kind::Bend, degrees * kPi / 180.0);
+    d.range = {{from, to}};
+    const std::string text = refusal([&] { check_kept(*body, *g::deform_body(*body, d), "a rod bent far"); });
+    std::printf("  %g degrees: %s\n", degrees, text.substr(0, text.find('\n')).c_str());
+    return text;
+  };
+  const char* words = "pass through each other";
+  CHECK(bent(rod(200.0), 180.0, 80.0, 120.0).empty());
+  CHECK(bent(rod(200.0), 270.0, 80.0, 120.0).find(words) != std::string::npos);
+  CHECK(bent(rod(200.0), -270.0, 80.0, 120.0).find(words) != std::string::npos);
+  CHECK(bent(rod(200.0), 300.0, 80.0, 120.0).find(words) != std::string::npos);
+  // Short ends stay clear, and so does a ring that does not quite close.
+  CHECK(bent(rod(50.0), 270.0, 5.0, 45.0).empty());
+  CHECK(bent(rod(200.0), 340.0, 0.0, 200.0).empty());
+  // A sheet, and a plate whose sides are planes that lie on themselves.
+  CHECK(bent(plane_sheet(200.0, 30.0), 270.0, 80.0, 120.0).find(words) != std::string::npos);
+  CHECK(bent(named(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, -1), 200.0, 30.0, 2.0).Shape()), 270.0, 80.0, 120.0).find(words) !=
+        std::string::npos);
+  // The same sheet's ends passing beside each other: one half is cut away on
+  // each side.
+  BRepAlgoAPI_Cut left(plane_sheet(200.0, 30.0)->occt(), BRepPrimAPI_MakeBox(gp_Pnt(-1, 14, -1), 81.0, 17.0, 2.0).Shape());
+  BRepAlgoAPI_Cut both(left.Shape(), BRepPrimAPI_MakeBox(gp_Pnt(120, -1, -1), 81.0, 17.0, 2.0).Shape());
+  CHECK(bent(named(both.Shape()), 270.0, 80.0, 120.0).empty());
+}
+
 void test_refusals_in_words() {
   const g::ShapePtr box = named(BRepPrimAPI_MakeBox(gp_Pnt(0, -10, -5), 100.0, 20.0, 10.0).Shape());
   const auto says = [](const std::string& text, const char* words) {
@@ -476,6 +533,8 @@ MITCAD_BUNDLED_TEST(deform_body) {
   RUN(test_a_pull_leaves_the_rest);
   RUN(test_a_freeform_sheet_of_joined_faces);
   RUN(test_a_kept_region_stays);
+  RUN(test_small_pulls_fold_where_they_should);
+  RUN(test_ends_that_cross_are_refused);
   RUN(test_refusals_in_words);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {
