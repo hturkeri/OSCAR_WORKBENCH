@@ -610,7 +610,9 @@ std::optional<EvenNetwork> even_network(const std::vector<occ::handle<Geom_BSpli
 
 bool is_even(const Geom_BSplineSurface& surface) {
   constexpr int kLow = 5;
-  if (surface.UDegree() > kLow || surface.VDegree() > kLow) {
+  constexpr int kFewKnots = 40;
+  if (surface.UDegree() > kLow || surface.VDegree() > kLow || surface.NbUKnots() > kFewKnots ||
+      surface.NbVKnots() > kFewKnots) {
     return false;
   }
   for (int k = surface.FirstUKnotIndex() + 1; k < surface.LastUKnotIndex(); ++k) {

@@ -53,6 +53,7 @@
 #include <NCollection_HArray1.hxx>
 #include <NCollection_List.hxx>
 #include <Precision.hxx>
+#include <ShapeAnalysis_Surface.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -1016,6 +1017,22 @@ bool begins_between(const NCollection_Array1<occ::handle<Geom_Curve>>& curves,
   return false;
 }
 
+// Whether the normals of two surfaces through the curve are opposite there.
+bool turned_over(const occ::handle<Geom_BSplineSurface>& a, const occ::handle<Geom_BSplineSurface>& b,
+                 const occ::handle<Geom_Curve>& curve) {
+  const gp_Pnt p = curve->Value(0.45 * curve->FirstParameter() + 0.55 * curve->LastParameter());
+  const auto normal = [&p](const occ::handle<Geom_BSplineSurface>& surface) {
+    const occ::handle<ShapeAnalysis_Surface> analysis = new ShapeAnalysis_Surface(surface);
+    const gp_Pnt2d uv = analysis->ValueOfUV(p, 1.0e-7);
+    gp_Pnt on;
+    gp_Vec du;
+    gp_Vec dv;
+    surface->D1(uv.X(), uv.Y(), on, du, dv);
+    return du.Crossed(dv);
+  };
+  return normal(a).Dot(normal(b)) < 0.0;
+}
+
 // The surface through the curves one way and the crossing curves (each a
 // B-spline, `u` and `v` the boundaries they are of, for the messages):
 // each curve cut back to its first and last crossing, then
@@ -1183,6 +1200,9 @@ occ::handle<Geom_BSplineSurface> network_surface(const std::vector<BoundaryCurve
         detail::even_network(splines(way_parts), splines(across_parts), way_places, across_places, exact(u),
                              exact(v));
     if (even && even->off <= kNetwork) {
+      if (gordon.IsDone() && turned_over(even->surface, gordon.Surface(), way_parts.First())) {
+        even->surface->UReverse(); // the face's side stays Gordon's
+      }
       return detail::with_borders(even->surface, curves_of(true, way_parts), curves_of(false, across_parts),
                                   even->off);
     }

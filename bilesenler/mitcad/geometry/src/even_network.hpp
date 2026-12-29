@@ -45,7 +45,8 @@ std::optional<EvenNetwork> even_network(const std::vector<occ::handle<Geom_BSpli
                                         const std::vector<bool>& exact_ways, const std::vector<bool>& exact_across);
 
 // Whether something smooth can be added to the surface as it is: of a low
-// degree, with continuous second derivatives.
+// degree, with continuous second derivatives and few knots (each is cut
+// into several along a border that is met).
 bool is_even(const Geom_BSplineSurface& surface);
 
 } // namespace mitcad::geometry::detail
