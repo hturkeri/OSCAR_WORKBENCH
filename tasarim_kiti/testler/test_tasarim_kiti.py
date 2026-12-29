@@ -71,6 +71,24 @@ class Ajanlar(unittest.TestCase):
         self.assertIn("or-y-konsey-protokolu", m)
         self.assertIn("action: \"subagent\"", m)
 
+    def test_lider_hesabi_aracli_uzmana_devreder(self):
+        """Lider araç görmez; yönergesi hesabı aracı olan uzmana devretmeyi söylemeli (2. ödev teslimindeki VETO)."""
+        A = self.kur.AJANLAR
+        for l in [a for a in A if a.startswith("lider-")]:
+            self.assertEqual(A[l]["mcp"], ["rag"])
+            self.assertIn("devret", A[l]["metin"])
+        m = A["lider-tasarim"]["metin"]
+        self.assertIn("t-boyut: yanma-hesap", m)
+        self.assertIn("ters_akis_tasarla", "".join(open(KIT / "araclar" / "yanma_ajan" / "llm" / "araclar.py",
+                                                         encoding="utf-8").read().split("ARACLAR", 1)[1:]))
+        self.assertIn("yanma-hesap", A["t-boyut"]["mcp"])
+
+    def test_ister_dosyalari_bilgi_dizinine_girer(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.kur.bilgi_topla(Path(t), None, None)
+            for ad in ("ornek_turbosaft_ters_akis.json", "ornek_annular_turbofan.json", "aerojet_cc_r02.json"):
+                self.assertTrue((Path(t) / "bilgi" / "requirements" / ad).exists(), ad)
+
 
 class Uretec(unittest.TestCase):
     def test_kok_neden_kurallari_iki_yonlu(self):

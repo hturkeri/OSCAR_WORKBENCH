@@ -151,7 +151,8 @@ def bilgi_topla(hedef: Path, yanma: Path | None, workbench: Path | None) -> int:
         kaynaklar += [(yanma / "docs", "yanma_docs"), (yanma / ".claude" / "skills", "yanma_skills"),
                       (yanma / ".claude" / "agents", "yanma_ajanlar"), (yanma / "README.md", "yanma_README.md"),
                       (yanma / "llm" / "yan_ai" / "araclar" / "ARAC_KATALOGU.md", "ARAC_KATALOGU.md"),
-                      (yanma / "combustor" / "data", "yanma_veri")]
+                      (yanma / "combustor" / "data", "yanma_veri"),
+                      (yanma / "requirements", "requirements")]
     if workbench:
         kaynaklar += [(workbench / "aerojet" / "HESAPLAR.md", "aerojet_HESAPLAR.md"),
                       (workbench / "aerojet" / "YORUMLAR.md", "aerojet_YORUMLAR.md"),

@@ -53,6 +53,15 @@ def _skiller(grup, altlar):
     return sorted(k["id"] for k in TAKSONOMI if k["grup"] == grup and k["altgrup"] in altlar)
 
 
+def _arac_haritasi(uzmanlar) -> str:
+    """Liderin yönergesi için: hangi uzman hangi araç sunucusunu görür (rag hariç)."""
+    parca = []
+    for u in uzmanlar:
+        sunucu = [m for m in UZMANLAR[u][2] if m != "rag"]
+        parca.append(f"{u}: {', '.join(sunucu) if sunucu else 'yalnız bilgi'}")
+    return "; ".join(parca)
+
+
 def ajanlar() -> dict:
     A = {}
     gruplar = sorted({g for g, *_ in UZMANLAR.values()})
@@ -63,7 +72,9 @@ def ajanlar() -> dict:
         "metin": ("Sen yanma odası tasarım ekibinin şefisin. Hesap yapmaz, araç çağırmazsın. Önce isteğin mimarisini "
                   "(AeroJET, turbofan, turboşaft) ve grubunu belirle; mimari belirsizse sor. Eksik zorunlu girdi varsa "
                   "lidere gitmeden öğrenciye sor. İşi ilgili grup liderine ver; birden çok grup gerekiyorsa sırayla "
-                  "(tasarım → CAD → analiz → kök neden → değişiklik). Lidere öğrencinin sayılarını birimleriyle aynen "
+                  "(tasarım → CAD → analiz → kök neden → değişiklik). Hesap araçları uzmanlardadır; sende ya da liderde "
+                  "görünmemeleri işi durdurma gerekçesi değildir, hesabı her zaman lidere devret. Lidere öğrencinin "
+                  "sayılarını birimleriyle aynen "
                   "ilet, mimariyi açıkça yaz. Son yanıttan önce denetçiye kısa özet gönder; veto gelirse düzelt. "
                   "Öğrenciye tek, birleşik, Türkçe yanıt ver."),
     }
@@ -76,7 +87,10 @@ def ajanlar() -> dict:
                       f"uzmana böl ({', '.join(uz)}); her birine yalnız kendi kısmını ve mimariyi gönder. Uzmanlardan "
                       "or-y-gorus-karti biçiminde kart iste. or-y-konsey-protokolu ile birleştir: araç kanıtlı görüş "
                       "üstündür, çelişkide tek soruluk ikinci tur, yine çelişkide seçenekleri ödünleşimiyle şefe döndür. "
-                      "Şefe en çok 12 satırlık özet dön."),
+                      "Şefe en çok 12 satırlık özet dön. Hesap araçları (yanma-hesap_*, yanma-cfd_*, yanma-atolye_*, "
+                      "mitcad/polymesher/workbench) sende değil uzmanlardadır: bir aracı kendi listende görmemen onun "
+                      "olmadığı anlamına gelmez. 'Araç bulunamadı' deyip işi durdurma; hesabı aracı olan uzmana devret "
+                      f"({_arac_haritasi(uz)}). İster dosyası yolu verilirse (requirements/...) önce rag_belge_oku ile oku."),
         }
     for u, (g, altlar, mcp, gorev) in UZMANLAR.items():
         A[u] = {
