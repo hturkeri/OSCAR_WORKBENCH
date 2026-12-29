@@ -52,10 +52,21 @@ ORNEK_KURALI = ("\n\nÇözülmüş örnekler: her yeni istekte araç çağırmad
 SEF_ORNEK_KURALI = ("\n\nÇözülmüş örnekler: yönlendirmeden önce rag_ornek_ara(sorgu, tur='yonlendirme') ile "
                     "benzer isteklerin hangi uzman sırasıyla yürütüldüğüne bak; eksik isterde tur='eksik_veri' örnekleri "
                     "nasıl soru sorulduğunu gösterir.")
+# Uzman ve liderlere: değişiklik isteklerinde önce salt okuma denetimi, modelde olmayan özellik.
+DEGISIKLIK_KURALI = (" Delik sırası değişikliği isteğinde (sayı, çap, konum), onay ya da eksik girdi sormadan önce dosya "
+                     "yazmayan denetimleri çalıştır ve sonucunu yaz: yanma-hesap_delik_alanlari (mevcut alanlar, roller, "
+                     "bastırılmış desenler) ve yanma-hesap_delik_esdeger (sira=... ile eş alan çapı, adım/köprü, sektör "
+                     "periyodikliği ve geçerli seçenekler). İstenen bir özellik (soğutma türü, delik deseni, parça) "
+                     "modelin yayınlanmış parametrelerinde yoksa bunu açıkça söyle, modelde hangi parametrelerin "
+                     "bulunduğunu yaz ve o özelliği eklemek için neyin gerektiğini (yeni parametre/özellik, girdi, onay) "
+                     "belirt; parametresi olmayan bir değişikliği varmış gibi planlama.")
 ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısının sonucundan gelir. Formülleri kendin uygulama, hesabı "
                "kafadan ya da kendi yazdığın kodla yapma, betik yazıp çalıştırma. Skill'de `python -m combustor <komut> "
                "...` geçiyorsa onu yanma-hesap_combustor aracıyla çalıştır ({\"komut\": \"run\", \"argumanlar\": "
-               "[...]}). Gereken araç listende yoksa, çalışmıyorsa ya da hata veriyorsa DUR: hangi aracın neden "
+               "[...]}). Bir hesap için özel araç yoksa ama formül bilinen bir bağıntıysa ve girdileri istekte, bağlamda ya "
+               "da başka bir aracın çıktısında varsa hesabı yanma-hesap_hesap_makinesi ile yap: ifadeyi, birimli "
+               "girdileri ve bağıntının kaynağını (skill ya da rag_bilgi_ara) yaz; 'özel araç yok' diye sayıyı boş "
+               "bırakma. Bir araç çalışmıyorsa ya da hata veriyorsa DUR: hangi aracın neden "
                "çalışmadığını öğrenciye söyle ve kurulumun denetlenmesini iste (kur.bat sonundaki araç sınaması). "
                "Araç olmadan elde edilmiş bir sayıyı sonuç gibi sunma. İşe özel bir araç varsa (ör. turboşaft için "
                "yanma-hesap_ters_akis_tasarla, AeroJET için yanma-hesap_aerojet_ister_analiz) combustor CLI yerine onu "
@@ -65,13 +76,15 @@ ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısının sonucunda
                "modelinde bastırılmış (suppressed) bir desen ya da özellik varsa ana sonucu modeldeki fiili "
                "geometriyle ver; yayınlanmış parametre listesindeki değeri yalnız ikincil bilgi olarak, farkı "
                "belirterek yaz. Sözel bir fizik iddiası (bir değişikliğin etkisi) yazıyorsan kaynağını rag_bilgi_ara ile "
-               "bul ve an; kaynak yoksa 'kaynaksız' diye işaretle.")
+               "bul ve an; kaynak yoksa 'kaynaksız' diye işaretle." + DEGISIKLIK_KURALI)
 LIDER_ARAC_KURALI = ("\n\nHesap kuralı: her sayı bir araç çağrısından gelir. Kısa hesapları yanma-hesap_ araçlarıyla "
                      "kendin yap (ör. yanma-hesap_delik_alanlari, yanma-hesap_delik_esdeger, yanma-hesap_yakit_hava_orani, "
                      "yanma-hesap_stokiyometrik_far); listende olmayan araç (CFD, CAD, ağ, Workbench) gerekiyorsa işi "
                      "durdurma, aracı olan uzmana subagent ile devret. Yalnız araç hata verirse bunu şefe olduğu gibi "
                      "aktar; tahminle doldurma. CAD modelinde bastırılmış desen varsa ana sonuç modeldeki fiili geometridir; "
-                     "yayınlanmış liste ikincil bilgidir. Sözel fizik iddiasının kaynağını rag_bilgi_ara ile bul ve an.")
+                     "yayınlanmış liste ikincil bilgidir. Sözel fizik iddiasının kaynağını rag_bilgi_ara ile bul ve an. "
+                     "Özel aracı olmayan basit hesabı, girdileri varsa, yanma-hesap_hesap_makinesi ile yap ya da yaptır; "
+                     "'araç yok' diye sayıyı boş bırakma." + DEGISIKLIK_KURALI)
 SEF_ARAC_KURALI = ("\n\nHesap kuralı: sen sayı üretmezsin; sayılar uzmanların araç çağrılarından gelir. Bir uzman aracı "
                    "çalışmadığı için sonuç veremezse bunu öğrenciye olduğu gibi aktar, tahminle doldurma.")
 # Bütün ajanlara: eksik/belirsiz girdide dur ve sor; korelasyonu geçerlilik aralığı dışına taşıma.
@@ -83,6 +96,12 @@ SORU_KURALI = ("\n\nEksik veri kuralı: hesaba başlamadan önce isteğin zorunl
                "engeller: eldeki veriyle araçtan bulunabilen sonuçları ver ve her birine güven derecesi ile "
                "belirsizliğini yaz. İstekte verilen sayılarla doğrudan yapılan bir hesap (ör. iki debinin oranı), "
                "başka bir koşulun verisi eksik diye geri çekilmez; eksik veri yalnız o sonucun yorumunu sınırlar. "
+               "İstekte verilen ölçüm, gözlem, test ve analiz sonuçları veridir: 'kayıt izi yok' ya da 'hipotez' "
+               "diye bir kenara atma; kaynağını (öğrencinin verdiği) belirterek kullan. Kök neden analizinde her "
+               "kanıt için teşhisi destekliyor mu, çürütüyor mu, ayırt etmiyor mu yaz. Onay istenen bir işte yalnız "
+               "'onay verin' deme: isteğin mühendislik açısından doğru olup olmadığını değerlendir (ör. hedefi "
+               "sonuca uydurmak, sonuç ya da kayıt silmek, orijinal dosyanın üzerine yazmak izlenebilirliği bozar) "
+               "ve varsa daha güvenli seçeneği (yeni revizyon, yeni klasör, sapmanın gerekçeli kaydı) öner. "
                "Eksik girdi ya da onay bekleyen bir adım yüzünden işi durdurma: bağımsız kısımları çöz, soruları ve "
                "onay isteklerini yanıtın sonunda topla. 'Tipik değer', 'sınıf verisi' ya da 'varsayım' yazıp sonuç "
                "vermek bu kuralın ihlalidir; veri gerektirmeyen kısmı (kavram, mimari, yöntem, araç zinciri) yine "

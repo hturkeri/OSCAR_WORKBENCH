@@ -292,22 +292,48 @@ def delik_alanlari(model: str = "R02", x_birincil_mm: float = 40.5, x_ikincil_mm
     return out
 
 
-def delik_esdeger(N_eski: int, d_eski_mm: float, N_yeni: int, R_mm: float, n_sektor: int = 8,
-                  kopru_min_bolu_d: float = 1.0, kopru_min_mm: float = 3.0):
+def delik_esdeger(N_eski: int = None, d_eski_mm: float = None, N_yeni: int = None, R_mm: float = None, n_sektor: int = 8,
+                  kopru_min_bolu_d: float = 1.0, kopru_min_mm: float = 3.0, sira: str = None, model: str = "R02"):
     """Delik sayısı değişince toplam alanı koruyan çap, çevresel adım, köprü (ligament) ve sektör periyodikliği.
-    N_yeni sektör sayısının katı değilse en yakın iki geçerli seçenek de hesaplanır. Dosya yazmaz."""
-    if min(N_eski, N_yeni) <= 0 or d_eski_mm <= 0 or R_mm <= 0 or n_sektor <= 0:
+    Eş alan çapı yalnız N ve d ister; R_mm yalnız adım/köprü içindir. `sira` (ör. OL3) verilirse eksik N_eski,
+    d_eski_mm ve R_mm modelden (FT_r_OL / FT_r_IL) alınır. R yoksa çap yine verilir, köprü atlanır. Dosya yazmaz."""
+    notlar = []
+    if N_yeni is None:
+        raise ValueError("N_yeni gerekli")
+    if sira:
+        from combustor.geometry import mitcad_io as io
+        y = Path(model) if model.endswith(".mitcad") else Path(REVIZYON_KLASORU) / f"AeroJET-CC-{model.upper()}.mitcad"
+        if not y.exists():
+            y = MODELLER / y.name
+        m = io.read(y)
+        satir = next((r for r in io.hole_rows(m) if r["ad"].upper() == sira.upper()), None)
+        if satir is None:
+            raise ValueError(f"{sira} sırası {y.name} modelinde yok")
+        N_eski = N_eski or satir["N"]
+        d_eski_mm = d_eski_mm or satir["d_mm"]
+        if R_mm is None:
+            anahtar = "FT_r_OL" if satir["duvar"] == "dis" else "FT_r_IL"
+            R_mm = m["params"].get(anahtar)
+            if R_mm:
+                notlar.append(f"R_mm modelden: {anahtar} = {R_mm} mm (sabit liner yarıçapı; konik bölgede gerçek yarıçap farklı olabilir)")
+    if N_eski is None or d_eski_mm is None:
+        raise ValueError("N_eski ve d_eski_mm gerekli (ya da sira ile modelden alınır)")
+    if min(N_eski, N_yeni) <= 0 or d_eski_mm <= 0 or n_sektor <= 0 or (R_mm is not None and R_mm <= 0):
         raise ValueError("N, d, R ve n_sektor pozitif olmalı")
+    if R_mm is None:
+        notlar.append("R_mm verilmedi: eş alan çapı hesaplandı, adım ve köprü hesaplanmadı")
 
     def bir(N):
         d = d_eski_mm * math.sqrt(N_eski / N)
-        adim = 2 * math.pi * R_mm / N
-        b = adim - d
-        return {"N": N, "d_mm": round(d, 4), "adim_mm": round(adim, 4), "kopru_mm": round(b, 4),
-                "kopru_bolu_d": round(b / d, 4), "kopru_kurali_saglanir": b >= kopru_min_bolu_d * d and b >= kopru_min_mm,
-                "N_bolu_sektor": round(N / n_sektor, 4), "periyodik": N % n_sektor == 0}
+        r = {"N": N, "d_mm": round(d, 4), "N_bolu_sektor": round(N / n_sektor, 4), "periyodik": N % n_sektor == 0}
+        if R_mm is not None:
+            adim = 2 * math.pi * R_mm / N
+            b = adim - d
+            r.update({"adim_mm": round(adim, 4), "kopru_mm": round(b, 4), "kopru_bolu_d": round(b / d, 4),
+                      "kopru_kurali_saglanir": b >= kopru_min_bolu_d * d and b >= kopru_min_mm})
+        return r
 
-    out = {"eski": bir(N_eski), "yeni": bir(N_yeni),
+    out = {"eski": bir(N_eski), "yeni": bir(N_yeni), "notlar": notlar,
            "kural": f"köprü ≥ {kopru_min_bolu_d}·d ve ≥ {kopru_min_mm} mm; N, {n_sektor} sektörün katı olmalı"}
     if N_yeni % n_sektor:
         alt = (N_yeni // n_sektor) * n_sektor
@@ -393,6 +419,74 @@ def ters_akis_tasarla(m_hava_kg_s: float, P3_Pa: float, T3_K: float, T4_K: float
     }
 
 
+# ---------------------------------------------------------------- genel hesap makinesi (özel aracı olmayan hesaplar)
+_BIRIM = {  # SI çarpanı
+    "": 1.0, "1": 1.0, "-": 1.0, "%": 0.01,
+    "m": 1.0, "mm": 1e-3, "cm": 1e-2, "km": 1e3, "um": 1e-6, "µm": 1e-6, "in": 0.0254, "ft": 0.3048,
+    "m2": 1.0, "mm2": 1e-6, "cm2": 1e-4, "m3": 1.0, "mm3": 1e-9, "cm3": 1e-6, "L": 1e-3, "l": 1e-3,
+    "kg": 1.0, "g": 1e-3, "mg": 1e-6, "lb": 0.45359237, "t": 1e3,
+    "s": 1.0, "ms": 1e-3, "min": 60.0, "h": 3600.0,
+    "Pa": 1.0, "kPa": 1e3, "MPa": 1e6, "GPa": 1e9, "bar": 1e5, "mbar": 1e2, "atm": 101325.0, "psi": 6894.757,
+    "N": 1.0, "kN": 1e3, "J": 1.0, "kJ": 1e3, "MJ": 1e6, "W": 1.0, "kW": 1e3, "MW": 1e6,
+    "K": 1.0, "Hz": 1.0, "kHz": 1e3, "rad": 1.0, "deg": math.pi / 180, "rpm": 2 * math.pi / 60,
+}
+
+
+def _birim_carpani(birim: str) -> float:
+    """'g/s', 'kg/m3', 'mm^2', 'kN*s', 'kg/(s*Pa^0.5)' gibi birimlerin SI çarpanı (°C gibi kaymalı birim yok)."""
+    import re as _re
+    b = (birim or "").strip().replace("·", "*").replace(" ", "")
+    if b in _BIRIM:
+        return _BIRIM[b]
+    ifade = _re.sub(r"[A-Za-zµ%]+\d?", lambda m: f"({_BIRIM[m.group(0)]!r})" if m.group(0) in _BIRIM
+                    else (_ for _ in ()).throw(ValueError(f"bilinmeyen birim: {m.group(0)}")), b).replace("^", "**")
+    return float(_guvenli_hesap(ifade, {}))
+
+
+def _guvenli_hesap(ifade: str, ortam: dict) -> float:
+    import ast
+    izin = {"sqrt": math.sqrt, "exp": math.exp, "log": math.log, "log10": math.log10, "sin": math.sin,
+            "cos": math.cos, "tan": math.tan, "atan": math.atan, "asin": math.asin, "acos": math.acos,
+            "pi": math.pi, "e": math.e, "abs": abs, "min": min, "max": max}
+    agac = ast.parse(ifade, mode="eval")
+    for d in ast.walk(agac):
+        if isinstance(d, (ast.Attribute, ast.Subscript, ast.Lambda, ast.ListComp, ast.DictComp, ast.SetComp,
+                          ast.GeneratorExp, ast.Starred)):
+            raise ValueError("ifadede yalnız sayı, değişken, + - * / ** ( ) ve matematik fonksiyonları olabilir")
+        if isinstance(d, ast.Name) and d.id not in ortam and d.id not in izin:
+            raise ValueError(f"tanımsız değişken: {d.id}")
+        if isinstance(d, ast.Call) and not (isinstance(d.func, ast.Name) and d.func.id in izin):
+            raise ValueError("yalnız sqrt, exp, log, log10, sin, cos, tan, atan, asin, acos, abs, min, max çağrılabilir")
+    return eval(compile(agac, "<ifade>", "eval"), {"__builtins__": {}}, {**izin, **ortam})  # noqa: S307
+
+
+def hesap_makinesi(ifade: str, degiskenler: dict = None, sonuc_birimi: str = ""):
+    """Özel aracı olmayan basit hesaplar için genel hesap makinesi. Değişkenler '6,6 g/s' ya da {"deger", "birim"}
+    biçiminde verilir; hepsi SI'ya çevrilir, ifade SI'da hesaplanır, sonuç istenirse sonuc_birimi'ne çevrilir.
+    Boyut denetimi yapmaz: ifadenin fiziksel doğruluğu çağıranın sorumluluğundadır. Dosya yazmaz."""
+    import re as _re
+    girdiler, ortam = {}, {}
+    for ad, v in (degiskenler or {}).items():
+        if isinstance(v, dict):
+            deger, birim = float(v["deger"]), str(v.get("birim", ""))
+        elif isinstance(v, str):
+            m = _re.match(r"^\s*([-+]?[\d.,]+(?:[eE][-+]?\d+)?)\s*(.*)$", v)
+            if not m:
+                raise ValueError(f"{ad}: '{v}' sayı ve birim olarak okunamadı")
+            deger, birim = float(m.group(1).replace(",", ".")), m.group(2)
+        else:
+            deger, birim = float(v), ""
+        ortam[ad] = deger * _birim_carpani(birim)
+        girdiler[ad] = {"verilen": f"{deger:g} {birim}".strip(), "SI": ortam[ad]}
+    si = float(_guvenli_hesap(ifade, ortam))
+    sonuc = si / _birim_carpani(sonuc_birimi) if sonuc_birimi else si
+    return {"ifade": ifade, "girdiler": girdiler, "sonuc_SI": si, "sonuc": sonuc,
+            "sonuc_birimi": sonuc_birimi or "SI",
+            "iz": f"{ifade} | " + ", ".join(f"{k}={g['verilen']}" for k, g in girdiler.items()) + f" → {sonuc:.6g} "
+                  + (sonuc_birimi or "(SI)"),
+            "uyari": "Genel hesap makinesi: boyut denetimi yapmaz; formülü ve kabulünü yanıtta yaz. Özel araç varsa onu kullan."}
+
+
 def _f(ad, aciklama, ozellik, zorunlu):
     return {"type": "function", "function": {"name": ad, "description": aciklama,
             "parameters": {"type": "object", "properties": ozellik, "required": zorunlu}}}
@@ -403,6 +497,17 @@ def _n(acik):
 
 
 ARACLAR = {
+    "hesap_makinesi": (hesap_makinesi, _f(
+        "hesap_makinesi", "Genel hesap makinesi: özel bir araç yoksa ve girdiler istekte verilmişse kullan. Birimli "
+        "değişkenleri ('6,6 g/s', '0,7 bar', '2,8 mm') SI'ya çevirir, ifadeyi hesaplar, sonucu istenen birime çevirir; "
+        "formülü, girdileri ve sonucu iz olarak döndürür. Boyut denetimi yapmaz. Dosya yazmaz.",
+        {"ifade": {"type": "string", "description": "Python sözdiziminde ifade, ör. 'm/(8*sqrt(dp*rho))'; "
+                   "sqrt, exp, log, pi kullanılabilir"},
+         "degiskenler": {"type": "object", "description": "ad → 'değer birim' metni ya da {deger, birim}; ör. "
+                         "{\"m\": \"6,6 g/s\", \"dp\": \"0,7 bar\"}"},
+         "sonuc_birimi": {"type": "string", "description": "sonucun yazılacağı birim (ör. 'mm', 'bar', 'kg/(s*Pa^0.5)'); "
+                          "boşsa SI"}},
+        ["ifade"])),
     "ters_akis_donus": (ters_akis_donus, _f(
         "ters_akis_donus", "Turboşaft ters akışlı odanın 180° dönüş kanalı: hacim, sıcak yüzey, S/V, dönüş yüzey payı, "
         "kayıp katsayısı K (yaklaşık) ve m_gaz/T4/P4 verilirse ΔP. Uzunluklar m.",
@@ -446,12 +551,17 @@ ARACLAR = {
          "bastirilmis_dahil": {"type": "boolean", "description": "bastırılmış desenleri toplama kat (varsayılan hayır)"},
          "n_sektor": _n("sektör sayısı, varsayılan 8")}, [])),
     "delik_esdeger": (delik_esdeger, _f(
-        "delik_esdeger", "Delik sayısı değişince toplam alanı koruyan çap, çevresel adım, köprü (ligament) kontrolü ve "
-        "sektör periyodikliği; N sektörün katı değilse en yakın periyodik seçenekleri de hesaplar. Dosya yazmaz.",
-        {"N_eski": _n("mevcut delik sayısı (360°)"), "d_eski_mm": _n("mevcut çap, mm"), "N_yeni": _n("yeni delik sayısı"),
-         "R_mm": _n("deliklerin bulunduğu liner yarıçapı, mm"), "n_sektor": _n("varsayılan 8"),
-         "kopru_min_bolu_d": _n("köprü ≥ k·d, varsayılan 1.0"), "kopru_min_mm": _n("köprü alt sınırı, varsayılan 3 mm")},
-        ["N_eski", "d_eski_mm", "N_yeni", "R_mm"])),
+        "delik_esdeger", "Delik sayısı değişince toplam alanı koruyan çap (yarıçap gerektirmez), çevresel adım, köprü "
+        "(ligament) kontrolü ve sektör periyodikliği; N sektörün katı değilse en yakın periyodik seçenekleri de hesaplar. "
+        "sira=OL3 gibi verilirse mevcut N, d ve liner yarıçapı modelden alınır. Dosya yazmaz.",
+        {"N_eski": _n("mevcut delik sayısı (360°); sira verilirse modelden"), "d_eski_mm": _n("mevcut çap, mm; sira verilirse modelden"),
+         "N_yeni": _n("yeni delik sayısı"),
+         "R_mm": _n("deliklerin bulunduğu liner yarıçapı, mm; yalnız adım/köprü için, sira verilirse modelden"),
+         "n_sektor": _n("varsayılan 8"),
+         "kopru_min_bolu_d": _n("köprü ≥ k·d, varsayılan 1.0"), "kopru_min_mm": _n("köprü alt sınırı, varsayılan 3 mm"),
+         "sira": {"type": "string", "description": "delik sırası adı (ör. OL3); eksik girdiler modelden alınır"},
+         "model": {"type": "string", "description": "revizyon (R02) ya da .mitcad yolu; varsayılan R02"}},
+        ["N_yeni"])),
     "yakit_hava_orani": (yakit_hava_orani, _f(
         "yakit_hava_orani", "Debilerden anlık/genel FAR ve φ; lbo_far verilirse FAR/LBO oranı, birincil_pay verilirse "
         "birincil bölge φ'si (tam karışım kabulü). Dosya yazmaz.",

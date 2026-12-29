@@ -139,7 +139,7 @@ class Ajanlar(unittest.TestCase):
     def test_sef_denetciyi_bir_kez_sonda_cagirir(self):
         """Luna denemesi: denetçi sonuçlar gelmeden ~12 kez çağrıldı; ara rapor da yayımlandı."""
         m = self.kur.AJANLAR["sef"]["metin"]
-        self.assertIn("yalnız bir kez, bütün liderlerin sonuçları geldikten sonra", m)
+        self.assertIn("yalnız bir kez, bütün görevler sonuçlandıktan", m)
         self.assertIn("Denetimden önce öğrenciye rapor yazma", m)
 
     def test_denetci_sozel_iddiayi_kaynakla_denetler(self):
@@ -158,6 +158,28 @@ class Ajanlar(unittest.TestCase):
         self.assertIn("ona bağlı olmayan kısımların çözülmesini bekletmez", m)
         self.assertIn("Sorular ve onay istekleri", m)
         self.assertIn("bağımsız kısımları çöz", self.kur.SORU_KURALI)
+
+    def test_sef_gorev_etiketi_yeniden_deneme_ve_bosta_beklemez(self):
+        """Luna: paralel görevlerde kart karıştı, CAD görevi dönmedi, şef 'bekliyorum' deyip durdu."""
+        m = self.kur.AJANLAR["sef"]["metin"]
+        for parca in ("'[etiket] açıklama'", "bir kez yeni görev olarak yeniden", "'alınamadı: <neden>'",
+                      "Asla boşta bekleme", "Başka bir görevin oturumunu (sessionID)"):
+            self.assertIn(parca, m)
+        self.assertIn("görev etiketini", self.kur.AJANLAR["lider-tasarim"]["metin"])
+        self.assertIn("gerçekten ihtiyaç duyduğu girdiler", self.kur.AJANLAR["lider-degisiklik"]["metin"])
+
+    def test_genelleme_kurallari(self):
+        """Genelleme turu: özel aracı olmayan hesap boş kaldı, verilen gözlemler atıldı, delik değişikliğinde salt
+        okuma denetimi yapılmadı, onay isteği değerlendirilmedi, modelde olmayan özellik söylenmedi."""
+        K = self.kur
+        for m in (K.ARAC_KURALI, K.LIDER_ARAC_KURALI):
+            self.assertIn("yanma-hesap_hesap_makinesi", m)
+            self.assertIn("onay ya da eksik girdi sormadan önce", m)
+            self.assertIn("yayınlanmış parametrelerinde yoksa", m)
+        self.assertIn("veridir", K.SORU_KURALI)
+        self.assertIn("destekliyor mu, çürütüyor mu", K.SORU_KURALI)
+        self.assertIn("daha güvenli seçeneği", K.SORU_KURALI)
+        self.assertIn("daha güvenli seçeneği", K.AJANLAR["sef"]["metin"])
 
     def test_lider_araci_yok_diye_durmaz(self):
         """3. denemede lider, tüm ajanlara eklenen 'araç listende yoksa DUR' kuralı yüzünden devretmedi."""

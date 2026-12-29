@@ -36,6 +36,27 @@ class DelikOranAraclari(unittest.TestCase):
         self.assertGreater(r["A_ref_m2"], A.referans_alani(0.4, 460, 350000, 0.055, 20)["A_ref_m2"] * 0.9)
         self.assertTrue(any("ölçeklendi" in v for v in r["varsayimlar"]))
 
+    def test_esdeger_yaricapsiz_cap_verir(self):
+        """Eş alan çapı yarıçap istemez; R yoksa köprü atlanır, sira verilirse R modelden gelir."""
+        r = A.delik_esdeger(N_eski=10, d_eski_mm=4.0, N_yeni=40)
+        self.assertAlmostEqual(r["yeni"]["d_mm"], 2.0, places=4)
+        self.assertNotIn("kopru_mm", r["yeni"])
+        self.assertTrue(any("R_mm verilmedi" in n for n in r["notlar"]))
+        m = A.delik_esdeger(N_yeni=48, sira="IL1")
+        self.assertIn("kopru_mm", m["yeni"])
+        self.assertTrue(any("FT_r_IL" in n for n in m["notlar"]))
+
+    def test_hesap_makinesi_birimli(self):
+        """Genel hesap makinesi: özel aracı olmayan basit hesap (ders örneği, sınav sorusu değil)."""
+        r = A.hesap_makinesi("m/(rho*A)", {"m": "36 g/s", "rho": "1,2 kg/m3", "A": "100 cm2"}, "m/s")
+        self.assertAlmostEqual(r["sonuc"], 3.0, places=9)
+        self.assertIn("m/(rho*A)", r["iz"])
+        self.assertAlmostEqual(A.hesap_makinesi("p", {"p": "2 bar"}, "kPa")["sonuc"], 200.0)
+        self.assertAlmostEqual(A.hesap_makinesi("k", {"k": {"deger": 1, "birim": "kg/(s*Pa^0.5)"}})["sonuc"], 1.0)
+        with self.assertRaises(ValueError):
+            A.hesap_makinesi("__import__('os')")
+        self.assertIn("hesap_makinesi", A.ARACLAR)
+
     def test_esdeger_cap_ve_kopru(self):
         r = A.delik_esdeger(64, 2.8, 60, 68)
         self.assertAlmostEqual(r["yeni"]["d_mm"], 2.8918, places=3)

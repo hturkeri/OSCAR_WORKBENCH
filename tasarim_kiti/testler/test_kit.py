@@ -60,6 +60,31 @@ class Rag(unittest.TestCase):
         self.assertEqual(indeks.terimler("İSTERLER Işık"), ["isterl", "ışık"])
 
 
+class AltGorevKancasi(unittest.TestCase):
+    """Luna: paralel görevlerde başka görevin oturumu sürdürüldü, kartlar karıştı; uydurulmuş oturumla görev başlamadı."""
+
+    def setUp(self):
+        import tempfile
+        self.g = str(Path(tempfile.mkdtemp()) / "arac_gunlugu.jsonl")
+
+    def test_etiketsiz_gorev_engellenir(self):
+        self.assertEqual(kanca.alt_gorev_once({"agent": "lider-tasarim", "description": "nozul"}, self.g)["karar"],
+                         "engelle")
+        self.assertIsNone(kanca.alt_gorev_once({"agent": "lider-tasarim", "description": "[S1] nozul"}, self.g))
+
+    def test_oturum_yalniz_ayni_gorevle_surdurulur(self):
+        kanca.alt_gorev_sonra({"agent": "lider-tasarim", "description": "[S1] nozul"},
+                              {"output": {"sessionID": "ses_abc123"}}, self.g)
+        ayni = {"agent": "lider-tasarim", "description": "[S1] düzelt", "sessionID": "ses_abc123"}
+        self.assertIsNone(kanca.alt_gorev_once(ayni, self.g))
+        baska = {"agent": "lider-tasarim", "description": "[S2] başka", "sessionID": "ses_abc123"}
+        self.assertEqual(kanca.alt_gorev_once(baska, self.g)["karar"], "engelle")
+        ajan = {"agent": "lider-cad", "description": "[S1] cad", "sessionID": "ses_abc123"}
+        self.assertEqual(kanca.alt_gorev_once(ajan, self.g)["karar"], "engelle")
+        uydurma = {"agent": "lider-cad", "description": "[S1] cad", "sessionID": "ses_yok999"}
+        self.assertEqual(kanca.alt_gorev_once(uydurma, self.g)["karar"], "engelle")
+
+
 if __name__ == "__main__":
     unittest.main()
 

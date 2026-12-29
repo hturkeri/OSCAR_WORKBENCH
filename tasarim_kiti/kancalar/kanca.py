@@ -133,6 +133,63 @@ def once(arac: str, girdi: dict) -> dict:
     return {"karar": "izin", "mesaj": ""}
 
 
+
+# Alt görev (subagent) denetimi: her görev '[etiket] açıklama' ile başlar; bir görevin oturumu (sessionID) başka
+# bir etiket ya da ajan için sürdürülemez. Paralel görevlerde kartların karışmasını ve uydurulmuş oturum
+# kimlikleriyle görevin hiç başlamamasını önler.
+ETIKET = re.compile(r"^\s*\[([^\]]{1,40})\]")
+ALT_ARAC = ("subagent", "task")
+
+
+def _alt_yol(gunluk: str):
+    from pathlib import Path
+    return Path(gunluk).with_name("alt_gorevler.json") if gunluk else None
+
+
+def _alt_oku(gunluk: str) -> dict:
+    p = _alt_yol(gunluk)
+    if p and p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            pass
+    return {}
+
+
+def alt_gorev_once(girdi: dict, gunluk: str):
+    m = ETIKET.match(str(girdi.get("description", "")))
+    if not m:
+        return {"karar": "engelle",
+                "mesaj": "Alt görev açıklamasını '[etiket] kısa açıklama' biçiminde yaz (ör. '[S3] nozul hesabı' ya da "
+                         "'[görev-2] delik alanı'). Aynı etiketi prompt'un ilk satırına da yaz; lider kartını bu "
+                         "etiketle başlatır, sen de dönen kartı etiketine göre ilgili bölüme koyarsın."}
+    sid = girdi.get("sessionID") or girdi.get("session_id") or girdi.get("task_id")
+    if sid:
+        kayit = _alt_oku(gunluk).get(sid)
+        if not kayit:
+            return {"karar": "engelle",
+                    "mesaj": f"'{sid}' bu çalışmada başlatılmış bir alt görev oturumu değil. sessionID vermeden yeni "
+                             f"görev başlat."}
+        if kayit.get("agent") != girdi.get("agent") or kayit.get("etiket") != m.group(1):
+            return {"karar": "engelle",
+                    "mesaj": f"'{sid}' oturumu [{kayit.get('etiket')}] görevine ({kayit.get('agent')}) ait. Başka bir "
+                             f"görev ya da başka bir ajan için sessionID vermeden yeni görev başlat; bir görevin "
+                             f"oturumunu yalnız aynı etiket ve aynı ajanla sürdür."}
+    return None
+
+
+def alt_gorev_sonra(girdi: dict, sonuc, gunluk: str):
+    m = ETIKET.match(str(girdi.get("description", "")))
+    metin = json.dumps(sonuc, ensure_ascii=False) if not isinstance(sonuc, str) else sonuc
+    s = re.search(r"ses_[A-Za-z0-9]+", metin or "")
+    p = _alt_yol(gunluk)
+    if not (m and s and p):
+        return
+    d = _alt_oku(gunluk)
+    d[s.group(0)] = {"agent": girdi.get("agent"), "etiket": m.group(1)}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
 def gunluge_yaz(gunluk: str, kayit: dict):
     if not gunluk:
         return
@@ -149,7 +206,11 @@ def main():
         arac, girdi = olay.get("arac", ""), olay.get("girdi") or {}
         gunluk = olay.get("gunluk", "")
         karar = {"karar": "izin", "mesaj": ""}
-        if olay.get("olay") == "once":
+        if olay.get("olay") == "once" and arac in ALT_ARAC:
+            karar = alt_gorev_once(girdi, gunluk) or karar
+        elif arac in ALT_ARAC:
+            alt_gorev_sonra(girdi, olay.get("sonuc"), gunluk)
+        elif olay.get("olay") == "once":
             karar = once(arac, girdi)
             if karar["karar"] == "izin" and not arac.endswith(ORNEK_ARAC):
                 karar = kopya_denetle(arac, girdi, gunluk) or karar
