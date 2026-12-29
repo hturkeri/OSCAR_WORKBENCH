@@ -3,21 +3,26 @@
 // beside them (G1, G2): an opening in a cylinder and one in a sphere (where
 // every normal and curvature is known), an opening in a waved surface with
 // inner curves that bulge away from it, a border along two faces, a closed
-// border and sketch curves; measured along the shared edges by this test
-// itself (border_measure.hpp). A curve that leaves the tangent plane or has
-// another curvature, faces that disagree at a corner and a continuity on
-// an inner curve are refused.
+// border, zones of one sphere or cone, inner curves both ways and sketch
+// curves; measured along the shared edges by this test itself
+// (border_measure.hpp). A curve that leaves the tangent plane or has another
+// curvature, faces that disagree at a corner and a continuity on an inner
+// curve are refused.
 
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <BRepCheck_Analyzer.hxx>
 #include <GeomAPI_PointsToBSplineSurface.hxx>
 #include <GeomConvert.hxx>
+#include <Geom_ConicalSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_SphericalSurface.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
@@ -466,6 +471,123 @@ void test_a_closed_border() {
   check_border("closed high", *made, *high, edge_near(high->occt(), gp_Pnt(-30, 0, 40)), true);
 }
 
+// The opening nearest to p, whole.
+g::BoundaryCurve rim_near(const g::ShapePtr& body, const gp_Pnt& p, g::Continuity continuity) {
+  g::BoundaryCurve one = edges(body, {}, continuity);
+  double least = 1.0e30;
+  const std::vector<g::OpenBoundary> open = g::open_boundaries(*body);
+  for (std::size_t i = 0; i < open.size(); ++i) {
+    for (const gp_Pnt& q : open[i].points) {
+      if (q.Distance(p) < least) {
+        least = q.Distance(p);
+        one.edges.openings.front().index = static_cast<int>(i);
+      }
+    }
+  }
+  return one;
+}
+
+// Two zones of one sphere or one cone, their seams turned against each
+// other, joined by a network of their rims and two to four of the
+// surface's own meridians (tester's findings: every one between the
+// sphere's zones was refused, and most curved ones between the cone's).
+void test_closed_borders_between_zones_of_one_surface() {
+  const gp_Ax3 axes(gp_Pnt(3, -2, 7), gp_Dir(0.3, -0.2, 1), gp_Dir(1, 0.5, 0));
+  for (const bool cone : {false, true}) {
+    const auto surface = [cone](const gp_Ax3& at) {
+      return cone ? occ::handle<Geom_Surface>(new Geom_ConicalSurface(at, 0.3, 20))
+                  : occ::handle<Geom_Surface>(new Geom_SphericalSurface(at, 40));
+    };
+    const double v0 = cone ? 0 : -0.4, v1 = cone ? 30 : 0.5;
+    const occ::handle<Geom_Surface> first = surface(axes);
+    const g::ShapePtr low = sheet_of({part_of(first, 0, 2 * kPi, cone ? -20 : -0.9, v0)}, {"F1:low"});
+    for (const double turned : {0.0, 0.9, 2.0, kPi}) {
+      gp_Ax3 other = axes;
+      other.Rotate(axes.Axis(), turned);
+      const occ::handle<Geom_Surface> second = surface(other);
+      const g::ShapePtr high = sheet_of({part_of(second, 0, 2 * kPi, v1, cone ? 45 : 1.0)}, {"F2:high"});
+      for (const std::vector<double>& angles :
+           std::vector<std::vector<double>>{{0.3, 1.5, 3.1, 4.9}, {0.0, 3.1}, {1.5, 3.1, 4.9}}) {
+        for (const g::Continuity continuity : {g::Continuity::G1, g::Continuity::G2}) {
+          std::vector<g::BoundaryCurve> v;
+          for (const double angle : angles) {
+            v.push_back(sketch("c" + std::to_string(v.size() + 1),
+                               GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(first->UIso(angle), v0, v1))));
+          }
+          // (The middles of the rims' edges, by which edge_near finds them.)
+          const gp_Pnt below = first->Value(kPi, v0), above = second->Value(kPi, v1);
+          const g::ShapePtr made =
+              g::boundary_network("F9", {rim_near(low, below, continuity), rim_near(high, above, continuity)}, v);
+          CHECK(valid(*made));
+          const bool curved = continuity == g::Continuity::G2;
+          char what[128];
+          std::snprintf(what, sizeof what, "zones of a %s turned %.2f, %zu crossing, %s", cone ? "cone" : "sphere",
+                        turned, angles.size(), curved ? "G2" : "G1");
+          check_border((std::string(what) + ", low").c_str(), *made, *low, edge_near(low->occt(), below), curved);
+          check_border((std::string(what) + ", high").c_str(), *made, *high, edge_near(high->occt(), above), curved);
+          if (cone) {
+            // The cone between them is the surface.
+            for (int i = 0; i < 12; ++i) {
+              CHECK(on_faces(made->occt(), first->Value(0.5 * i, 11.0)).gap <= 1.0e-3);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// An opening filled through one inner curve each way, all on the surface
+// around it. Where the curves cross at parameters that differ by a rounding
+// error the borders rippled (tester's finding: curvatures up to 64 times
+// the limit apart at a tangent border, curved borders refused, 33 s for the
+// largest), so the surface's curvature must be right at tangent borders too.
+void test_inner_curves_both_ways_wherever_they_lie() {
+  const std::clock_t start = std::clock();
+  for (const int points : {7, 9, 17}) {
+    NCollection_Array2<gp_Pnt> grid(1, points, 1, points);
+    for (int i = 0; i < points; ++i) {
+      for (int j = 0; j < points; ++j) {
+        const double u = i / (points - 1.0), v = j / (points - 1.0);
+        const double x = 90 * u - 45, y = 80 * v - 40;
+        grid(i + 1, j + 1) =
+            gp_Pnt(x + 6 * v * v, y - 5 * u * v, 0.006 * x * x - 0.008 * y * y + 6 * std::sin(3 * u + 2 * v));
+      }
+    }
+    GeomAPI_PointsToBSplineSurface through_points;
+    through_points.Interpolate(grid);
+    const Net net = through_points.Surface();
+    const std::vector<g::ShapePtr> beside{sheet_of({part_of(net, 0.3, 0.75, 0.04, 0.25)}, {"F1:below"}),
+                                          sheet_of({part_of(net, 0.3, 0.75, 0.7, 0.97)}, {"F2:above"}),
+                                          sheet_of({part_of(net, 0.05, 0.3, 0.25, 0.7)}, {"F3:left"}),
+                                          sheet_of({part_of(net, 0.75, 0.95, 0.25, 0.7)}, {"F4:right"})};
+    const std::vector<gp_Pnt> at{net->Value(0.5, 0.25), net->Value(0.5, 0.7), net->Value(0.3, 0.5),
+                                 net->Value(0.75, 0.5)};
+    for (const auto& [u, v] : std::vector<std::pair<double, double>>{{0.6, 0.4}, {0.5, 0.5}, {0.525, 0.475}, {0.4, 0.6}}) {
+      for (const g::Continuity continuity : {g::Continuity::G1, g::Continuity::G2}) {
+        const g::ShapePtr made = g::boundary_network(
+            "F9",
+            {edges(beside[0], {at[0]}, continuity), sketch("c1", v_line(net, v, 0.3, 0.75)),
+             edges(beside[1], {at[1]}, continuity)},
+            {edges(beside[2], {at[2]}, continuity), sketch("c2", u_line(net, u, 0.25, 0.7)),
+             edges(beside[3], {at[3]}, continuity)});
+        CHECK(valid(*made));
+        for (std::size_t i = 0; i < 4; ++i) {
+          char what[128];
+          std::snprintf(what, sizeof what, "%d points, inner curves at %g and %g, %s, side %zu", points, u, v,
+                        continuity == g::Continuity::G2 ? "G2" : "G1", i + 1);
+          check_border(what, *made, *beside[i], edge_near(beside[i]->occt(), at[i]), true);
+        }
+        CHECK(off_faces(made->occt(), v_line(net, v, 0.3, 0.75)) <= 1.0e-3);
+        CHECK(off_faces(made->occt(), u_line(net, u, 0.25, 0.7)) <= 1.0e-3);
+      }
+    }
+  }
+  const double seconds = static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+  std::printf("  24 networks made and measured in %.1f s\n", seconds);
+  CHECK(seconds < 60.0);
+}
+
 void test_sketch_curves_tangent_to_their_plane() {
   // A bent curve on the plane z = 0 and curves that leave it in the plane
   // and rise.
@@ -598,6 +720,9 @@ MITCAD_BUNDLED_TEST(network_borders) {
                 test::test_corners_of_continuous_borders_on_steep_waves);
   test::guarded("test_closed_borders_wherever_their_seams_lie", test::test_closed_borders_wherever_their_seams_lie);
   test::guarded("test_a_closed_border", test::test_a_closed_border);
+  test::guarded("test_closed_borders_between_zones_of_one_surface",
+                test::test_closed_borders_between_zones_of_one_surface);
+  test::guarded("test_inner_curves_both_ways_wherever_they_lie", test::test_inner_curves_both_ways_wherever_they_lie);
   test::guarded("test_sketch_curves_tangent_to_their_plane", test::test_sketch_curves_tangent_to_their_plane);
   test::guarded("test_what_cannot_be_met_is_refused", test::test_what_cannot_be_met_is_refused);
   for (const std::string& change : mitcad::geometry::input_changes()) {
