@@ -84,6 +84,7 @@ public:
     // The sides the line runs along: drawn once, whichever way the value
     // goes beside them, on a face's border too.
     std::map<std::pair<int, int>, bool> sides;
+    std::vector<std::array<gp_Pnt, 2>> drawn;
     for (const std::array<int, 3>& t : m_triangles) {
       std::vector<End> ends;
       bool lit = false;
@@ -106,7 +107,14 @@ public:
             Piece piece{end(at(side.first))};
             between(end(at(side.first)), end(at(side.second)), light, 0, piece);
             piece.push_back(end(at(side.second)));
-            pieces.push_back(std::move(piece));
+            // A closed surface's seam is a side twice.
+            if (std::none_of(drawn.begin(), drawn.end(), [&](const std::array<gp_Pnt, 2>& other) {
+                  return (other[0].Distance(piece.front().point) <= kSame && other[1].Distance(piece.back().point) <= kSame) ||
+                         (other[1].Distance(piece.front().point) <= kSame && other[0].Distance(piece.back().point) <= kSame);
+                })) {
+              drawn.push_back({piece.front().point, piece.back().point});
+              pieces.push_back(std::move(piece));
+            }
           }
         }
         if (found->second) {

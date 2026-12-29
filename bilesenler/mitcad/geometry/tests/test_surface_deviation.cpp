@@ -8,12 +8,17 @@
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomConvert.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_OffsetSurface.hxx>
 #include <Geom_Plane.hxx>
@@ -28,6 +33,8 @@
 #include "mitcad/geometry/input_check.hpp"
 #include "mitcad/geometry/surface_deviation.hpp"
 #include "sheet_checks.hpp"
+
+#include "../src/nearest_on_faces.hpp"
 
 #include "bundled_test.hpp"
 
@@ -316,6 +323,137 @@ void test_many_faces() {
   CHECK(d.largest && std::abs(d.largest->value - (std::sqrt(75.0) - 3.0)) < 1e-6);
 }
 
+void test_near_the_axis_of_a_spline_taper() {
+  // A taper of radius 20 to 10, 40 high, as spline faces: near its axis the
+  // whole wall lies about equally far, the end below nearer.
+  const geo::Shape taper = shape(BRepBuilderAPI_NurbsConvert(BRepPrimAPI_MakeCone(20.0, 10.0, 40.0).Shape(), true).Shape());
+  const auto exact = [](const gp_Pnt& q) {
+    const double r = std::hypot(q.X(), q.Y());
+    return -std::min({q.Z(), 40.0 - q.Z(), (20.0 - 0.25 * q.Z() - r) / std::hypot(1.0, 0.25)});
+  };
+  struct Part {
+    const char* what;
+    TopoDS_Shape made;
+    double least;
+  };
+  const auto pin = [](double radius) {
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 12), gp_Dir(0, 0, 1)), radius, 18.0).Shape();
+  };
+  // Deepest where the end and the wall are equally far: z s = 20 - z / 4 - r.
+  const double s = std::hypot(1.0, 0.25);
+  const auto least = [s](double r) { return -(20.0 - r) / (s + 0.25); };
+  for (const Part& part :
+       {Part{"a pin of 0.5", pin(0.25), least(0.25)}, Part{"a pin of 1", pin(0.5), least(0.5)},
+        Part{"a box on the axis", BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 5), 10.0, 10.0, 20.0).Shape(), least(0.0)}}) {
+    const SurfaceDeviation d = geo::surface_deviation(shape(part.made), {}, taper, {}, gp_Trsf());
+    const double off = worst(d, exact);
+    show(part.what, d, off);
+    CHECK(off < 1e-9);
+    CHECK(d.smallest && std::abs(d.smallest->value - part.least) < 1e-6);
+  }
+  // On the axis and beside it, against every end and wall.
+  const geo::detail::NearestOnFaces nearest(taper, {}, TopLoc_Location());
+  double off = 0.0;
+  for (int i = 0; i <= 400; ++i) {
+    const double z = 0.1 * i;
+    for (const double x : {0.0, 1e-9, 1e-5, 1e-3, 0.02}) {
+      const gp_Pnt q(x, -0.5 * x, z);
+      off = std::max(off, std::abs(nearest.to(q).distance - exact(q)));
+    }
+  }
+  std::printf("  on the axis: off by %.2g\n", off);
+  CHECK(off < 1e-7);
+}
+
+void test_flush_ends_of_round_bodies() {
+  // A cylinder round another, their ends flush: no point is inside, however
+  // close to the inner one's rim.
+  for (const double radius : {100.0, 10.0}) {
+    for (const double share : {1.005, 1.01, 1.05}) {
+      const geo::Shape inner = shape(BRepPrimAPI_MakeCylinder(radius, 50.0).Shape());
+      const geo::Shape outer = shape(BRepPrimAPI_MakeCylinder(share * radius, 50.0).Shape());
+      const SurfaceDeviation d = geo::surface_deviation(outer, {}, inner, {}, gp_Trsf());
+      const double off = worst(d, [radius](const gp_Pnt& q) { return std::max(0.0, std::hypot(q.X(), q.Y()) - radius); });
+      show("flush ends", d, off);
+      CHECK(off < 1e-9);
+      CHECK(d.smallest && std::abs(d.smallest->value) < 1e-9);
+      CHECK(share > 1.02 || d.complete);
+      const geo::detail::NearestOnFaces nearest(inner, {}, TopLoc_Location());
+      for (int i = 0; i < 720; ++i) {
+        const double a = 2.0 * kPi * (i + 0.3) / 720.0;
+        for (const double beside : {-1e-3, -1e-6, 1e-6, 1e-3}) {
+          const double r = radius + beside;
+          const double value = nearest.to(gp_Pnt(r * std::cos(a), r * std::sin(a), 50.0)).distance;
+          CHECK(std::abs(value - std::max(0.0, beside)) < 1e-9);
+        }
+      }
+    }
+  }
+}
+
+void test_a_creased_spline_face() {
+  // One spline face with a crease in its middle, a roof over y = 0: the
+  // nearest point of what lies over the ridge is on it, on no edge.
+  NCollection_Array2<gp_Pnt> poles(1, 2, 1, 3);
+  for (int i = 1; i <= 2; ++i) {
+    const double x = 40.0 * (i - 1);
+    poles(i, 1) = gp_Pnt(x, -10, 0), poles(i, 2) = gp_Pnt(x, 0, 5), poles(i, 3) = gp_Pnt(x, 10, 0);
+  }
+  NCollection_Array1<double> u(1, 2);
+  NCollection_Array1<int> mu(1, 2);
+  NCollection_Array1<double> v(1, 3);
+  NCollection_Array1<int> mv(1, 3);
+  u(1) = 0.0, u(2) = 1.0, mu(1) = mu(2) = 2;
+  v(1) = 0.0, v(2) = 0.5, v(3) = 1.0, mv(1) = 2, mv(2) = 1, mv(3) = 2;
+  const geo::ShapePtr roof = sheet(new Geom_BSplineSurface(poles, u, v, mu, mv, 1, 1), 0.0, 1.0, 0.0, 1.0);
+  const geo::detail::NearestOnFaces nearest(*roof, {}, TopLoc_Location());
+  double off = 0.0;
+  for (int i = 1; i < 20; ++i) {
+    const geo::detail::Nearest over = nearest.to(gp_Pnt(2.0 * i, 0.1, 9.0));
+    off = std::max(off, std::abs(std::abs(over.distance) - std::hypot(0.1, 4.0)));
+    // Beside it, square to one side.
+    const geo::detail::Nearest side = nearest.to(gp_Pnt(2.0 * i, 6.0, 7.0));
+    off = std::max(off, std::abs(std::abs(side.distance) - 5.0 / std::hypot(1.0, 0.5)));
+  }
+  std::printf("  over a crease: off by %.2g\n", off);
+  CHECK(off < 1e-7);
+}
+
+void test_two_thousand_faces() {
+  // Prisms of 2000 sides round one another: the flat sides alike, 1 mm
+  // apart; each point against every side.
+  constexpr int kSides = 2000;
+  const auto prism = [](double r) {
+    BRepBuilderAPI_MakePolygon wire;
+    for (int i = 0; i < kSides; ++i) {
+      wire.Add(gp_Pnt(r * std::cos(2 * kPi * i / kSides), r * std::sin(2 * kPi * i / kSides), 0));
+    }
+    wire.Close();
+    return shape(BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire(), true).Face(), gp_Vec(0, 0, 50)).Shape());
+  };
+  const auto start = std::chrono::steady_clock::now();
+  const SurfaceDeviation d = geo::surface_deviation(prism(101.0), {}, prism(100.0), {}, gp_Trsf());
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  const double inner = 100.0 * std::cos(kPi / kSides);
+  show("2002 faces round 2002", d, 0.0);
+  std::printf("  %.1f s\n", seconds);
+  double off = 0.0;
+  for (std::size_t i = 0; i < d.points.size(); i += 97) {
+    const gp_Pnt& q = d.points[i];
+    const double turn = std::atan2(q.Y(), q.X()) / (2 * kPi / kSides);
+    const double beside = (turn - std::floor(turn) - 0.5) * 2 * kPi / kSides;
+    const double r = std::hypot(q.X(), q.Y());
+    // Over the side it lies before: across it, and past its ends.
+    const double across = r * std::cos(beside) - inner;
+    const double along = std::max(0.0, std::abs(r * std::sin(beside)) - 100.0 * std::sin(kPi / kSides));
+    const double exact = across > 0.0 ? std::hypot(across, along) : std::max(across, -std::min(q.Z(), 50.0 - q.Z()));
+    off = std::max(off, std::abs(d.values[i] - exact));
+  }
+  CHECK(off < 1e-9);
+  // A generous bound: it takes a few seconds, and took over six minutes.
+  CHECK(seconds < 60.0);
+}
+
 void test_refusals_and_limits() {
   const geo::Shape one = ball(gp_Pnt(0, 0, 0), 10.0);
   SurfaceDeviationOptions options;
@@ -343,7 +481,11 @@ MITCAD_BUNDLED_TEST(surface_deviation) {
   RUN(test_open_borders);
   RUN(test_a_ridge_across_a_sheet);
   RUN(test_freeform_faces);
+  RUN(test_near_the_axis_of_a_spline_taper);
+  RUN(test_flush_ends_of_round_bodies);
+  RUN(test_a_creased_spline_face);
   RUN(test_many_faces);
+  RUN(test_two_thousand_faces);
   RUN(test_refusals_and_limits);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {

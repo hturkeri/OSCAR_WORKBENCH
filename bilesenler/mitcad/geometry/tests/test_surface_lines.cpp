@@ -3,9 +3,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -14,6 +16,7 @@
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <Geom_Plane.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <gp_Circ.hxx>
@@ -276,6 +279,61 @@ void test_cuts_over_several_faces() {
   CHECK(many.size() == 6 && hollow == 3);
 }
 
+void test_highlights_on_a_border() {
+  // A flat face 20 wide, the outer light lines exactly over its borders:
+  // drawn on both, once, whichever way the face runs.
+  for (const bool turned : {false, true}) {
+    const geo::ShapePtr flat = sheet(new Geom_Plane(gp_Ax3(gp_Pnt(-10, -20, 0), gp_Dir(0, 0, turned ? -1 : 1),
+                                                           turned ? gp_Dir(0, 1, 0) : gp_Dir(1, 0, 0))),
+                                     0.0, turned ? 40.0 : 20.0, 0.0, turned ? 20.0 : 40.0);
+    const HighlightLines found = geo::highlight_lines(*flat, {}, row(5, 5.0), 0.01);
+    std::map<int, double> length;
+    for (const HighlightCurve& curve : found.curves) {
+      for (std::size_t i = 1; i < curve.points.size(); ++i) {
+        length[curve.line] += curve.points[i].Distance(curve.points[i - 1]);
+        CHECK(std::abs(curve.points[i].X() - (5.0 * curve.line - 10.0)) < 1e-6);
+      }
+    }
+    CHECK(found.curves.size() == 5);
+    for (int line = 0; line < 5; ++line) {
+      CHECK_NEAR_TOL(length[line], 40.0, 1e-6);
+    }
+  }
+}
+
+void test_cuts_along_the_edges_of_bores() {
+  // The plane holds the edge between a bore's two halves, or a counterbore's
+  // shoulder: the walls beside tell the side, hollow, and the lengths are
+  // the circles' own.
+  const auto ring = [](double inner, double low, double high) {
+    return BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, low), gp_Dir(0, 0, 1)), 30.0, high - low).Shape(),
+                           BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, low - 1), gp_Dir(0, 0, 1)), inner, high - low + 2)
+                               .Shape())
+        .Shape();
+  };
+  const geo::Shape split(BRepAlgoAPI_Fuse(ring(10.0, 0.0, 10.0), ring(10.0, 10.0, 20.0)).Shape());
+  const geo::Shape stepped(BRepAlgoAPI_Fuse(ring(8.0, 0.0, 10.0), ring(15.0, 10.0, 20.0)).Shape());
+  const auto check = [](const geo::Shape& body, const std::vector<double>& bores) {
+    const std::vector<CutCurve> cut =
+        geo::section_curvature(body, {}, {CuttingPlane{gp_Pnt(0, 0, 10), gp_Dir(0, 0, 1)}}, 0.05);
+    CHECK(cut.size() == bores.size() + 1);
+    for (const CutCurve& curve : cut) {
+      CHECK(curve.closed && curve.measured && curve.largest != 0.0);
+      const double radius = std::hypot(curve.points.front().X(), curve.points.front().Y());
+      const bool bore = radius < 29.0;
+      std::printf("  radius %.6f: curvature %.9f, length %.9f\n", radius, curve.largest, curve.length);
+      CHECK_NEAR_TOL(curve.largest, (bore ? -1.0 : 1.0) / radius, 1e-9);
+      CHECK_NEAR_TOL(curve.length, 2.0 * kPi * radius, 1e-8);
+      // Out of the material: towards the axis in a bore.
+      for (std::size_t i = 0; i < curve.points.size(); ++i) {
+        CHECK(curve.normals[i].Dot(gp_Vec(gp_Pnt(0, 0, 10), curve.points[i])) * (bore ? -1.0 : 1.0) > 0.0);
+      }
+    }
+  };
+  check(split, {10.0});
+  check(stepped, {8.0, 15.0});
+}
+
 void test_a_wave_and_a_freeform_sheet() {
   // Two arcs that meet tangent at the origin bent opposite ways, centres
   // (-10, 0, 0) and (6, 0, 0), swept along y as one stitched sheet.
@@ -338,6 +396,8 @@ MITCAD_BUNDLED_TEST(surface_lines) {
   RUN(test_highlights_of_flat_and_freeform_faces);
   RUN(test_cuts_of_round_bodies);
   RUN(test_cuts_over_several_faces);
+  RUN(test_highlights_on_a_border);
+  RUN(test_cuts_along_the_edges_of_bores);
   RUN(test_a_wave_and_a_freeform_sheet);
 #undef RUN
   for (const std::string& change : mitcad::geometry::input_changes()) {

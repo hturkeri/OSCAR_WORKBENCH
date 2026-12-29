@@ -77,58 +77,86 @@ public:
   }
 
   bool done() const { return m_pending.empty(); }
-  std::size_t pending() const { return m_pending.size(); }
   const std::vector<Sample>& samples() const { return m_samples; }
   const std::vector<std::array<int, 3>>& triangles() const { return m_kept; }
   const detail::MeshedFace& face() const { return m_face; }
 
-  // One round of halving; `last` keeps the triangles however coarse.
-  void refine(double spacing, double accuracy, bool last, SurfaceDeviation& out) {
-    std::vector<std::array<int, 3>> next;
+  // A pending triangle measured at the middles of its sides.
+  struct Judged {
+    std::array<int, 3> corners{};
+    std::array<int, 3> middles{};
+    std::array<bool, 3> halved{};
+    double apart = 0.0;
+    // How far over what is allowed it is: over 1, it should be halved.
+    double need = 0.0;
+    // The points its parts may add at most.
+    std::size_t cost = 0;
+    bool split = false;
+  };
+
+  std::vector<Judged>& judged() { return m_judged; }
+
+  // Measures the pending triangles and tells which sides to halve.
+  void judge(double spacing, double accuracy) {
+    m_judged.clear();
     for (const std::array<int, 3>& t : m_pending) {
-      const std::array<int, 3> mid{middle(t[0], t[1]), middle(t[1], t[2]), middle(t[2], t[0])};
+      Judged now;
+      now.corners = t;
+      now.middles = {middle(t[0], t[1]), middle(t[1], t[2]), middle(t[2], t[0])};
       // Only the sides that need it are halved: along a crease of the
       // distance (over a rim) the triangles stay long, across it they get
       // short.
       std::array<double, 3> lengths{};
       std::array<double, 3> strays{};
-      double apart = 0.0;
       int past = 0;
       for (std::size_t k = 0; k < 3; ++k) {
         const Sample& a = at(t[k]);
         const Sample& b = at(t[(k + 1) % 3]);
-        const Sample& m = at(mid[k]);
+        const Sample& m = at(now.middles[k]);
         lengths[k] = a.point.Distance(b.point);
         past += (a.past ? 1 : 0) + (m.past ? 1 : 0);
         if (!a.past && !b.past && !m.past) {
           strays[k] = std::abs(m.value - 0.5 * (a.value + b.value));
-          apart = std::max(apart, strays[k]);
+          now.apart = std::max(now.apart, strays[k]);
         }
       }
-      std::array<bool, 3> halved{};
+      const bool border = past > 0 && past < 6;
       for (std::size_t k = 0; k < 3; ++k) {
         // A step at an edge of the reference can never be resolved.
-        halved[k] = lengths[k] >= 1e-4 * spacing &&
-                    (lengths[k] > spacing || strays[k] > accuracy ||
-                     (past > 0 && past < 6 && lengths[k] > kBorderShare * spacing));
+        if (lengths[k] < 1e-4 * spacing) {
+          continue;
+        }
+        const double need = std::max({lengths[k] / spacing, strays[k] / accuracy,
+                                      border ? lengths[k] / (kBorderShare * spacing) : 0.0});
+        now.halved[k] = need > 1.0;
+        now.need = std::max(now.need, need);
       }
-      const bool split = halved[0] || halved[1] || halved[2];
-      // A sliver keeps its shape with every side halved; with some of them
-      // it may come back again and again.
-      if (split && !last && sliver(t, *std::max_element(lengths.begin(), lengths.end()))) {
-        halved = {true, true, true};
+      if (now.need > 1.0) {
+        // A sliver keeps its shape with every side halved; with some of
+        // them it may come back again and again. Over a border of the
+        // reference even triangles tell the area past it best.
+        if (border || sliver(t, *std::max_element(lengths.begin(), lengths.end()))) {
+          now.halved = {true, true, true};
+        }
+        now.cost = 3 * static_cast<std::size_t>(std::count(now.halved.begin(), now.halved.end(), true));
       }
-      if (split && !last) {
-        divide(t, mid, halved, next);
+      m_judged.push_back(now);
+    }
+  }
+
+  // Halves those chosen; the others are kept.
+  void divide(SurfaceDeviation& out) {
+    m_pending.clear();
+    for (const Judged& now : m_judged) {
+      if (now.split) {
+        divide(now.corners, now.middles, now.halved, m_pending);
         continue;
       }
-      if (split) {
-        out.complete = false;
-      }
-      out.resolved = std::max(out.resolved, apart);
-      keep(t, mid, out);
+      out.complete = out.complete && !(now.need > 1.0);
+      out.resolved = std::max(out.resolved, now.apart);
+      keep(now.corners, now.middles, out);
     }
-    m_pending = std::move(next);
+    m_judged.clear();
   }
 
 private:
@@ -294,6 +322,7 @@ private:
   const detail::NearestOnFaces& m_reference;
   std::vector<Sample> m_samples;
   std::vector<std::array<int, 3>> m_pending;
+  std::vector<Judged> m_judged;
   std::vector<std::array<int, 3>> m_kept;
   std::map<std::pair<int, int>, int> m_middles;
   std::map<std::pair<int, int>, std::vector<int>> m_rows;
@@ -523,6 +552,12 @@ SurfaceDeviation surface_deviation(const Shape& body, const std::vector<int>& fa
   out.spacing = options.spacing > 0.0 ? options.spacing : kSpacingShare * extent;
   const std::vector<detail::MeshedFace> meshed =
       detail::meshed_faces(body, faces, TopLoc_Location(), kStartShare * extent, kStartAngle);
+  for (int f = 0; f < reference.face_count(); ++f) {
+    TopLoc_Location location;
+    if (BRep_Tool::Surface(reference.face(f), location).IsNull()) {
+      throw std::invalid_argument("the faces of a mesh body have no surfaces and cannot be measured against");
+    }
+  }
   const detail::NearestOnFaces nearest(reference, reference_faces, TopLoc_Location(placement));
   std::vector<FaceSamples> sampled;
   sampled.reserve(meshed.size());
@@ -530,25 +565,37 @@ SurfaceDeviation surface_deviation(const Shape& body, const std::vector<int>& fa
     throw_if_cancelled();
     sampled.emplace_back(face, nearest, out.spacing);
   }
-  // The points there would be after another round, its triangles halved and
-  // measured: the middles of the three sides within each and of the six
-  // halves of its own sides, those shared with a neighbour.
-  const auto next_total = [&sampled] {
-    std::size_t count = 0;
-    for (const FaceSamples& face : sampled) {
-      count += face.samples().size() + 6 * face.pending();
-    }
-    return count;
-  };
-  // Round by round over every face, so that where the points run out all
-  // faces are measured alike.
+  // Round by round over every face. Where the points run out, those that
+  // are farthest from what is asked get the rest.
   const std::size_t most = static_cast<std::size_t>(std::max(options.max_points, 1));
-  bool last = false;
   while (std::any_of(sampled.begin(), sampled.end(), [](const FaceSamples& f) { return !f.done(); })) {
-    last = last || next_total() > most;
+    std::vector<FaceSamples::Judged*> wanted;
+    std::size_t count = 0;
+    std::size_t cost = 0;
     for (FaceSamples& face : sampled) {
       throw_if_cancelled();
-      face.refine(out.spacing, options.accuracy, last, out);
+      face.judge(out.spacing, options.accuracy);
+      count += face.samples().size();
+      for (FaceSamples::Judged& now : face.judged()) {
+        if (now.need > 1.0) {
+          wanted.push_back(&now);
+          cost += now.cost;
+        }
+      }
+    }
+    if (count + cost > most) {
+      std::stable_sort(wanted.begin(), wanted.end(),
+                       [](const FaceSamples::Judged* a, const FaceSamples::Judged* b) { return a->need > b->need; });
+    }
+    for (FaceSamples::Judged* now : wanted) {
+      if (count + now->cost > most) {
+        break;
+      }
+      count += now->cost;
+      now->split = true;
+    }
+    for (FaceSamples& face : sampled) {
+      face.divide(out);
     }
   }
   if (out.area > 0.0) {
