@@ -4052,7 +4052,7 @@ Built highlightDefinition(const CommandState& state) {
     return Built::failure(QObject::tr("Light Lines: from 1 to 100."), QStringLiteral("count"));
   }
   settings.count = static_cast<int>(std::lround(count));
-  settings.angle = state.value(QStringLiteral("angle"));
+  settings.angle = std::round(qRadiansToDegrees(state.value(QStringLiteral("angle"))) * 1e9) / 1e9;
   if (!automaticLength(state, "spacing", settings.spacing)) {
     return Built::failure(QObject::tr("Spacing: 0 or more."), QStringLiteral("spacing"));
   }

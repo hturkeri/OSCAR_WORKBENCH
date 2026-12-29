@@ -55,6 +55,9 @@ for type in zebra curvature isocurve environment; do
   grep -q "\"type\": \"$type\"" "$file" || ui_fail "no $type analysis in the saved file"
 done
 echo "ok   the four analyses are in the saved file"
+# The angle is kept in degrees, also after the analysis was opened and kept again.
+grep -q '"angle": 30\(\.0\)\?[,}]\?$' "$file" || ui_fail "Highlight Lines' 30 degrees are not in the saved file"
+echo "ok   Highlight Lines keeps its angle"
 for picture in surface-zebra.png surface-curvature.png surface-isocurves.png surface-environment.png; do
   [ -s "$work/$picture" ] || ui_fail "no picture $picture"
 done
