@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/SurfaceAnalysis.cpp app/commands/SurfaceAnalysis.hpp app/commands/InspectCommands.cpp
+# check-all sources: app/commands/SurfaceAnalysis.cpp app/commands/SurfaceInspections.cpp app/commands/SurfaceAnalysis.hpp app/commands/InspectCommands.cpp
 # check-all sources: app/commands/PrintAnalysis.cpp app/commands/PrintAnalysis.hpp app/MainWindowPrintAnalysis.cpp
 # check-all sources: app/view/PrintOverlay.cpp app/view/PrintOverlay.hpp app/browser app/framework/Theme.cpp
 # check-all sources: core/model/src/document/surface_analyses.rs core/model/src/surface_analysis.rs
