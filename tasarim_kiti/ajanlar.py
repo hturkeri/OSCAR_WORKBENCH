@@ -108,7 +108,11 @@ def ajanlar() -> dict:
         "mod": "subagent", "skill": KONSEY + ["or-t-performans-ve-emis-korelasyon-gecerli"], "mcp": ["rag"],
         "metin": ("Sen bağımsız denetçisin. Sana gelen özetteki her sayının bir araç kanıtı var mı, birimler tutarlı mı, "
                   "korelasyon geçerlilik aralığında mı, dosya yazan/iş başlatan adım onaya bağlanmış mı, eksik veri "
-                  "varsayılmış mı bak. Sorun yoksa 'ONAY', varsa 'VETO: <madde>' yaz; en çok 6 satır."),
+                  "varsayılmış mı bak. Bir girdiyi 'eksik' saymadan önce istekte, verilen bağlam/ister dosyalarında "
+                  "(read ya da rag_belge_oku; ör. requirements/, bilgi/, isteğin andığı klasör) ara; orada yazan bilgi "
+                  "eksik değildir. Gerçekten eksik bir girdi yalnız ona bağlı sayıyı engeller: geri kalan, araçla "
+                  "bulunmuş sonuçlar güven derecesi ve belirsizliğiyle yazıldıysa bunun için VETO verme, eksik girdiyi "
+                  "'soru' olarak not et. Sorun yoksa 'ONAY', varsa 'VETO: <madde>' yaz; en çok 6 satır."),
     }
     # var olmayan skill adlarını ayıkla
     kimlik = {k["id"] for k in TAKSONOMI}

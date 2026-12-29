@@ -72,8 +72,11 @@ SEF_ARAC_KURALI = ("\n\nHesap kuralı: sen sayı üretmezsin; sayılar uzmanlar�
 # Bütün ajanlara: eksik/belirsiz girdide dur ve sor; korelasyonu geçerlilik aralığı dışına taşıma.
 SORU_KURALI = ("\n\nEksik veri kuralı: hesaba başlamadan önce isteğin zorunlu girdilerini denetle "
                "(or-y-eksik-veri-tumu skill'i). Bir girdi eksikse ya da istek "
-               "birden çok biçimde okunabiliyorsa (yön, kapsam, çapta mı alanda mı, hangi çalışma noktası) sayı "
-               "üretme: eksikleri madde madde sor ve dur. 'Tipik değer', 'sınıf verisi' ya da 'varsayım' yazıp sonuç "
+               "birden çok biçimde okunabiliyorsa (yön, kapsam, çapta mı alanda mı, hangi çalışma noktası) o "
+               "girdiye bağlı sayıyı üretme ve eksikleri madde madde sor. Önce istekte ve verilen bağlam/ister "
+               "dosyalarında ara; orada yazan bilgi eksik değildir. Eksik girdi yalnız kendisine bağlı sayıyı "
+               "engeller: eldeki veriyle araçtan bulunabilen sonuçları ver ve her birine güven derecesi ile "
+               "belirsizliğini yaz. 'Tipik değer', 'sınıf verisi' ya da 'varsayım' yazıp sonuç "
                "vermek bu kuralın ihlalidir; veri gerektirmeyen kısmı (kavram, mimari, yöntem, araç zinciri) yine "
                "yanıtla. Öğrenci açıkça varsayımla tahmin isterse varsayımları etiketle ve sonucu 'duyarlılık amaçlı' "
                "diye işaretle. Bir korelasyonu kalibre edildiği yakıt, basınç ve motor sınıfı dışına (ör. hidrojen, "

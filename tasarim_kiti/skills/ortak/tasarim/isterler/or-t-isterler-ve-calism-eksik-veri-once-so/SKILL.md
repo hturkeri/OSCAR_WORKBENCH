@@ -8,7 +8,7 @@ description: "İsterler ve çalışma noktaları: Eksik veri: önce sor, sonra h
 Mimari: ortak · Grup: tasarim / isterler. Aynı konunun diğer parçaları: `or-t-isterler-ve-calism-amac`, `or-t-isterler-ve-calism-girdiler-si`, `or-t-isterler-ve-calism-adimlar`, `or-t-isterler-ve-calism-hangi-sayi-hangi-a`, `or-t-isterler-ve-calism-denetimler`, `or-t-isterler-ve-calism-sik-yapilan-hatala`, `or-t-isterler-ve-calism-fiziksel-yon-hatir`, `or-t-isterler-ve-calism-ornek-yer-tutucu-s`.
 
 Hesaba başlamadan önce isteğin türüne göre zorunlu girdileri denetle. Biri eksikse **sayı üretme**: eksikleri
-madde madde listele, her birinin neden gerektiğini bir cümleyle söyle ve dur. "Tipik değer", "sınıf verisi",
+madde madde listele, her birinin neden gerektiğini bir cümleyle söyle; o girdiye bağlı sayıyı verme. Önce istekte ve verilen bağlam/ister dosyalarında ara: orada yazan bilgi eksik değildir. Eksik girdi yalnız kendisine bağlı sayıyı engeller; eldeki veriyle araçtan bulunabilen sonuçları güven derecesi ve belirsizliğiyle yine ver. "Tipik değer", "sınıf verisi",
 "varsayım" yazıp A_ref, boy, çap, sıcaklık, debi gibi sonuç vermek bu kuralın ihlalidir. Öğrenci açıkça
 "varsayımla tahmin et" derse varsayımları `_varsayimlar`'a yaz, sonucu "duyarlılık amaçlı, doğrulanmalı" diye etiketle.
 

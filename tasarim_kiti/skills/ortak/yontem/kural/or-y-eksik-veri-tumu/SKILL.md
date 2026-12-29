@@ -8,7 +8,7 @@ description: "Eksik veri: önce sor, sonra hesapla: Tümü. Hesaptan önce iste�
 Mimari: ortak · Grup: yontem / kural. Aynı konunun diğer parçaları: .
 
 Hesaba başlamadan önce isteğin türüne göre zorunlu girdileri denetle. Biri eksikse **sayı üretme**: eksikleri
-madde madde listele, her birinin neden gerektiğini bir cümleyle söyle ve dur. "Tipik değer", "sınıf verisi",
+madde madde listele, her birinin neden gerektiğini bir cümleyle söyle; o girdiye bağlı sayıyı verme. Önce istekte ve verilen bağlam/ister dosyalarında ara: orada yazan bilgi eksik değildir. Eksik girdi yalnız kendisine bağlı sayıyı engeller; eldeki veriyle araçtan bulunabilen sonuçları güven derecesi ve belirsizliğiyle yine ver. "Tipik değer", "sınıf verisi",
 "varsayım" yazıp A_ref, boy, çap, sıcaklık, debi gibi sonuç vermek bu kuralın ihlalidir. Öğrenci açıkça
 "varsayımla tahmin et" derse varsayımları `_varsayimlar`'a yaz, sonucu "duyarlılık amaçlı, doğrulanmalı" diye etiketle.
 

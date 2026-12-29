@@ -116,9 +116,19 @@ def pattern_factor(L_bolu_D: float, dPL_bolu_qref: float, A: float | None = None
 
 def yanma_odasi_tasarla(m_hava_kg_s: float, P3_Pa: float, T3_K: float, T4_K: float, dP34_P3: float = 0.055,
                         liner_malzemesi: str = "Haynes230", sogutma: str = "effusion"):
-    """Örnek turbofan isterlerinin tasarım noktası değiştirilerek uçtan uca 1D annular tasarım."""
-    req = json.loads(ORNEK_ISTER.read_text(encoding="utf-8"))
-    req = copy.deepcopy(req)
+    """Örnek turbofan isterlerinin tasarım noktası değiştirilerek uçtan uca 1D annular tasarım. Zarf yarıçap/boy
+    değerleri ve tasarım dışı debiler örnek isterin debisine göre sqrt(m/m_ref) ile ölçeklenir (varsayım, çıktıda);
+    ölçeklenmezse küçük motorda turbofan zarfı ve tasarım dışı noktaları A_ref'i on kat büyütür."""
+    req = copy.deepcopy(json.loads(ORNEK_ISTER.read_text(encoding="utf-8")))
+    m_ref = req["design_point"]["m_air_kg_s"]
+    olcek = math.sqrt(m_hava_kg_s / m_ref)
+    z = req["envelope"]
+    for k in ("compressor_exit", "turbine_inlet"):
+        z[k] = {a: v * olcek for a, v in z[k].items()}
+    for k in ("r_casing_outer_max_m", "r_casing_inner_min_m", "length_max_m"):
+        z[k] *= olcek
+    for od in req.get("off_design_points", []):
+        od["m_air_kg_s"] *= m_hava_kg_s / m_ref
     dp = req["design_point"]
     dp.update({"m_air_kg_s": m_hava_kg_s, "P3_Pa": P3_Pa, "T3_K": T3_K, "T4_K": T4_K, "dP34_over_P3": dP34_P3})
     req["materials"]["liner"] = liner_malzemesi
@@ -127,7 +137,7 @@ def yanma_odasi_tasarla(m_hava_kg_s: float, P3_Pa: float, T3_K: float, T4_K: flo
     b, h, w = d["boyutlar"], d["hava_dagilimi"], d["duvar"]
     return {
         "FAR": _yuvarla(d["tasarim_noktasi"]["FAR"]),
-        "A_ref_m2": _yuvarla(b["A_ref"]), "D_ref_m": _yuvarla(b["D_ref"]),
+        "A_ref_m2": _yuvarla(b["A_ref"]), "A_ref_yoneten": b.get("A_ref_yoneten"), "D_ref_m": _yuvarla(b["D_ref"]),
         "H_liner_m": _yuvarla(b["H_liner"]), "L_liner_m": _yuvarla(b["L_liner"]),
         "theta": _yuvarla(b["theta"]), "pattern_factor": _yuvarla(b["pattern_factor"]),
         "dPL_P3": _yuvarla(b["dPL_P3"]),
@@ -138,6 +148,9 @@ def yanma_odasi_tasarla(m_hava_kg_s: float, P3_Pa: float, T3_K: float, T4_K: flo
         "kontrol_sayisi": d["ozet"]["kontrol_sayisi"],
         "basarisiz_kontroller": [c if isinstance(c, str) else c.get("ad") for c in d["ozet"]["basarisiz"]],
         "uyarilar": d["ozet"]["uyarilar"], "kontrol_ayrinti": _kontrol_ayrinti(d),
+        "varsayimlar": [f"zarf ve tasarım dışı debiler örnek turbofan isterinden sqrt(m/{m_ref:g}) = {olcek:.4g} "
+                        "ile ölçeklendi", "yakıt Jet-A; hava dağılımı, soğutma ve PF sabitleri örnek isterden",
+                        "mevcut AeroJET-CC-R02 geometrisi için bu araç değil aerojet_ister_analiz kullanılır"],
     }
 
 
@@ -258,7 +271,13 @@ def delik_alanlari(model: str = "R02", x_birincil_mm: float = 40.5, x_ikincil_mm
             roller[rol] += alan
         satir.append({"ad": r["ad"], "x_mm": r["x_mm"], "d_mm": r["d_mm"], "N": r["N"], "rol": rol,
                       "alan_mm2": round(alan, 2), "toplama_dahil": dahil})
+    haric = sum(r["alan_mm2"] for r in satir if r["toplama_dahil"] and not
+                any(n.startswith(r["ad"] + " deseni") for n in notlar))
+    if bastirilmis_dahil and haric != round(toplam, 2):
+        notlar.insert(0, f"UYARI: bastırılmış desenler toplama katıldı; model bu delikleri içermiyor. Modeldeki "
+                         f"(bastırılmış hariç) toplam {haric:.2f} mm²; geometri için o değeri kullan.")
     return {"model": y.name, "siralar": satir, "toplam_alan_mm2": round(toplam, 2),
+            "toplam_bastirilmis_haric_mm2": round(haric, 2),
             "sektor_basina_mm2": round(toplam / n_sektor, 2),
             "rol_alanlari_mm2": {k: round(v, 2) for k, v in roller.items()},
             "rol_paylari": {k: round(v / toplam, 4) for k, v in roller.items()} if toplam else {},

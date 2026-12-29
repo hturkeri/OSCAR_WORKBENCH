@@ -117,6 +117,13 @@ class Ajanlar(unittest.TestCase):
         self.assertEqual(etki["yanma-hesap_aerojet_revizyon"], "ask")
         self.assertEqual(etki["shell"], "deny")
 
+    def test_denetci_baglama_bakmadan_eksik_demez(self):
+        """Luna turu: denetçi bağlamda yazan enjektör sayısını 'eksik' sayıp veto etti."""
+        m = self.kur.AJANLAR["denetci"]["metin"]
+        self.assertIn("bağlam/ister", m)
+        self.assertIn("yalnız ona bağlı sayıyı engeller", m)
+        self.assertIn("Eksik girdi yalnız kendisine bağlı sayıyı", self.kur.SORU_KURALI)
+
     def test_lider_araci_yok_diye_durmaz(self):
         """3. denemede lider, tüm ajanlara eklenen 'araç listende yoksa DUR' kuralı yüzünden devretmedi."""
         with tempfile.TemporaryDirectory() as t:

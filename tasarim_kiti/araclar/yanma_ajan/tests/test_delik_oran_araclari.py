@@ -22,7 +22,17 @@ class DelikOranAraclari(unittest.TestCase):
         self.assertTrue(any("IL6" in n for n in r["notlar"]))
 
     def test_r02_il4_dahil(self):
-        self.assertAlmostEqual(A.delik_alanlari("R02", bastirilmis_dahil=True)["toplam_alan_mm2"], 2506.74, delta=0.5)
+        r = A.delik_alanlari("R02", bastirilmis_dahil=True)
+        self.assertAlmostEqual(r["toplam_alan_mm2"], 2506.74, delta=0.5)
+        self.assertAlmostEqual(r["toplam_bastirilmis_haric_mm2"], 2181.02, delta=0.5)
+        self.assertTrue(r["notlar"][0].startswith("UYARI"))
+
+    def test_yanma_odasi_kucuk_debide_olceklenir(self):
+        """Luna turu: 0,4 kg/s'de A_ref 0,224 m² çıkıyordu (turbofan zarfı ve tasarım dışı debiler ölçeklenmiyordu)."""
+        r = A.yanma_odasi_tasarla(0.4, 350000, 460, 1050)
+        self.assertLess(r["A_ref_m2"], 0.03)
+        self.assertGreater(r["A_ref_m2"], A.referans_alani(0.4, 460, 350000, 0.055, 20)["A_ref_m2"] * 0.9)
+        self.assertTrue(any("ölçeklendi" in v for v in r["varsayimlar"]))
 
     def test_esdeger_cap_ve_kopru(self):
         r = A.delik_esdeger(64, 2.8, 60, 68)
