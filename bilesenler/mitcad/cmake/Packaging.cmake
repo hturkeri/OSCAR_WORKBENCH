@@ -180,7 +180,7 @@ set(CPACK_NSIS_DEFINES "!include '${mitcad_nsis_filetype}'")
 # A thumbnail handler Explorer still holds is moved aside before the files
 # are put in place (mitcad#1695, filetype.nsh).
 set(CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS "!insertmacro MitcadThumbnailsMoveAside")
-set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "!insertmacro MitcadFileTypeRegister")
+set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "!insertmacro MitcadFileTypeRegister\n  !insertmacro MitcadUpdateCheckOff")
 set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS "!insertmacro MitcadFileTypeUnregister")
 
 include(CPack)

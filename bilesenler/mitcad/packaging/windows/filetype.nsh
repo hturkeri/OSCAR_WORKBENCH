@@ -161,3 +161,20 @@
 !macro MitcadLinkSchemeUnregister
   DeleteRegKey SHCTX "Software\Classes\mitcad"
 !macroend
+
+; MiHAD copy: the automatic update check is off by default. It asks the
+; upstream project's releases, which lack this copy's changes, so accepting
+; an offer would replace this build with one that has none of them. The
+; value is the user's own setting (Preferences, Updates;
+; app/update/UpdateSettings.cpp), always under HKCU, and one the user has
+; already is left as it is.
+!macro MitcadUpdateCheckOff
+  Push $0
+  ClearErrors
+  ReadRegStr $0 HKCU "Software\Mitcad\Mitcad\updates" "automatic"
+  ${If} ${Errors}
+    WriteRegStr HKCU "Software\Mitcad\Mitcad\updates" "automatic" "false"
+  ${EndIf}
+  ClearErrors
+  Pop $0
+!macroend

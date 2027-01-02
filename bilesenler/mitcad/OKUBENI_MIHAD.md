@@ -117,6 +117,13 @@ Kod: `app/view/Navigation.hpp` (`LeftOrbit`, `leftOrbitByDefault`), `app/OcctVie
 `app/view/ViewController.cpp`. Test: `app/tests/NavigationTests.hpp`. Upstream UI betikleri düz sol sürüklemeyle
 pencere seçimi yaptığı için `MITCAD_TEST_INPUT` altında varsayılan eskisi gibi kalır.
 
+### 7. Kurulum exe'si
+
+Kurulum exe'si (`cmake/Packaging.cmake`, `packaging/windows`) varsayılan olarak yalnız geçerli kullanıcıya,
+`%LOCALAPPDATA%\Programs\Mitcad` klasörüne kurar ve yönetici izni istemez. Upstream'den farkı: açılıştaki
+güncelleme denetimi kapalı başlar (`MitcadUpdateCheckOff`), çünkü denetim upstream sürümünü önerir ve o sürümde bu
+dosyadaki eklemeler yoktur. Kullanıcının var olan ayarına dokunmaz; Preferences > Updates'ten açılabilir.
+
 ## Workbench ve polyMesher
 
 Workbench **Geometri (MitCad)** hücresinde çift tık MitCad'i hücrenin `geometri.mitcad` belgesiyle açar. Workbench
