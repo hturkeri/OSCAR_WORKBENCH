@@ -1,0 +1,251 @@
+# MitCad'in (bilesenler/mitcad, MiHAD ekleriyle) Windows derlemesi. Ust akistaki kurulumun
+# (tools/dev-env/setup-windows.ps1) CI karsiligi: vcpkg (sabit commit, OCCT 8.0.1 yamali port), Qt 6.12.0
+# (aqtinstall), Cycles + OIDN (build-cycles.ps1, yalniz CPU), Rust 1.99. Tarayici bileseni (CEF) kapali.
+#   1) bagimliliklar, bagimliliklar2: vcpkg kutuphaneleri + Cycles. Adim sure sinirinda durursa ikinci is
+#      onbellekten devam eder.
+#   2) derle: MitCad (RelWithDebInfo), kisa sinama; mitcad_windows (tasinabilir klasor) ve mitcad_kurulum
+#      (NSIS kurulum exe'si) calismanin ciktilaridir. Release olusturmaz.
+# Disk: C: yalniz ~30 GB bos; vcpkg, Cycles, Qt ve derleme D: uzerinde.
+# Tetik: bu dosyaya ya da bilesenler/mitcad/MITCAD_DERLE isaretine dokunan itmeler ve elle calistirma.
+name: MitCad Windows
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/mitcad-windows.yml"
+      - "bilesenler/mitcad/MITCAD_DERLE"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mitcad-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VCPKG_COMMIT: 3aea538b2bb21a586502c67b00eb474fdd2e3098
+  QT_VERSION: 6.12.0
+  AQT_SPEC: "aqtinstall @ git+https://github.com/miurahr/aqtinstall@076e1659807d0b362a3ed684d54c2e9c775eb9c7"
+  VCPKG_ROOT: D:\dev\vcpkg
+  VCPKG_BINARY_SOURCES: clear;files,C:\dev\vcb,readwrite
+  MITCAD_RENDER_DEPS: D:\dev\rd
+  MITCAD_RENDER_JOBS: "4"
+  VCPKG_MAX_CONCURRENCY: "4"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  bagimliliklar:
+    runs-on: windows-latest
+    timeout-minutes: 340
+    outputs:
+      anahtar: ${{ steps.anahtar.outputs.k }}
+    steps: &adimlar
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            bilesenler/mitcad/vcpkg.json
+            bilesenler/mitcad/third_party/vcpkg-ports
+            bilesenler/mitcad/tools/dev-env
+            bilesenler/mitcad/triplets
+            bilesenler/mitcad/rust-toolchain.toml
+            bilesenler/mitcad/CMakePresets.json
+          sparse-checkout-cone-mode: false
+
+      - name: Onbellek anahtari
+        id: anahtar
+        shell: bash
+        run: |
+          echo "k=${{ hashFiles('bilesenler/mitcad/vcpkg.json', 'bilesenler/mitcad/third_party/vcpkg-ports/**', 'bilesenler/mitcad/tools/dev-env/build-cycles.ps1', 'bilesenler/mitcad/tools/dev-env/versions.sh') }}" >> "$GITHUB_OUTPUT"
+          df -h /c /d || true
+
+      - name: Render onbellegi (Cycles + vcpkg kurulu kutuphaneler)
+        id: rd
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            D:\dev\rd\install
+            D:\dev\rd\vcpkg_installed
+          key: mitcad-rd-${{ steps.anahtar.outputs.k }}
+
+      - name: vcpkg ikili onbellegi
+        if: steps.rd.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\dev\vcb
+          key: mitcad-vcb-${{ steps.anahtar.outputs.k }}-${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}
+          restore-keys: |
+            mitcad-vcb-${{ steps.anahtar.outputs.k }}-
+            mitcad-vcb-
+
+      - name: vcpkg (sabit commit)
+        if: steps.rd.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\dev\vcb | Out-Null
+          git clone --quiet https://github.com/microsoft/vcpkg $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT checkout --quiet $env:VCPKG_COMMIT
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Cycles + OIDN + manifest kutuphaneleri (build-cycles.ps1, CUDA'siz)
+        timeout-minutes: 300
+        if: steps.rd.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          choco install ninja -y --no-progress >nul
+          call bilesenler\mitcad\tools\dev-env\msvc.cmd powershell -NoProfile -ExecutionPolicy Bypass -File bilesenler\mitcad\tools\dev-env\build-cycles.ps1 -Prefix D:\dev\rd
+
+      - name: vcpkg gunlukleri (hata olursa)
+        if: failure()
+        shell: bash
+        run: |
+          ls /d/dev/rd || true
+          tail -80 /d/dev/rd/vcpkg.log 2>/dev/null || true
+          for f in $(ls /d/dev/vcpkg/buildtrees/*/*-err.log /d/dev/vcpkg/buildtrees/*/*-out.log 2>/dev/null | head -20); do echo "== $f"; tail -40 "$f"; done
+
+      - name: vcpkg ikili onbellegini kaydet (zaman asiminda da)
+        if: always() && steps.rd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\dev\vcb
+          key: mitcad-vcb-${{ steps.anahtar.outputs.k }}-${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}
+
+      - name: Render onbellegini kaydet
+        if: success() && steps.rd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            D:\dev\rd\install
+            D:\dev\rd\vcpkg_installed
+          key: mitcad-rd-${{ steps.anahtar.outputs.k }}
+
+  bagimliliklar2:
+    needs: bagimliliklar
+    if: ${{ always() && needs.bagimliliklar.result != 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 340
+    outputs:
+      anahtar: ${{ steps.anahtar.outputs.k }}
+    steps: *adimlar
+
+  derle:
+    needs: [bagimliliklar, bagimliliklar2]
+    if: ${{ always() && (needs.bagimliliklar.result == 'success' || needs.bagimliliklar2.result == 'success') }}
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      ANAHTAR: ${{ needs.bagimliliklar.outputs.anahtar || needs.bagimliliklar2.outputs.anahtar }}
+    steps:
+      # mitcad.exe'nin baglanmasi 11 GB, mitcad_model'in derlenmesi 7 GB bellek ister.
+      - name: Takas dosyasi (D:, 24 GB)
+        uses: al-cheb/configure-pagefile-action@v1.5
+        with:
+          minimum-size: 8GB
+          maximum-size: 24GB
+          disk-root: "D:"
+
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout: bilesenler/mitcad
+
+      - name: Render onbellegi
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            D:\dev\rd\install
+            D:\dev\rd\vcpkg_installed
+          key: mitcad-rd-${{ env.ANAHTAR }}
+          fail-on-cache-miss: true
+
+      - name: vcpkg ikili onbellegi
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\dev\vcb
+          key: mitcad-vcb-${{ env.ANAHTAR }}-x
+          restore-keys: |
+            mitcad-vcb-${{ env.ANAHTAR }}-
+
+      - name: Qt onbellegi
+        id: qt
+        uses: actions/cache@v4
+        with:
+          path: D:\dev\Qt
+          key: mitcad-qt-${{ env.QT_VERSION }}-msvc2022_64-pdf-img
+
+      - name: vcpkg, Qt, Rust, Ninja
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\dev\vcb | Out-Null
+          git clone --quiet https://github.com/microsoft/vcpkg $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT checkout --quiet $env:VCPKG_COMMIT
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          if (-not (Test-Path "D:\dev\Qt\$env:QT_VERSION\msvc2022_64\bin\qmake.exe")) {
+            python -m venv D:\dev\aqt
+            D:\dev\aqt\Scripts\pip.exe install --quiet $env:AQT_SPEC
+            Push-Location $env:TEMP
+            D:\dev\aqt\Scripts\aqt.exe install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -m qtimageformats qtpdf -O D:\dev\Qt
+            if ($LASTEXITCODE -ne 0) { throw "aqt failed" }
+            Pop-Location
+          }
+          choco install ninja -y --no-progress | Out-Null
+          $tc = Get-Content bilesenler\mitcad\rust-toolchain.toml
+          $ch = ($tc | Select-String '^channel *= *"(.*)"').Matches[0].Groups[1].Value
+          rustup toolchain install $ch --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup failed" }
+          "QT_ROOT_DIR=D:\dev\Qt\$env:QT_VERSION\msvc2022_64" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Yapilandir
+        shell: cmd
+        working-directory: bilesenler/mitcad
+        run: |
+          call tools\dev-env\msvc.cmd cmake --preset windows-release -B D:\dev\b -DBUILD_TESTING=OFF -DMITCAD_BROWSER_COMPONENT=OFF -DMITCAD_COMPILER_CACHE=OFF -DMITCAD_RENDER_DEPS=D:\dev\rd
+
+      - name: Derle
+        shell: cmd
+        working-directory: bilesenler/mitcad
+        run: |
+          call tools\dev-env\msvc.cmd cmake --build D:\dev\b -j 4
+
+      - name: vcpkg gunlukleri (hata olursa)
+        if: failure()
+        shell: bash
+        run: |
+          for f in $(ls /d/dev/vcpkg/buildtrees/*/*-err.log 2>/dev/null | head -20); do echo "== $f"; tail -40 "$f"; done
+
+      - name: Tasinabilir klasor (cmake --install) ve duman testi
+        shell: cmd
+        working-directory: bilesenler/mitcad
+        run: |
+          call tools\dev-env\msvc.cmd cmake --install D:\dev\b --prefix D:\dev\dist
+          dir D:\dev\dist\bin\*.exe
+          D:\dev\dist\bin\mitcad-cli.exe --version
+
+      - name: Kisa sinama (MiHAD eklerinin betikleri, yeni mitcad-cli ile)
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          for t in network_borders refit_surface surface_g3 section_surface face_blend loft_chain_ends; do
+            echo "== $t"; /d/dev/dist/bin/mitcad-cli.exe run "$GITHUB_WORKSPACE/bilesenler/mitcad/tools/cli/tests/$t.json" > "$RUNNER_TEMP/$t.log" 2>&1 \
+              || { tail -20 "$RUNNER_TEMP/$t.log"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mitcad_windows
+          path: D:\dev\dist
+          retention-days: 7
+
+      - name: Kurulum exe'si (NSIS)
+        shell: cmd
+        run: |
+          where makensis || choco install nsis -y --no-progress
+          set "PATH=%PATH%;C:\Program Files (x86)\NSIS"
+          cd /d D:\dev\b && cpack --config CPackConfig.cmake -G NSIS -C RelWithDebInfo -B D:\dev\kurulum
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mitcad_kurulum
+          path: D:\dev\kurulum\*.exe
+          retention-days: 7
