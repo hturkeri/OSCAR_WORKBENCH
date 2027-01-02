@@ -133,6 +133,7 @@ struct BrowserNode {
     // names the set: it links to the item and leaves it in place.
     SelectionSets,
     SelectionSet,
+    Face, // A selection set member on a body (uid) in its occurrence.
     // Point clouds (mitcad#2240): the root's Point Clouds folder and its
     // rows (uid: the name), each with its light bulb.
     PointClouds,
@@ -296,6 +297,8 @@ struct BrowserNode {
   // (clicks, menu), but Find in Browser, owner marks, drags and folders
   // never take it for that row.
   QString selectionSet;
+  QString face;         // Face member: the stored topological name.
+  QString resolvedFace; // Its unique current face, empty when inactive.
   // A body's, sketch's or construction feature's row in a construction set
   // (mitcad#2514): the set's name; empty when the item is in none. The row
   // is the item's own row, listed under its set; a set's row: whether it is

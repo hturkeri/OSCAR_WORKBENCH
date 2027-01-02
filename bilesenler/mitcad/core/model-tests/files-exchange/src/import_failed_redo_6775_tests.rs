@@ -90,6 +90,7 @@ fn body(name: &str, history: &str) -> ImportBody<MockShape> {
         color: None,
         shape: MockShape::imported(history, 6),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }
 }
 

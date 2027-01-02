@@ -506,6 +506,13 @@ pub(super) fn links_of(def: &FeatureDef) -> Links {
         D::CompositeCurve(_) => Links::None,
         // Print Regions' body is its component's (mitcad#3837).
         D::PrintRegions(_) => Links::None,
+        // Edit Surface's and Refit Surface's body is their component's.
+        D::EditSurface(_) | D::RefitSurface(_) => Links::None,
+        // Variable Offset's body and Section Surface's sketches and bodies
+        // are their component's.
+        D::VariableOffset(_) | D::SectionSurface(_) => Links::None,
+        // So are Face Blend's and Deform Body's.
+        D::FaceBlend(_) | D::DeformBody(_) => Links::None,
         // A Curve Through Points' points and supports are its component's
         // (mitcad#4130).
         D::CurveThroughPoints(_) => Links::None,

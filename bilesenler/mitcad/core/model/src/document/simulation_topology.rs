@@ -239,6 +239,7 @@ impl<K: Kernel> Document<K> {
                 color: None,
                 shape: mesh,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         };
         // Vertices welded within a thousandth of a voxel.

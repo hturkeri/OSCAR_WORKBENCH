@@ -216,6 +216,7 @@ mod tests {
                     color: None,
                     shape: MockShape::imported("mesh", 6),
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 }],
             );
             undo_a_step(&mut doc);

@@ -382,6 +382,7 @@ pub(super) fn block_and_mesh() -> (Document<crate::testing::MockKernel>, crate::
                 color: None,
                 shape: MockShape::imported("mesh", 1),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         })
         .unwrap();

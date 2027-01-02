@@ -49,10 +49,16 @@ pub(super) struct SurfaceQuery {
 }
 
 /// The definition of a query, without what the `analyses` query adds.
-fn definition(analysis: &Value) -> Result<AnalysisDef, ApiError> {
+pub(super) fn definition(analysis: &Value) -> Result<AnalysisDef, ApiError> {
     let mut def = analysis.clone();
     if let Some(fields) = def.as_object_mut() {
-        for key in ["name", "visible", "error", "stripe_direction"] {
+        for key in [
+            "name",
+            "visible",
+            "error",
+            "stripe_direction",
+            "resolved_direction",
+        ] {
             fields.remove(key);
         }
     }
@@ -60,7 +66,8 @@ fn definition(analysis: &Value) -> Result<AnalysisDef, ApiError> {
         serde_json::from_value(def).map_err(|e| ApiError(format!("the surface analysis: {e}")))?;
     if def.surface_inputs().is_none() {
         return Err(ApiError(
-            "the surface analysis must be a zebra, curvature, isocurve or environment analysis"
+            "the surface analysis must be a zebra, curvature, isocurve, environment, highlight, \
+             section curvature or surface deviation analysis"
                 .to_owned(),
         ));
     }
@@ -68,7 +75,7 @@ fn definition(analysis: &Value) -> Result<AnalysisDef, ApiError> {
 }
 
 /// Points or vectors as one flat list of numbers.
-fn flat3(points: &[[f64; 3]]) -> Vec<f64> {
+pub(super) fn flat3(points: &[[f64; 3]]) -> Vec<f64> {
     points.iter().flatten().copied().collect()
 }
 
@@ -82,10 +89,10 @@ pub(super) trait SurfaceOps<K: Kernel> {
 
 /// The bodies of the targets as Print Analysis takes them, with their
 /// faces.
-type Bodies<'a, S> = Vec<(PrintBody<'a, S>, Vec<FaceName>)>;
+pub(super) type Bodies<'a, S> = Vec<(PrintBody<'a, S>, Vec<FaceName>)>;
 
 /// The bodies of the targets, or why one is not there.
-fn surface_bodies<'a, K: Kernel>(
+pub(super) fn surface_bodies<'a, K: Kernel>(
     doc: &'a Document<K>,
     targets: &[SurfaceTarget],
 ) -> Result<Bodies<'a, K::Shape>, String> {
@@ -114,7 +121,7 @@ fn placed_samples<K: Kernel>(
 
 /// A body's result, from the cache or worked out by `work` and kept; the
 /// inner error is why it could not be worked out.
-fn surface_result<K: Kernel>(
+pub(super) fn surface_result<K: Kernel>(
     doc: &Document<K>,
     tag: &str,
     body: &PrintBody<'_, K::Shape>,
@@ -141,7 +148,12 @@ fn surface_result<K: Kernel>(
 
 /// A per-body answer with its uid and name, its geometry left out when it
 /// is not wanted.
-fn body_answer<S>(value: &Value, body: &PrintBody<'_, S>, geometry: bool, keys: &[&str]) -> Value {
+pub(super) fn body_answer<S>(
+    value: &Value,
+    body: &PrintBody<'_, S>,
+    geometry: bool,
+    keys: &[&str],
+) -> Value {
     let mut value = named(value, body);
     if !geometry && let Some(fields) = value.as_object_mut() {
         for key in keys {
@@ -401,7 +413,7 @@ impl<K: Kernel> SurfaceOps<K> for Document<K> {
                     "triangles": triangles,
                 }))
             }
-            _ => Err(ApiError("not a surface analysis".to_owned())),
+            _ => super::surface_inspection::answer(self, &def, &bodies, &tolerance, query.geometry),
         }
     }
 }

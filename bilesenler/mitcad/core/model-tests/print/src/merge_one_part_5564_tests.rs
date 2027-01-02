@@ -138,6 +138,7 @@ fn a_mesh_body_and_solids_the_union_cannot_take_go_in_as_they_are() {
         color: None,
         shape: MockShape::imported("mesh", 1),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     };
     let added = doc.add_base_feature(BaseInput::new(vec![mesh])).unwrap();
     let scan = added.bodies[0].uid;

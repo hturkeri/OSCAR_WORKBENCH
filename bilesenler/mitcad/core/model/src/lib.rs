@@ -258,9 +258,15 @@ mod surface_tests;
 // Surface modelling: surface bodies and their features (mitcad#455).
 pub use kernel::Unstitched;
 pub use mitcad_model_base::surface_modelling;
+// Edit Surface and Refit Surface: a face's control net.
+pub use mitcad_model_base::surface_poles;
+// Laws along chains and faces, Variable Offset and Section Surface.
+pub use mitcad_model_base::surface_laws;
+// Face Blend and Deform Body.
+pub use mitcad_model_base::{deform_body, face_blend};
 pub use surface_modelling::{
     BlendEnd, BlendSpec, BodyEdges, BoundaryCurve, BoundaryCurves, BoundarySpec, ExtendMode,
-    Fairing, OpeningEdges, RuledCorners, RuledMode, RuledSpec, TrimSpec, TrimTool,
+    Fairing, MatchEdges, OpeningEdges, RuledCorners, RuledMode, RuledSpec, TrimSpec, TrimTool,
 };
 // A network's outer curve meets a face (mitcad#4571).
 pub use surface_modelling::CurveFace;
@@ -506,6 +512,8 @@ pub use mitcad_model_leaves::parameter_groups;
 // Selection sets: named links to bodies, occurrences and features
 // (mitcad#2192).
 pub use document::{SelectionSet, SetMember};
+// The faces selection sets hold, as names of faces.
+pub use document::{NamedFaceMemberState, NamedFaceMemberStatus, NamedFaceState, NamedFaceStatus};
 // What an edit that changes a feature's operation takes along (mitcad#2185).
 pub use document::OperationFollow;
 // Why a body may not go to a print service (mitcad#2214).
@@ -676,6 +684,16 @@ pub use document::{
 // What the component that holds a joint's picks allows: a linked holder,
 // Flexible placements between it and the active component (mitcad#4005).
 pub use document::{FlexRoute, HolderReach, linked_owner};
+// Highlight Lines, Section Curvature and Surface Deviation: what the
+// kernel measures, the values worked out of it and the analyses kept in the
+// document.
+pub use mitcad_model_base::surface_inspection;
+pub mod surface_inspection_values;
+pub use document::{
+    DEFAULT_CURVATURE_SECTIONS, DEFAULT_LIGHTS, DEFAULT_SURFACE_TOLERANCE, HighlightAnalysis,
+    MAX_CURVATURE_SECTIONS, MAX_DEVIATION_BANDS, MAX_LIGHTS, SectionCurvatureAnalysis,
+    SurfaceDeviationAnalysis,
+};
 // Copy and Paste of bodies between designs (mitcad#4094).
 pub use document::{CopiedBodies, CopiedBody, CopiedFaceMaterial, PastedBodies};
 // Copy of components with their history for another design (mitcad#8101).

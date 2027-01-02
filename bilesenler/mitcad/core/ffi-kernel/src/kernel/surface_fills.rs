@@ -23,7 +23,19 @@ pub mod ffi {
         face: String,
     }
 
-    /// One end of a blend; `continuity` 0 G0, 1 G1, 2 G2.
+    /// Which part of the face a match moves
+    /// (`mitcad_model::surface_modelling::MatchEdges`): its chain's edges
+    /// and openings (none: the side nearest the target) and the parts of
+    /// the two chains, each a start and an end or empty.
+    struct MatchEdgesData {
+        edges: Vec<String>,
+        openings: Vec<ChainOpening>,
+        range: Vec<f64>,
+        target_range: Vec<f64>,
+        keep_unmet: bool,
+    }
+
+    /// One end of a blend; `continuity` 0 G0, 1 G1, 2 G2, 3 G3.
     struct BlendEndData {
         chain: ChainData,
         continuity: u8,
@@ -89,6 +101,7 @@ pub mod ffi {
             bodies: &ShapeList,
             target: &ChainData,
             continuity: u8,
+            edges: &MatchEdgesData,
         ) -> Result<SharedPtr<Shape>>;
         /// The B-spline faces (all when none) faired.
         fn fair_surface(
@@ -100,6 +113,9 @@ pub mod ffi {
             tolerance: f64,
         ) -> Result<SharedPtr<Shape>>;
     }
+
+    // Section Surface's chains (surface_laws.rs).
+    impl Vec<BoundaryData> {}
 }
 
 use mitcad_model::{BodyEdges, BoundaryCurve, PatchContinuity};
@@ -195,16 +211,31 @@ pub(crate) fn chain<S>(edges: &BodyEdges<'_, S>, body: usize) -> ffi::ChainData 
     ffi::ChainData {
         body,
         edges: edges.edges.iter().map(ToString::to_string).collect(),
-        openings: edges
-            .openings
-            .iter()
-            .map(|o| ffi::ChainOpening {
-                index: i32::try_from(o.index).unwrap_or(i32::MAX),
-                faces: o.faces.iter().map(ToString::to_string).collect(),
-                at: o.at.iter().flatten().copied().collect(),
-            })
-            .collect(),
+        openings: chain_openings(edges.openings),
         face: edges.face.map(ToString::to_string).unwrap_or_default(),
+    }
+}
+
+fn chain_openings(openings: &[mitcad_model::OpeningEdges<'_>]) -> Vec<ffi::ChainOpening> {
+    openings
+        .iter()
+        .map(|o| ffi::ChainOpening {
+            index: i32::try_from(o.index).unwrap_or(i32::MAX),
+            faces: o.faces.iter().map(ToString::to_string).collect(),
+            at: o.at.iter().flatten().copied().collect(),
+        })
+        .collect()
+}
+
+/// The bridge's form of the part of a face a match moves.
+pub(crate) fn match_edges(edges: &mitcad_model::MatchEdges<'_>) -> ffi::MatchEdgesData {
+    let range = |range: Option<[f64; 2]>| range.map(Vec::from).unwrap_or_default();
+    ffi::MatchEdgesData {
+        edges: edges.edges.iter().map(ToString::to_string).collect(),
+        openings: chain_openings(edges.openings),
+        range: range(edges.range),
+        target_range: range(edges.target_range),
+        keep_unmet: edges.keep_unmet,
     }
 }
 
@@ -213,6 +244,7 @@ pub(crate) fn continuity(continuity: PatchContinuity) -> u8 {
         PatchContinuity::G0 => 0,
         PatchContinuity::G1 => 1,
         PatchContinuity::G2 => 2,
+        PatchContinuity::G3 => 3,
     }
 }
 

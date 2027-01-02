@@ -263,6 +263,47 @@ fn every_axis_and_quarter_turn_turns_the_same_bodies() {
     }
 }
 
+/// Match Surface's points on the free edges chosen, the face's own and the
+/// target's, turn with the design (mitcad#455).
+#[test]
+fn a_matched_faces_edges_are_found_after_a_turn() {
+    let mut doc = Document::new(MockKernel::default());
+    run(&mut doc, json!({"cmd": "sketch.create"}));
+    run(
+        &mut doc,
+        json!({"cmd": "sketch.add_rectangle", "sketch": "F1", "corner": [0, 0], "width": 60, "height": 40}),
+    );
+    for distance in [20, 10] {
+        run(
+            &mut doc,
+            json!({"cmd": "add_feature", "def": {"type": "extrude", "surface": true,
+                "profiles": [{"sketch": "F1", "region": RECT}],
+                "extent": {"type": "distance", "distance": distance}, "operation": "new_body"}}),
+        );
+    }
+    let opening = |f: &str, z: f64| json!([{"opening": {"faces": [format!("{f}:side(c1)")]}, "at": [[30.0, 0.0, z]]}]);
+    run(
+        &mut doc,
+        json!({"cmd": "add_feature", "def": {"type": "match_surface", "body": "F2.b0",
+            "face": "F2:side(c1)", "target": "F3.b0", "openings": opening("F3", 10.0),
+            "face_openings": opening("F2", 20.0)}}),
+    );
+    run(
+        &mut doc,
+        json!({"cmd": "reorient_design", "axis": "x", "degrees": 90}),
+    );
+    let FeatureDef::MatchSurface(def) = &entry(&doc, "F4").def else {
+        panic!("a match");
+    };
+    for (openings, y) in [(&def.openings, -10.0), (&def.face_openings, -20.0)] {
+        let value = serde_json::to_value(openings).unwrap();
+        let at = &value[0]["at"][0];
+        for (k, wanted) in [30.0, y, 0.0].into_iter().enumerate() {
+            assert!((at[k].as_f64().unwrap() - wanted).abs() < 1e-9, "{value}");
+        }
+    }
+}
+
 #[test]
 fn undo_restores_the_design_exactly() {
     let mut doc = design();

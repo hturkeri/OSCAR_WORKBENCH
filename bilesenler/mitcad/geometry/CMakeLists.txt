@@ -237,6 +237,18 @@ target_sources(mitcad_geometry PRIVATE
   include/mitcad/geometry/surface_fills.hpp
   src/surface_polynomial.cpp
   src/surface_polynomial.hpp)
+# Match and Fair Surface on trimmed faces, chosen edges and closed chains,
+# and G3 (mitcad#455).
+target_sources(mitcad_geometry PRIVATE
+  src/spline_field.cpp
+  src/spline_field.hpp
+  src/surface_blend_g3.cpp
+  src/surface_chains.cpp
+  src/surface_chains.hpp
+  src/surface_contact.cpp
+  src/surface_contact.hpp
+  src/surface_trimmed_fair.cpp
+  src/surface_trimmed_match.cpp)
 # Drawings: views with hidden lines removed and round holes (mitcad#471).
 target_sources(mitcad_geometry PRIVATE
   src/drawing.cpp
@@ -930,6 +942,68 @@ target_sources(mitcad_geometry PRIVATE
   src/vertex_chamfer.cpp
   include/mitcad/geometry/vertex_chamfer.hpp)
 
+# The faces beside a chain of edges, networks that continue them at their
+# borders and the measure of how a surface meets them.
+target_sources(mitcad_geometry PRIVATE
+  src/edge_side.cpp
+  src/edge_side.hpp
+  src/even_network.cpp
+  src/even_network.hpp
+  src/network_borders.cpp
+  src/network_borders.hpp)
+# Surface modelling: Edit Surface and Rebuild Surface, a face's control net
+# moved or refitted.
+target_sources(mitcad_geometry PRIVATE
+  src/surface_net.cpp
+  src/surface_net.hpp
+  src/surface_poles.cpp
+  include/mitcad/geometry/surface_poles.hpp)
+
+# Values that change along something, and the surfaces made with them:
+# Ruled Surface's laws, Variable Offset and Section Surface.
+target_sources(mitcad_geometry PRIVATE
+  src/law.cpp
+  include/mitcad/geometry/law.hpp
+  src/surface_fit.cpp
+  src/surface_fit.hpp
+  src/law_extension.cpp
+  src/variable_offset.cpp
+  include/mitcad/geometry/variable_offset.hpp
+  src/section_surface.cpp
+  include/mitcad/geometry/section_surface.hpp)
+# Surface modelling: Deform Body and Face Blend, and the splines through
+# points known one by one that both are made of.
+target_sources(mitcad_geometry PRIVATE
+  src/smooth_fit.cpp
+  src/smooth_fit.hpp
+  src/self_crossing.cpp
+  src/self_crossing.hpp
+  src/deform_body.cpp
+  include/mitcad/geometry/deform_body.hpp
+  src/face_blend.cpp
+  include/mitcad/geometry/face_blend.hpp)
+
+# Surface Deviation: the signed distance from one body's faces to another
+# body, on the nearest point search over exact faces.
+target_sources(mitcad_geometry PRIVATE
+  src/face_trims.cpp
+  src/face_trims.hpp
+  src/bezier_distance.cpp
+  src/bezier_distance.hpp
+  src/meshed_faces.cpp
+  src/meshed_faces.hpp
+  src/nearest_on_faces.cpp
+  src/nearest_on_faces.hpp
+  src/surface_deviation.cpp
+  include/mitcad/geometry/surface_deviation.hpp)
+
+# Highlight lines of a row of light lines, and the curvature of faces' cuts
+# with planes.
+target_sources(mitcad_geometry PRIVATE
+  src/highlight_lines.cpp
+  include/mitcad/geometry/highlight_lines.hpp
+  src/section_curvature.cpp
+  include/mitcad/geometry/section_curvature.hpp)
 # Lines where a body touches itself held inside faces: fillets and chamfers
 # on the body with them left out, and a dressup refusal's words
 # (mitcad#4111).

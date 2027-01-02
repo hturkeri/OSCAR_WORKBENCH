@@ -255,6 +255,10 @@ pub(crate) const REFERENCE_FILES: &[(&str, &str)] = &[
         "drafting.md",
         include_str!("../../model-api/src/reference/drafting.md"),
     ),
+    (
+        "mihad-additions.md",
+        include_str!("../../model-api/src/reference/mihad-additions.md"),
+    ),
 ];
 
 /// The whole reference, the topic files one after another.

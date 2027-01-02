@@ -485,7 +485,7 @@ void RenderMode::sendScene() {
   QStringList sentFor;
   int meshed = 0;
   Bnd_Box box; // of the bodies as placed
-  const std::vector<BodyDisplay> shown = m_viewer.shownBodies();
+  const std::vector<BodyDisplay> shown = m_viewer.shownBodies(true);
   for (const BodyDisplay& body : shown) {
     // A nested copy beside the body (mitcad#3698): an id of its own.
     const std::string id = (body.occurrence.empty() ? body.uid : body.uid + "@" + body.occurrence) +
@@ -587,7 +587,7 @@ void RenderMode::sendScene() {
   // Decals (mitcad#2244): what the view draws on the faces, as bodies of
   // their own; their meshes sent once, as the bodies' are.
   for (render::DecalBody& decal :
-       render::decalBodies(m_viewer.drawnDecals(), m_viewer.drawnDecalImages(), m_dir.path())) {
+       render::decalBodies(m_viewer.drawnDecals(true), m_viewer.drawnDecalImages(), m_dir.path())) {
     auto held = m_workerMeshes.find(decal.body.mesh);
     if (held == m_workerMeshes.end()) {
       held = m_workerMeshes.emplace(decal.body.mesh, WorkerMesh{bytesOf(decal.mesh), sequence}).first;

@@ -55,6 +55,7 @@ fn an_item_on_a_stored_state_runs_without_its_narrow_faces_and_says_so() {
                 color: None,
                 shape: cleaned.body.clone(),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         })
         .unwrap();

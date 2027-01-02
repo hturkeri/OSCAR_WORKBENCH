@@ -4115,6 +4115,8 @@ fn laid_bead<K: Kernel>(
         merge_tangent_edges: false,
         start_face: None,
         end_face: None,
+        start_edges: None,
+        end_edges: None,
         reverse_pairing: false,
         keep_opening: false,
         matches: Vec::new(),

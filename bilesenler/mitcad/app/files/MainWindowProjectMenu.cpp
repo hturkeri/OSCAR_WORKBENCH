@@ -85,6 +85,8 @@ void MainWindow::registerProjectMenuCommands() {
   m_registry->add(close);
   // Export Drawing Pack… (mitcad#3493, files/MainWindowDrawingPack.cpp).
   m_registry->add(drawingPackCommand());
+  // Make Parametric (files/MainWindowParametric.cpp).
+  m_registry->add(makeParametricCommand());
 }
 
 void MainWindow::syncProject() {

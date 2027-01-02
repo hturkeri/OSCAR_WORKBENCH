@@ -36,6 +36,7 @@ use crate::kernel::Kernel;
 use crate::links::OccurrenceLink;
 use crate::parameters::ParamId;
 use crate::profile::ProfileRegion;
+use crate::surface_modelling::BodyEdges;
 use crate::sweeps::{LoftEnd, LoftEndKind, LoftFace, LoftSection, LoftSpec, PathCurve};
 use crate::topo::{EdgeName, FaceName, RegionKey};
 // The face of a curved face's sketch (mitcad#2345).
@@ -94,6 +95,12 @@ pub enum LoftSectionDef {
         /// them, joined with the named edges into the one chain.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         openings: Vec<OpeningEdgesRef>,
+        /// The face beside the edges where an edge lies between two faces:
+        /// the one that a Tangent or Smooth end condition continues (left
+        /// out: each edge's one face), and that a Perpendicular one without
+        /// a face of its own leaves at right angles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<FaceName>,
     },
     /// The area a closed profile of sketch curves of one sketch or several
     /// bounds (mitcad#3212, `curve_loop.rs`): a section as a `Profile`
@@ -184,13 +191,16 @@ pub enum EndCondition<P = ParamId> {
     /// Tangent to the faces next to a face section. At a chain of a body's
     /// edges (Surface Loft's Tangent to Face, mitcad#4438): continuing
     /// `face` across the edges, out of it, or without one the face the
-    /// edges all bound; a face section takes no `face`.
+    /// edges all bound; where they bound several, the face beside each
+    /// edge (the section's own `face` where an edge lies between two); a
+    /// face section takes no `face`.
     Tangent {
         weight: P,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         face: Option<EndFace>,
     },
-    /// Curvature continuous with the faces next to a face section.
+    /// Curvature continuous with the faces next to a face section, or with
+    /// the face beside each edge of a section of a body's edges.
     Smooth {
         weight: P,
     },
@@ -305,10 +315,9 @@ impl<P> EndCondition<P> {
     }
 
     /// Whether the condition can be given at the section: a direction at a
-    /// sketch profile or curves, tangent and smooth at a face, tangent at a
-    /// chain of a body's edges too (mitcad#4438), point conditions at a
-    /// point, perpendicular at anything but a point (mitcad#2345); free
-    /// anywhere.
+    /// sketch profile or curves, tangent and smooth at a face or a chain of
+    /// a body's edges (mitcad#4438), point conditions at a point,
+    /// perpendicular at anything but a point (mitcad#2345); free anywhere.
     fn fits(&self, section: &LoftSectionDef) -> bool {
         match self {
             Self::Free => true,
@@ -318,13 +327,12 @@ impl<P> EndCondition<P> {
                     | LoftSectionDef::Curves { .. }
                     | LoftSectionDef::ProfileCurves { .. }
             ),
-            Self::Tangent { .. } => {
+            Self::Tangent { .. } | Self::Smooth { .. } => {
                 matches!(
                     section,
                     LoftSectionDef::Face { .. } | LoftSectionDef::Edges { .. }
                 )
             }
-            Self::Smooth { .. } => matches!(section, LoftSectionDef::Face { .. }),
             Self::PointSharp | Self::PointTangent { .. } => section.is_point(),
             Self::Perpendicular { .. } => !section.is_point(),
         }
@@ -674,13 +682,14 @@ impl FeatureInfo for LoftDef {
                     body,
                     edges,
                     openings,
+                    face,
                 } => {
                     sheet_edges::add_chain_references(
                         &mut references,
                         *body,
                         edges,
                         openings,
-                        &None,
+                        face,
                     );
                 }
                 // A profile of curves (mitcad#3212).
@@ -802,8 +811,9 @@ impl FeatureInfo for LoftDef {
                     body,
                     edges,
                     openings,
+                    face,
                 } => {
-                    sheet_edges::check_chain(ctx, *body, edges, openings, &None).map_err(at)?;
+                    sheet_edges::check_chain(ctx, *body, edges, openings, face).map_err(at)?;
                 }
                 // A profile of curves (mitcad#3212).
                 LoftSectionDef::ProfileCurves { entries } => {
@@ -1066,7 +1076,7 @@ impl<K: Kernel> Evaluate<K> for LoftDef {
             )),
         };
         // The faces of Perpendicular ends (mitcad#2345).
-        let faces = self.perpendicular_faces(ctx)?;
+        let (faces, _) = self.perpendicular_faces(ctx)?;
         // Matching points (mitcad#4669), a point section's own point there.
         let matches = self.kernel_matches(ctx, &found_tips(&found))?;
         let spec = LoftSpec {
@@ -1084,6 +1094,8 @@ impl<K: Kernel> Evaluate<K> for LoftDef {
             merge_tangent_edges: self.tangent_edges == TangentEdges::Merge,
             start_face: loft_face(&faces[0]),
             end_face: loft_face(&faces[1]),
+            start_edges: None,
+            end_edges: None,
             // Sections of curves only (mitcad#4438), which this loft has not.
             reverse_pairing: false,
             // Two faces' openings lofted through (mitcad#5928).
@@ -1193,6 +1205,8 @@ fn sections_only<S>(feature: FeatureUid, sections: Vec<LoftSection<'_, S>>) -> L
         merge_tangent_edges: false,
         start_face: None,
         end_face: None,
+        start_edges: None,
+        end_edges: None,
         reverse_pairing: false,
         keep_opening: false,
         matches: Vec::new(),
@@ -1686,12 +1700,15 @@ impl LoftDef {
     /// each with its body's shape and its name now: the condition's face,
     /// or at curves of a sketch on a curved face that face. `None` where
     /// the kernel takes the section's own face or plane. So the faces the
-    /// Tangent ends at chains of edges continue (mitcad#4438).
+    /// Tangent ends at chains of edges continue (mitcad#4438); where such
+    /// edges bound no one face, none, and why in words: each edge's own
+    /// face is continued then ([`Self::continued_chains`]).
     fn perpendicular_faces<K: Kernel>(
         &self,
         ctx: &mut EvalContext<'_, K>,
-    ) -> Result<[FoundFace<K::Shape>; 2], String> {
+    ) -> Result<([FoundFace<K::Shape>; 2], Option<String>), String> {
         let count = self.sections.len();
+        let mut refused = None;
         let mut found: [FoundFace<K::Shape>; 2] = [None, None];
         for (slot, (condition, section, which)) in found.iter_mut().zip([
             (&self.start_condition, &self.sections[0], "start"),
@@ -1766,18 +1783,66 @@ impl LoftDef {
                 body,
                 edges,
                 openings,
+                face,
             } = section
             {
                 // A chain of a body's edges (mitcad#2377): the face they all
-                // bound, free edges too (mitcad#2395).
+                // bound, free edges too (mitcad#2395), or the one it names.
                 let shape = ctx.surface_body(*body).map_err(at)?;
+                if let Some(face) = face {
+                    // (A Tangent end continues it as the chain's own face.)
+                    if tangent {
+                        continue;
+                    }
+                    let face = ctx.face_on(*body, &shape, face).map_err(at)?;
+                    *slot = Some((shape, face));
+                    continue;
+                }
                 let free = free_edge_pieces(ctx, *body, &shape, openings).map_err(at)?;
                 // A Tangent end's refusals name its own purpose (mitcad#4438).
-                let face = bounded_face(ctx, (*body, &shape), edges, &free, which, tangent)?;
-                *slot = Some((shape, face));
+                match bounded_face(ctx, (*body, &shape), edges, &free, which, tangent) {
+                    Ok(face) => *slot = Some((shape, face)),
+                    Err(e) if tangent => refused = refused.or(Some(e)),
+                    Err(e) => return Err(e),
+                }
             }
         }
-        Ok(found)
+        Ok((found, refused))
+    }
+
+    /// The chains of edges whose faces Tangent and Smooth ends continue,
+    /// each resolved on its body: the start's, the end's. A Tangent end's
+    /// only where `own` says it has no one face to continue.
+    fn continued_chains<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        own: [bool; 2],
+    ) -> Result<[Option<sheet_edges::ResolvedChain<K::Shape>>; 2], String> {
+        let mut chains = [None, None];
+        for ((slot, own), (condition, section, which)) in chains.iter_mut().zip(own).zip([
+            (&self.start_condition, self.sections.first(), "start"),
+            (&self.end_condition, self.sections.last(), "end"),
+        ]) {
+            if !own && matches!(condition, Some(EndCondition::Tangent { .. })) {
+                continue;
+            }
+            let (
+                Some(EndCondition::Tangent { .. } | EndCondition::Smooth { .. }),
+                Some(LoftSectionDef::Edges {
+                    body,
+                    edges,
+                    openings,
+                    face,
+                }),
+            ) = (condition, section)
+            else {
+                continue;
+            };
+            let chain = sheet_edges::resolve_chain(ctx, *body, edges, openings, face)
+                .map_err(|e| format!("the {which} section: {e}"))?;
+            *slot = Some(chain);
+        }
+        Ok(chains)
     }
 
     /// A surface loft through sections of curves (mitcad#455): each
@@ -1821,7 +1886,24 @@ impl LoftDef {
             return surface_sweeps::output(ctx, vec![sheet]);
         }
         let ends = self.ends(ctx)?;
-        let faces = self.perpendicular_faces(ctx)?;
+        // The edges whose own faces an end continues: a Smooth end's, and a
+        // Tangent end's without one face to continue.
+        let (faces, refused) = self.perpendicular_faces(ctx)?;
+        let chains = self.continued_chains(ctx, [faces[0].is_none(), faces[1].is_none()])?;
+        let openings = chains
+            .each_ref()
+            .map(|c| c.as_ref().map(sheet_edges::ResolvedChain::opening_edges));
+        let [start_edges, end_edges] = [0, 1].map(|i| {
+            chains[i]
+                .as_ref()
+                .zip(openings[i].as_ref())
+                .map(|(chain, openings)| BodyEdges {
+                    body: &chain.shape,
+                    edges: &chain.edges,
+                    openings,
+                    face: chain.face.as_ref(),
+                })
+        });
         // Matching points (mitcad#4669), a point section's own point there.
         let matches = self.kernel_matches(ctx, &found.points)?;
         let spec = LoftSpec {
@@ -1839,6 +1921,8 @@ impl LoftDef {
             merge_tangent_edges: self.tangent_edges == TangentEdges::Merge,
             start_face: loft_face(&faces[0]),
             end_face: loft_face(&faces[1]),
+            start_edges,
+            end_edges,
             // Reverse Edge Pairing (mitcad#4438).
             reverse_pairing: self.reverse_pairing,
             // A solid loft's of face sections only (mitcad#5928).
@@ -1847,7 +1931,10 @@ impl LoftDef {
             // Tangency at inner sections (mitcad#4669).
             perpendicular_at: self.inner_tangency.clone(),
         };
-        let sheet = ctx.kernel.loft(&spec).map_err(|e| e.to_string())?;
+        let sheet = ctx
+            .kernel
+            .loft(&spec)
+            .map_err(|e| refused.unwrap_or_else(|| e.to_string()))?;
         surface_sweeps::output(ctx, vec![sheet])
     }
 
@@ -1875,6 +1962,7 @@ impl LoftDef {
                 body,
                 edges,
                 openings,
+                ..
             } = section
             {
                 let shape = ctx.surface_body(*body).map_err(at)?;

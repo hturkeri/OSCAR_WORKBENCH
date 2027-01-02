@@ -220,6 +220,7 @@ impl<K: ImportKernel> Importer<'_, K> {
                         color: None,
                         shape,
                         face_colors: Vec::new(),
+                        face_names: Vec::new(),
                     });
                     sources.push(mesh.source);
                     records.push(record);

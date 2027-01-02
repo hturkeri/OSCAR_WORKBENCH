@@ -2315,6 +2315,8 @@ impl Document {
                         | "import_solidcraft"
                         | "import_dwg"
                         | "import_3dm"
+                        | "import_parametric"
+                        | "make_parametric"
                         | "import_sldprt"
                         | "import_xt"
                         | "import_par"
@@ -2421,6 +2423,7 @@ impl Document {
             Some("import_solidcraft") => self.0.import_solidcraft_command(command),
             Some("import_dwg") => self.0.import_dwg_command(command),
             Some("import_3dm") => self.0.import_3dm_command(command),
+            Some("import_parametric" | "make_parametric") => self.0.parametric_command(command),
             Some("import_sldprt") => self.0.import_sldprt_command(command),
             Some("import_xt") => self.0.import_xt_command(command),
             Some("import_par") => self.0.import_par_command(command),

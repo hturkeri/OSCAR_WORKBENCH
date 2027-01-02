@@ -562,6 +562,106 @@ mark
 command edit.redo
 wait-log '^Browser Selection Sets: Favourites \[Block, Sketch1, Extrude1\]$'
 expect-undo-depth ${start} 2
+# Name the extrude's top face from the view and recall it from its own
+# set. Its adjacent side stays pickable while the top is hidden.
+key Escape
+wait-idle
+mark
+idle-pick-places
+wait-log '^Pick face F2[.]b0/F2:end[(]'
+click-logged '^Pick face F2[.]b0/F2:end[(]' right
+wait-log '^Context menu: .*Create Selection Set'
+popup 'Create Selection Set'
+wait-log '^Renaming Root/Selection Sets/SelectionSet1$'
+wait-idle
+key Ctrl+a
+type 'Mounting face'
+key Return
+wait-log '^Renamed SelectionSet1 to Mounting face$'
+wait-idle
+mark
+click-logged '^Browser Root/Bodies/Block at '
+wait-idle
+click-logged '^Browser Root/Selection Sets/Mounting face at '
+wait-log '^Selected: .*face F2:end[(]'
+expect-selection 1 0
+expect-undo-depth ${start} 4
+# A one-face set shows just its name, even after trying to expand it.
+focus-main
+focus-widget modelBrowserTree
+key Right
+wait-idle
+expect-ever '^Browser Root/Selection Sets/Mounting face at '
+expect-never '^Browser arrow Root/Selection Sets/Mounting face at '
+expect-never '^Browser Root/Selection Sets/Mounting face/.+ at '
+screenshot-widget modelBrowserTree '${MITCAD_TEST_WORK}/named-face-tree.png'
+
+# The set's menu Select still recalls that exact face after picking a body.
+mark
+click-logged '^Browser Root/Bodies/Block at '
+wait-log '^Timeline selected: F3$'
+context-menu-logged '^Browser Root/Selection Sets/Mounting face at ' 'Select'
+wait-log '^Selected selection set Mounting face: 1 item[(]s[)]$'
+wait-log '^Selected: .*face F2:end[(]'
+expect-selection 1 0
+
+# Clear, delete and undo act on the set and preserve the model.
+mark
+context-menu-logged '^Browser Root/Selection Sets/Mounting face at ' 'Clear Selection Set'
+wait-log '^Cleared selection set Mounting face$'
+expect-undo-depth ${start} 5
+mark
+command edit.undo
+wait-log '^Undo: Change Selection Set Mounting face$'
+mark
+context-menu-logged '^Browser Root/Selection Sets/Mounting face at ' 'Delete Selection Set'
+wait-log '^Deleted selection set Mounting face$'
+expect-model-bodies 2 7000
+mark
+command edit.undo
+wait-log '^Undo: Delete [Ss]election [Ss]et Mounting face$'
+expect-undo-depth ${start} 4
+mark
+context-menu-logged '^Browser Root/Selection Sets/Mounting face at ' 'Select'
+wait-log '^Selected selection set Mounting face: 1 item[(]s[)]$'
+expect-selection 1 0
+mark
+idle-pick-places
+click-logged '^Pick face F2[.]b0/F2:end[(]' right
+wait-log '^Context menu Hide: (?=.*Hide Body)(?=.*Hide Face)'
+popup 'Hide/Hide Face'
+wait-log '^View hidden faces F2[.]b0: 1 hidden, 5 visible$'
+expect-model-bodies 2 7000
+wait-idle
+mark
+hover-logged '^Timeline Extrude1 at '
+expect-timeline-hover F2
+wait-log '^View visible feature faces F2: 5$'
+timeline-leave
+expect-timeline-hover none
+wait-idle
+screenshot-view '${MITCAD_TEST_WORK}/face-hidden.png'
+mark
+idle-pick-places
+wait-log '^Pick face F2[.]b0/F2:side[(]'
+expect-no-log '^Pick face F2[.]b0/F2:end[(]'
+click-logged '^Pick face F2[.]b0/F2:side[(]' right
+wait-log '^Context menu: .*Show Hidden Faces'
+popup 'Show Hidden Faces'
+wait-log '^View hidden faces: none$'
+key Escape
+hover-logged '^Timeline Extrude1 at '
+expect-timeline-hover F2
+timeline-leave
+expect-timeline-hover none
+wait-idle
+screenshot-view '${MITCAD_TEST_WORK}/face-restored.png'
+expect-view-image '${MITCAD_TEST_WORK}/face-hidden.png' changed
+mark
+idle-pick-places
+wait-log '^Pick face F2[.]b0/F2:end[(]'
+expect-model-bodies 2 7000
+expect-undo-depth ${start} 4
 command file.save
 wait-log '^Saved '
 expect-never 'Recompute failed|TestDriver: FAIL'

@@ -44,6 +44,7 @@
 
 pub mod decimate;
 pub mod fit;
+pub mod freeform;
 pub mod region;
 pub mod repair;
 pub mod section;

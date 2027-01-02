@@ -249,6 +249,7 @@ impl Builder<'_> {
             degenerate_edges: c.degenerate_edges,
             tidied: c.tidied,
             check,
+            face_records: Vec::new(),
             stored_blends: Vec::new(),
             offsets: Default::default(),
         };
@@ -457,6 +458,7 @@ impl Placed {
             color,
             shape,
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         });
         self.counts.entry(component).or_insert((0, 0)).0 += 1;
         self.total += 1;

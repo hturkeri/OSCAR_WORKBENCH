@@ -56,6 +56,7 @@ fn add_surface(doc: &mut Doc) -> BodyUid {
         color: None,
         shape: MockShape::imported("sheet", 4),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     };
     let made = doc.add_base_feature(BaseInput::new(vec![surface])).unwrap();
     made.bodies[0].uid

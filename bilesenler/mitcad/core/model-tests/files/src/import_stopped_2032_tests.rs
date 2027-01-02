@@ -28,6 +28,7 @@ fn slow_file(doc: &Document<MockKernel>, path: &str) {
             color: None,
             shape: MockShape::imported("bracket", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
     doc.kernel().read_waits_for_cancel.set(true);

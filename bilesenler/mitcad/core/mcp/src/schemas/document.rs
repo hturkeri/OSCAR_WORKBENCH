@@ -72,6 +72,11 @@ pub(super) const COMMANDS: &[&str] = &[
     "set_selection_set_members",
     "rename_selection_set",
     "delete_selection_set",
+    // Names of faces, kept as selection sets.
+    "name_faces",
+    "rename_named_face",
+    "delete_named_face",
+    "clear_named_faces",
     // A body's print orientation (mitcad#2910).
     "set_print_orientation",
     // The order a sheet's bends are made in (mitcad#3124).
@@ -125,9 +130,10 @@ fn overlap_limits() -> [Value; 2] {
 fn set_member() -> Value {
     json!({
         "type": "object",
-        "description": "A body (body: uid or name at the marker) or a feature (feature: uid or name; sketches, construction geometry and joints are features), with occurrence: the path from the root that places it when it is not in the root; or a component placed in the design (occurrence alone)",
+        "description": "A body (body: uid or name at the marker), a face on that body (body and face) or a feature (feature: uid or name; sketches, construction geometry and joints are features), with occurrence: the path from the root that places it when it is not in the root; or a component placed in the design (occurrence alone)",
         "properties": {
             "body": text("A body's uid (F2.b0) or name"),
+            "face": text("One topological face name on the body"),
             "feature": text("A feature's uid (F5) or name"),
             "occurrence": text("The occurrence path from the root, by uids (O1/O4) or names (Arm:1/Pin:2)")
         },
@@ -504,6 +510,62 @@ fn analysis_def() -> Value {
         "required": ["type", "bodies", "references"],
         "additionalProperties": false
     });
+    // Highlight Lines, Section Curvature and Surface Deviation.
+    let toward = |what: &str| json!({"type": ["string", "object", "null"], "description": format!("{what}: a plane's normal or a line's direction, as a zebra's; null: the design's +Z")});
+    let highlight = json!({
+        "type": "object",
+        "description": "Highlight Lines: a row of parallel light lines over the faces; a point is lit where the line along its normal passes a light. The bands show a surface's flow more sharply than Zebra: they jump across a tangent break and kink where only the curvature jumps",
+        "properties": {
+            "type": {"const": "highlight"},
+            "bodies": bodies(),
+            "faces": faces(),
+            "direction": toward("From the bodies to the lights"),
+            "occurrence": text("The direction reference's occurrence, a path from the root (O1/O4)"),
+            "angle": {"type": "number", "default": 0, "description": "The light lines turned about the direction, degrees"},
+            "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 12, "description": "How many light lines"},
+            "spacing": positive("Between two light lines, mm; left out: they cover the bodies' extent"),
+            "distance": positive("The lights' distance from the middle of the bodies' box, mm; left out: the box's diagonal"),
+            "width": positive("The width of a light's band, mm, less than the spacing; left out: half the spacing")
+        },
+        "required": ["type"],
+        "additionalProperties": false
+    });
+    let section_curvature = json!({
+        "type": "object",
+        "description": "Section Curvature: the faces cut by parallel planes, each curve with a curvature comb, its largest curvature, its inflections and how smoothly it passes from face to face",
+        "properties": {
+            "type": {"const": "section_curvature"},
+            "bodies": bodies(),
+            "faces": faces(),
+            "direction": toward("The planes' normal"),
+            "occurrence": text("The direction reference's occurrence, a path from the root (O1/O4)"),
+            "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 5, "description": "How many planes"},
+            "spacing": positive("Between two planes, mm; left out: evenly over the bodies' extent"),
+            "start": {"type": "number", "description": "The first plane's place along the direction from the design's origin, mm; left out: the planes are centred on the bodies"},
+            "teeth": {"type": "integer", "minimum": 2, "maximum": 1000, "default": 50, "description": "The comb's teeth on each curve"},
+            "size": {"type": "number", "exclusiveMinimum": 0, "default": 1, "description": "The longest tooth, times a quarter of the bodies' size"}
+        },
+        "required": ["type"],
+        "additionalProperties": false
+    });
+    let surface_deviation = json!({
+        "type": "object",
+        "description": "Surface Deviation: the faces colored by their signed distance from the nearest point of another body's faces, positive outside its material, with tolerance bands",
+        "properties": {
+            "type": {"const": "surface_deviation"},
+            "bodies": bodies(),
+            "faces": faces(),
+            "against": text("The body they are measured to (uid, F4.b0), another one"),
+            "against_faces": {"type": "array", "items": {"type": "object"}, "description": "Only to these faces of it, each {\"body\", \"face\"}; left out: to all"},
+            "tolerance": {"type": "number", "exclusiveMinimum": 0, "default": 0.1, "description": "The deviation allowed either way, mm"},
+            "bands": {"type": "array", "maxItems": 10, "items": {"type": "number", "exclusiveMinimum": 0}, "description": "Further deviations, mm, that part the area into bands, either way"},
+            "limit": positive("The colors' full strength at this deviation either way, mm; left out: the largest found"),
+            "spacing": positive("The longest distance between measured points, mm; left out: a fortieth of the faces' extent. A feature narrower than this can be missed"),
+            "accuracy": positive("How well the deviation is resolved between the points, mm; left out: a twentieth of the tolerance")
+        },
+        "required": ["type", "against"],
+        "additionalProperties": false
+    });
     // Surface Type Analysis (mitcad#5960): its classes and areas come from
     // the surface_type_analysis query.
     let surface_type = json!({
@@ -535,8 +597,8 @@ fn analysis_def() -> Value {
     });
     json!({
         "type": "object",
-        "description": "What the analysis is, by its type: section, print, draft, point_cloud_deviation, min_radius, minimum_distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, surface_type, tolerance_stack or manufacturing",
-        "oneOf": [section, print, draft, deviation, min_radius, distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, surface_type, super::tolerance_stack::definition(), manufacturing]
+        "description": "What the analysis is, by its type: section, print, draft, point_cloud_deviation, min_radius, minimum_distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, surface_type, tolerance_stack, manufacturing, highlight, section_curvature or surface_deviation",
+        "oneOf": [section, print, draft, deviation, min_radius, distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, surface_type, super::tolerance_stack::definition(), manufacturing, highlight, section_curvature, surface_deviation]
     })
 }
 
@@ -844,10 +906,10 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "rename_group", "name": "Base", "new_name": "Housing"}]
         }),
         "add_analysis" => json!({
-            "description": "Adds a section, print, draft, point cloud deviation, minimum radius, minimum distance, zebra, curvature, isocurve, environment, accessibility, thickness or surface type analysis, a curvature comb or a symmetry check, shown (the others hidden), or an interference check, a tolerance stack or a manufacturing check, which are never shown (the others left as they are); no geometry changes. Result: name.",
+            "description": "Adds a section, print, draft, point cloud deviation, minimum radius, minimum distance, zebra, curvature, isocurve, environment, accessibility, thickness, surface type, highlight, section curvature or surface deviation analysis, a curvature comb or a symmetry check, shown (the others hidden), or an interference check, a tolerance stack or a manufacturing check, which are never shown (the others left as they are); no geometry changes. Result: name.",
             "properties": {
                 "def": analysis_def(),
-                "name": text("Its name; the next free Section<n>, Print<n>, Draft<n>, Deviation<n>, MinRadius<n>, MinDistance<n>, Zebra<n>, Curvature<n>, Isocurves<n>, Environment<n>, Accessibility<n>, Interference<n>, Thickness<n>, CurvatureComb<n>, Symmetry<n>, SurfaceType<n>, ToleranceStack<n> or Manufacturing<n> when left out")
+                "name": text("Its name; the next free Section<n>, Print<n>, Draft<n>, Deviation<n>, MinRadius<n>, MinDistance<n>, Zebra<n>, Curvature<n>, Isocurves<n>, Environment<n>, Accessibility<n>, Interference<n>, Thickness<n>, CurvatureComb<n>, Symmetry<n>, SurfaceType<n>, ToleranceStack<n>, Manufacturing<n>, Highlight<n>, SectionCurvature<n> or SurfaceDeviation<n> when left out")
             },
             "required": ["def"],
             "examples": [
@@ -1064,7 +1126,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
         }),
         // Selection sets (mitcad#2192): links to items, nothing recomputed.
         "add_selection_set" => json!({
-            "description": "Adds a named selection set: links to bodies, components and features (sketches, construction geometry, joints) that leave them where they are. Changes no geometry, timeline or bill of materials. A name another set has is refused. Result: name, members (the count).",
+            "description": "Adds a named selection set: links to faces, bodies, components and features (sketches, construction geometry, joints) that leave them where they are. Changes no geometry, timeline or bill of materials. A name another set has is refused. Result: name, members (the count).",
             "properties": {
                 "name": text("Its name; the next free SelectionSet<n> when left out"),
                 "members": set_members("Its members, each once")
@@ -1095,6 +1157,35 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "properties": {"name": text("The set")},
             "required": ["name"],
             "examples": [{"cmd": "delete_selection_set", "name": "Favorites"}]
+        }),
+        // Names of faces, kept as selection sets.
+        "name_faces" => json!({
+            "description": "Names faces of a body, the boundary names a mesher reads from STEP: the selection set of the name takes the faces (made when there is none) and every other set loses them. Without a name the faces only lose theirs. Result: name, faces (the count).",
+            "properties": {
+                "uid": body("The body"),
+                "faces": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Faces of the body at the marker by their topological names"},
+                "name": text("The name, such as inlet; left out: the faces lose their names")
+            },
+            "required": ["uid", "faces"],
+            "examples": [{"cmd": "name_faces", "uid": "F2.b0", "faces": ["F2:end"], "name": "inlet"}]
+        }),
+        "rename_named_face" => json!({
+            "description": "Renames a name of faces (its selection set); a name another set has is refused. Result: name.",
+            "properties": {"name": text("The name"), "new_name": text("Its new name")},
+            "required": ["name", "new_name"],
+            "examples": [{"cmd": "rename_named_face", "name": "inlet", "new_name": "inlet_main"}]
+        }),
+        "delete_named_face" => json!({
+            "description": "Deletes a name of faces (its selection set); the faces stay. Result: name.",
+            "properties": {"name": text("The name")},
+            "required": ["name"],
+            "examples": [{"cmd": "delete_named_face", "name": "inlet"}]
+        }),
+        "clear_named_faces" => json!({
+            "description": "Takes the names of all faces of a body away; the selection sets stay, without those faces. Result: cleared (the count).",
+            "properties": {"uid": body("The body")},
+            "required": ["uid"],
+            "examples": [{"cmd": "clear_named_faces", "uid": "F2.b0"}]
         }),
         "set_print_orientation" => json!({
             "description": "Sets how a body lies on the print bed: a planar face of it that goes down, or a direction in the body's own coordinates that points down onto the bed (it needs no face, so it stays where an option of the design changes the body's faces; a move or an align that turns the body turns it too). It replaces the body's print bed face or direction; neither takes it away. The 3MF, STL and OBJ exports on the bed, the print plates and Print Analysis lay the body so. Result: print_orientation (face and faces, or down; error when it cannot be used), null when taken away.",

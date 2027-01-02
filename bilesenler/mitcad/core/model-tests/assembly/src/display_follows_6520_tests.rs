@@ -326,6 +326,7 @@ fn a_closed_bodies_folder_does_not_hide_the_parts_taken_in() {
             color: None,
             shape: MockShape::imported("sheet", 4),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         };
         let input = BaseInput::new(vec![surface]);
         rig.doc.add_base_feature(input).unwrap();

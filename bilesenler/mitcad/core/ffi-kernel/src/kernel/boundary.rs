@@ -239,6 +239,7 @@ pub(super) fn boundary_body(
         degenerate_edges: 0,
         tidied: Default::default(),
         check: Default::default(),
+        face_records: Vec::new(),
         stored_blends: Vec::new(),
         offsets: Default::default(),
     };

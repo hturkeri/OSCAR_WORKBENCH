@@ -31,13 +31,13 @@ void addKeptLoftEnd(QJsonObject& end, const CommandState& state, const QString& 
 // curves, tangent and smooth at a face, a sharp or rounded tip at a point;
 // at right angles to a face at all but a point (Perpendicular to Face,
 // mitcad#2345); at a chain of a body's edges free, tangent to a face
-// (Tangent to Face, mitcad#4438, the value `tangent`) or at right angles
-// to one (mitcad#3822, GitHub #1321: Point Sharp and Point Tangent were
+// (Tangent to Face, mitcad#4438, the value `tangent`), smooth to it or at
+// right angles to one (mitcad#3822, GitHub #1321: Point Sharp and Point Tangent were
 // offered there). No sections: a profile's.
 const QVector<QPair<QString, QString>>& loftEndChoices(const CommandState& state, bool last);
 
 // Whether an end of the condition `condition` takes a Face: Perpendicular
-// to Face anywhere, and Tangent to Face at a chain of a body's edges (the
+// to Face anywhere, and Tangent or Smooth to Face at a chain of a body's edges (the
 // first, or with `last` the last, of the input "sections" an edge;
 // mitcad#4438). A face section's Tangent continues the faces next to it
 // and takes none.
@@ -51,5 +51,15 @@ bool loftEndTakesFace(const CommandState& state, bool last, const QString& condi
 // loaded loft has none). For Surface Loft's Sections onChange, its
 // selection made before the command and its load.
 void settleLoftEnds(CommandState& state);
+
+// Adds the faces picked for ends Smooth at a chain of a body's edges to
+// `def`'s first or last section (its `face`; addLoftEnds writes a Tangent
+// end's). False with `result` the failure naming the input when a face is of
+// another body than the edges.
+bool addLoftFacesBeside(QJsonObject& def, const CommandState& state, Built& result);
+
+// Sets the Face inputs from the `face` of the first and the last section,
+// where the end's condition has no face of its own.
+void loadLoftFacesBeside(const QJsonObject& feature, CommandState& state);
 
 } // namespace mitcad::cmd

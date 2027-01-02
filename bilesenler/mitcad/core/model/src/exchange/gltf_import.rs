@@ -506,6 +506,7 @@ impl<K: Kernel> Document<K> {
                             color,
                             shape,
                             face_colors: Vec::new(),
+                            face_names: Vec::new(),
                         });
                         materials.push(b.material);
                     }

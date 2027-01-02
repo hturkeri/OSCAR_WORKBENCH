@@ -163,7 +163,9 @@ impl PatchLoop {
                 curves.check_any(ctx)?;
             }
         }
+        self.continuity.up_to_g2("a patch")?;
         for (i, set) in self.edge_continuity.iter().enumerate() {
+            set.continuity.up_to_g2("a patch")?;
             if !self.edges.contains(&set.edge) {
                 return Err(format!(
                     "edge {} has a continuity of its own but is not an edge of the loop",

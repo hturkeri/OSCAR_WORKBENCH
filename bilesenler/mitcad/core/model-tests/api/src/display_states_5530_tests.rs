@@ -90,6 +90,7 @@ fn part() -> (Document<MockKernel>, OccurrenceUid) {
         color: None,
         shape: MockShape::imported(history, 4),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     };
     doc.add_base_feature(BaseInput::new(vec![
         shape("Solid", "solid"),

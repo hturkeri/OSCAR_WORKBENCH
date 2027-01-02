@@ -1970,6 +1970,7 @@ mod tests {
                 color: None,
                 shape: MockShape::imported("header", 6),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }],
         );
         (kernel, file)
@@ -2042,6 +2043,7 @@ mod tests {
                 color: None,
                 shape: MockShape::imported("header", 6),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }],
         );
         let text = mitcad_pcb::SAMPLE_BOARD.replace(
@@ -2727,6 +2729,7 @@ mod tests {
                     color: None,
                     shape: MockShape::imported(name, 6),
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 }],
             );
         }

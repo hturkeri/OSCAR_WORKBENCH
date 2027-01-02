@@ -37,6 +37,7 @@ fn design() -> Document<MockKernel> {
             color: None,
             shape: MockShape::imported("part", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }]))
         .unwrap();
     b.doc

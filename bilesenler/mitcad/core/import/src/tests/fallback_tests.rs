@@ -50,6 +50,7 @@ fn fallback_and_continue(known: bool, component: bool) {
                 color: None,
                 shape: rounded[0].clone(),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         })
         .unwrap();

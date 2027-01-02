@@ -177,6 +177,7 @@ fn board_folder(doc: &Document<MockKernel>, dir: &Path) {
             color: None,
             shape: MockShape::imported("header", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
 }

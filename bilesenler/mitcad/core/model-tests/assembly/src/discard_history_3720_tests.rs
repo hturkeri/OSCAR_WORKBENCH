@@ -90,6 +90,7 @@ fn add_mesh(doc: &mut Document<MockKernel>, name: &str) -> BodyUid {
             color: None,
             shape: MockShape::imported("mesh", 1),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }])
     })
     .unwrap()
@@ -603,6 +604,7 @@ fn flatten_keeps_the_look_chosen_with_the_material_of_a_component_inside() {
             color: Some(blue),
             shape: MockShape::imported("clip", 2),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }]))
         .unwrap()
         .bodies[0]

@@ -82,6 +82,7 @@ fn step_file(doc: &Document<MockKernel>, path: &str, name: &str) {
             color: None,
             shape: MockShape::imported(name, 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
 }
@@ -250,6 +251,7 @@ fn board_folder(doc: &Document<MockKernel>, dir: &Path) {
             color: None,
             shape: MockShape::imported("header", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
 }

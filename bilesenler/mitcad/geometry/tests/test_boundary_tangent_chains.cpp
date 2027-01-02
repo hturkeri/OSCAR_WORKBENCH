@@ -301,7 +301,7 @@ void test_a_network_through_tangent_chains_offsets_and_thickens() {
   }
 }
 
-void test_chains_with_a_corner_keep_it_and_are_refused_for_their_crease() {
+void test_chains_with_a_corner_keep_it_and_their_crease() {
   const g::ShapePtr cornered = g::boundary_network("F6", {cornered_chain(0, 30, 40), cornered_chain(80, 25, 50)}, {});
   CHECK(cornered->face_count() == 1);
   // The corner is the curves' own: the face stays C0 there.
@@ -320,7 +320,23 @@ void test_chains_with_a_corner_keep_it_and_are_refused_for_their_crease() {
     }
   };
   crease_not_curvature("offset surface", [&] { g::offset_surface("F7", *cornered, {}, 0.01, false); });
-  crease_not_curvature("thicken", [&] { g::thicken("F8", *cornered, 2.0, false); });
+  // (MiHAD.) Thicken takes the sheet in pieces. The corners lie at different
+  // shares of their chains, so the face has two creases, each fading from
+  // the right angle of its own corner to nothing at the other chain. On the
+  // inside the walls lose a mitre along them: the thickness squared times
+  // tan(angle / 2), which over an angle that grows evenly from nothing to a
+  // right angle is 2 ln(2) / pi for each unit of length, for two creases.
+  const double area = g::mass_properties(*cornered).area;
+  const double mitres = 2.0 * 2.0 * std::log(2.0) / std::acos(-1.0) * 4.0 * gp_Pnt(0, 0, 30).Distance(gp_Pnt(80, 0, 25));
+  const g::ShapePtr inside = g::thicken("F8", *cornered, 2.0, false);
+  CHECK(solids_of(*inside) == 1);
+  CHECK(BRepCheck_Analyzer(inside->occt()).IsValid());
+  const double lost = area * 2.0 - g::volume(*inside);
+  std::printf("thickened by 2 mm on the inside: %.3f mm3, %.3f lost along the creases (about %.3f)\n",
+              g::volume(*inside), lost, mitres);
+  CHECK(std::abs(lost - mitres) <= 0.05 * mitres);
+  // On the outside the walls do not close where the creases fade.
+  crease_not_curvature("thicken", [&] { g::thicken("F8", *cornered, -2.0, false); });
 }
 
 } // namespace
@@ -329,8 +345,8 @@ void test_chains_with_a_corner_keep_it_and_are_refused_for_their_crease() {
 MITCAD_BUNDLED_TEST(boundary_tangent_chains) {
   test::guarded("test_a_network_through_tangent_chains_offsets_and_thickens",
                 test::test_a_network_through_tangent_chains_offsets_and_thickens);
-  test::guarded("test_chains_with_a_corner_keep_it_and_are_refused_for_their_crease",
-                test::test_chains_with_a_corner_keep_it_and_are_refused_for_their_crease);
+  test::guarded("test_chains_with_a_corner_keep_it_and_their_crease",
+                test::test_chains_with_a_corner_keep_it_and_their_crease);
   if (test::failures == 0) {
     std::puts("test_boundary_tangent_chains: all checks passed");
   }

@@ -269,6 +269,7 @@ impl<K: Kernel> Document<K> {
                         color,
                         shape,
                         face_colors,
+                        face_names: Vec::new(),
                     },
                     part: planned.part,
                     zones: planned.zones,

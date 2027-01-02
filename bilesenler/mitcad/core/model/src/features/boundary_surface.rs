@@ -55,8 +55,8 @@ use super::mapping::map_params;
 use super::path::{self, SketchCurves};
 use super::sheet_edges::{self, OpeningEdgesRef, ResolvedChain};
 use super::{
-    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
-    References, is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo,
+    FeatureOutput, References, is_false,
 };
 use crate::ids::{BodyUid, EntityUid, FeatureUid};
 use crate::kernel::Kernel;
@@ -186,7 +186,7 @@ impl<P> BoundarySurfaceDef<P> {
 /// What a curve is to the surface, for the words that refuse a feature's
 /// curve in it (mitcad#4714: a person reads which input it is).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(super) enum Role {
     /// A curve of a network, one way or crossing.
     Network,
     /// A boundary curve of a loop.
@@ -249,7 +249,8 @@ impl BoundaryCurveRef {
         })
     }
 
-    fn check(&self, ctx: &CheckContext<'_>, role: Role) -> Result<(), String> {
+    pub(super) fn check(&self, ctx: &CheckContext<'_>, role: Role) -> Result<(), String> {
+        self.continuity.up_to_g2("a boundary surface")?;
         let kinds = usize::from(self.sketch.is_some())
             + usize::from(self.body.is_some())
             + usize::from(self.point.is_some())
@@ -493,8 +494,10 @@ impl FeatureInfo for BoundarySurfaceDef {
                 return Err("the crossing curves must be two or more".to_owned());
             }
             // The outer curves may meet a face (mitcad#4571).
-            check_network_continuity(&self.u)?;
-            check_network_continuity(&self.v)?;
+            let crossed = !self.v.is_empty();
+            let in_plane = |curve: &BoundaryCurveRef| crossed && tangent_to_sketch(ctx, curve);
+            check_network_continuity(&self.u, &in_plane)?;
+            check_network_continuity(&self.v, &in_plane)?;
             if self.all().any(|c| !c.portions.is_empty()) {
                 return Err(
                     "portions to keep are for the curves of a boundary loop; a network runs through \
@@ -540,13 +543,32 @@ impl FeatureInfo for BoundarySurfaceDef {
     }
 }
 
+/// Whether a network with crossing curves can be tangent along the curve to
+/// its sketch's plane, as a loop is: G1 along the curves of a planar sketch
+/// that name no face and no plane (MiHAD).
+fn tangent_to_sketch(ctx: &CheckContext<'_>, curve: &BoundaryCurveRef) -> bool {
+    curve.continuity == PatchContinuity::G1
+        && curve.to_face.is_none()
+        && curve.normal_to.is_none()
+        && curve.sketch.is_some_and(|sketch| {
+            matches!(
+                ctx.feature(sketch).map(|entry| &entry.def),
+                Ok(FeatureDef::Sketch(def)) if !def.plane.is_developed()
+            )
+        })
+}
+
 /// The continuity of a network's curves of one way (mitcad#4571): only the
 /// first and the last may meet a face with G1 or G2, as the surface runs
 /// through an inner curve on both sides; sketch curves and a feature's
 /// curve with G1 or G2 name the face they meet or the plane they leave at
-/// right angles (mitcad#6981), and a face goes with G1 or G2. Refused in
+/// right angles (mitcad#6981), and a face goes with G1 or G2. Curves that
+/// `in_plane` holds for are tangent to their sketch's plane. Refused in
 /// words (the curve by number for agents).
-fn check_network_continuity(curves: &[BoundaryCurveRef]) -> Result<(), String> {
+fn check_network_continuity(
+    curves: &[BoundaryCurveRef],
+    in_plane: &dyn Fn(&BoundaryCurveRef) -> bool,
+) -> Result<(), String> {
     let last = curves.len().saturating_sub(1);
     for (i, curve) in curves.iter().enumerate() {
         let outer = i == 0 || i == last;
@@ -565,7 +587,7 @@ fn check_network_continuity(curves: &[BoundaryCurveRef]) -> Result<(), String> {
         }
         let picked = curve.sketch.is_some() || curve.feature.is_some();
         let meets = curve.to_face.is_some() || curve.normal_to.is_some();
-        if picked && !curve.continuity.is_g0() && !meets {
+        if picked && !curve.continuity.is_g0() && !meets && !in_plane(curve) {
             return Err(
                 "a sketch curve or a feature's curve of a network meets a face with its \
                  continuity: pick the face it meets"
@@ -584,7 +606,7 @@ fn check_network_continuity(curves: &[BoundaryCurveRef]) -> Result<(), String> {
 }
 
 /// A boundary curve with its inputs read.
-enum Read<S> {
+pub(super) enum Read<S> {
     Curves {
         chain: Vec<PathCurve>,
         origin: [f64; 3],
@@ -631,7 +653,7 @@ fn read_normal_to<K: Kernel>(
 }
 
 /// A curve of a network read (a loop's are read by [`read_loop`]).
-fn read<K: Kernel>(
+pub(super) fn read<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     curve: &BoundaryCurveRef,
     role: Role,
@@ -1014,7 +1036,7 @@ fn loop_order<S>(read: Vec<Read<S>>, sketches: &[String]) -> Result<Vec<Read<S>>
 }
 
 /// The openings of each read curve, as the kernel takes them.
-fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
+pub(super) fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
     read.iter()
         .map(|r| match r {
             Read::Edges(chain, _) => chain.opening_edges(),
@@ -1023,7 +1045,7 @@ fn openings_of<S>(read: &[Read<S>]) -> Vec<Vec<OpeningEdges<'_>>> {
         .collect()
 }
 
-fn curves_of<'a, S>(
+pub(super) fn curves_of<'a, S>(
     read: &'a [Read<S>],
     openings: &'a [Vec<OpeningEdges<'a>>],
 ) -> Vec<BoundaryCurve<'a, S>> {

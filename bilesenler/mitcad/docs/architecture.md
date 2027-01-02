@@ -73,6 +73,8 @@ the probe cannot use the document's tools or replace its conversation.
 | `core/3mf` (`mitcad-3mf`) | Rust | 3MF writer (one object of parts), a checking reader, and the reader of the 3MF import (mitcad#2156: slicer projects whose meshes are in other model parts, open meshes kept with a warning). The writer compresses the model part as it writes it (mitcad#5116: thousands of bodies never held as text) and refuses meshes beyond its 4 GB, and a file the memory cannot hold, in words. The model imports triangle colours as face appearances on a single mesh body per part. The slicers' per-triangle painting (mitcad#4406, `paint`): support and colour states written and read as the triangles' attributes. |
 | `core/gltf` (`mitcad-gltf`) | Rust | glTF 2.0 reader (mitcad#1826): the binary and JSON forms with their buffers and images embedded or beside them, the node tree, triangles with the texture coordinates of their images (mitcad#1862), metallic-roughness materials and their images, confined external resource paths, and in words what the import does not take; the model makes the mesh bodies and components (`exchange/gltf_import.rs`). MitCad's own glTF files come from the application's web page writer (`app/web/WebGlb`) ([README](../core/gltf/README.md)). No geometry. |
 | `core/serp` (`mitcad-serp`) | Rust | `.serp` files, format versions 1 to 9 (mitcad#1870): the bare JSON scene or its zip, units, layers with their paths and colours, objects with their B-rep data (OCCT's binary format, read by the kernel's `import_brep`) or meshes, blocks, and the kinds the import leaves out, counted; a newer version refused in words. The model makes the bodies, folders and block components (`exchange/serp_import.rs`) ([README](../core/serp/README.md)). No geometry. |
+| `core/scdoc` (`mitcad-scdoc`) | Rust | SpaceClaim documents (`.scdoc`, `.scdocx`, `.dsco`): the package's part definitions, bodies with names and colours, occurrences and named selections, matched with the bodies of its geometry records (ACIS SAB through `core/asm`, Parasolid XT through `core/scxt`); what is not read is a warning ([README](../core/scdoc/README.md)). No geometry. |
+| `core/scxt` (`mitcad-scxt`) | Rust | Parasolid XT binary transmit files (schemas 34 to 38 with their embedded schema edits): the node table and the conversion of its solid and sheet bodies to the neutral B-rep model of `core/asm` in millimetres ([README](../core/scdoc/README.md#parasolid-xt)). No geometry. |
 | `core/xt` (`mitcad-xt`) | Rust | XT data in its neutral binary form (mitcad#2929) and its text form (mitcad#5979): the schemas (the base schema and the differences files embed), the nodes, and the conversion of bodies to the neutral B-rep model of `core/asm` with their colours, an assembly transmit's parts, instances and names ([README](../core/xt/README.md)). No geometry. |
 | `core/par` (`mitcad-par`) | Rust | `.par` and `.psm` components and `.asm` assemblies (mitcad#6766): the kind and release of the compound file, the streams that hold the present bodies (read by `core/xt`) with their names, colours and visibility, the object store with an assembly's references, placements and links ([README](../core/par/README.md)). No geometry. |
 | `core/sldprt` (`mitcad-sldprt`) | Rust | `.sldprt` parts and `.sldasm` assemblies (mitcad#2929): the compound-file and record containers, configurations and the XT bodies each keeps (read by `core/xt`), the assembly's instance tree with its placements ([README](../core/sldprt/README.md)). No geometry. |
@@ -594,15 +596,16 @@ design in a project.
   its steps, so that Redo never offers them (`app/framework/UndoSteps.hpp`,
   mitcad#6469).
 - **Selection sets** (mitcad#2192, `document/selection_sets.rs`): named
-  lists of links to bodies, occurrences and features in the definition
-  state, kept by reference (uid and occurrence path, never by name); their
+  lists of links to faces, bodies, occurrences and features in the definition
+  state. A face link stores the body uid, occurrence path and topological
+  face name. An unresolved face stays inactive until it resolves again. Their
   commands are undo steps that recompute nothing, and every edit drops the
   members whose items it deleted (`DocState::prune_selection_sets`, in the
   same step); the moves of features, bodies and occurrences into other
   components take their members' paths along (mitcad#2219,
-  `follow_set_members`, `follow_set_paths`). The Browser shows a member as
-  a row of its item's own type marked with the set's name, so that it acts
-  as the item's row, except that Delete there removes the link.
+  `follow_set_members`, `follow_set_paths`). The Browser shows a single-face
+  set as a named leaf that selects the face. Other sets show member rows
+  of each item's own type. Delete on a member row removes its link.
 - **Drawing book** (mitcad#2448, `document/drawing_book.rs`): a print set
   of existing drawings kept with a main design, as references (the linked
   design's file as its link saves it, the drawing's id there, its name);
@@ -1229,6 +1232,17 @@ design in a project.
   Map's faces go in a layer of their own, the only one that takes the
   view's environment texture (OCCT's sphere-mapped reflection by the
   camera's direction), set to the picture only while one is shown.
+- **Highlight lines, section curvature and surface deviation**
+  (`core/model/src/document/surface_inspections.rs`,
+  `surface_inspection_values.rs`, `api/surface_inspection.rs`): three more
+  types of the same query. The geometry works on the exact surfaces: a
+  highlight line is the zero line of "the normal line meets the light",
+  found on the triangles and brought onto the surface, a section is the kernel's exact section with the plane
+  curve's own curvature (Meusnier), a deviation the nearest point found by
+  a tree of the faces' triangles and Newton on the surfaces, edges and
+  corners, signed by the faces that meet there. Rust lays the lights and
+  the planes over the bodies' boxes, cuts the lit bands and shares the area
+  among the deviation's bands.
 - **Image references** (mitcad#782;
   `core/model/src/document/image_references.rs`,
   `core/model-base/src/image_header.rs`, `api/image_references.rs`):
@@ -12418,6 +12432,13 @@ kept with an `.f3d` Form body maps onto a Form's cage where it is uniform
 primitive `kept_cage`); the imported body stays, since the Form's
 Catmull-Clark surface is not the stored faces exactly.
 
+SpaceClaim documents (`.scdoc`, `.scdocx`, `.dsco`) hold no history
+either: `core/scdoc` reads the package, the kernel's `read_file_structure`
+builds its bodies with the imports' B-rep builder
+(`core/ffi/src/kernel/scdoc.rs`) and answers `FileRead::Design`, from which
+the model makes the components, their occurrences and a selection set per
+named selection (`core/model/src/exchange/design_import.rs`), through
+`import_file`.
 `.sldprt` parts and `.sldasm` assemblies (mitcad#2929) come in as their
 geometry and structure; the feature history is mitcad#2930. `core/sldprt`
 reads both containers, a part's configurations and the XT transmits that

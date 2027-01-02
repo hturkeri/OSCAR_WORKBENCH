@@ -30,6 +30,8 @@ mitcad-import = { path = "../import" }
 # The test files the C++ tests write.
 mitcad-ipt = { path = "../ipt" }
 mitcad-zip = { path = "../zip" }
+# SpaceClaim documents (kernel/scdoc.rs).
+mitcad-scdoc = { path = "../scdoc" }
 # The stop of a long read of an .f3d file (mitcad#6090).
 mitcad-reading = { path = "../reading" }
 serde_json.workspace = true

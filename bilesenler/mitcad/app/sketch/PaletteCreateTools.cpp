@@ -126,7 +126,7 @@ PaletteToolPlan planPaletteTools(const QList<PaletteGroup>& groups, const QStrin
           }
         }
       } else if (marked) {
-        buttons.append({QString(), entry.button, {}});
+        buttons.append(PaletteButtonPlan{QString(), entry.button, {}});
         own.append(entry.button);
         for (const QString& id : std::as_const(ids)) {
           if (id != entry.button) {
@@ -160,7 +160,7 @@ PaletteToolPlan planPaletteTools(const QList<PaletteGroup>& groups, const QStrin
       for (const QString& id : entry.ids) {
         if (plan.quick.ids.contains(id) && !placed.contains(id)) {
           placed.append(id);
-          section.buttons.append({QString(), id, {}});
+          section.buttons.append(PaletteButtonPlan{QString(), id, {}});
         }
       }
     }

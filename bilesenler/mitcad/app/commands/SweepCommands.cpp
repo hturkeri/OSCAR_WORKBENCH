@@ -868,7 +868,7 @@ QVector<InputDef> endInputs(bool last) {
                                    "or a tip")),
       // Perpendicular to Face (mitcad#2345): the face to leave at right
       // angles; none, the face or plane the section lies on. Tangent to
-      // Face at a chain of edges (mitcad#4438): the face to continue across
+      // Face, or Smooth, at a chain of edges (mitcad#4438): the face to continue across
       // them; none, the face the edges bound.
       selectionInput(endKey(last, "face"), QObject::tr("Face"), SelectKind::Face, 0, 1)
           .withTooltip(QObject::tr("The face to leave at right angles or to continue; none: the section's own "
@@ -1043,7 +1043,8 @@ void addLoftEnds(QJsonObject& def, const CommandState& state) {
     // The face picked for Perpendicular to Face, and for Tangent to Face at
     // a chain of edges (mitcad#4438); none, the section's own.
     const Selection& face = state.items(endKey(last, "face"));
-    if (loftEndTakesFace(state, last, condition) && !face.isEmpty()) {
+    // A Smooth end's goes to its section (addLoftFacesBeside).
+    if (loftEndTakesFace(state, last, condition) && condition != QStringLiteral("smooth") && !face.isEmpty()) {
       end.insert(QStringLiteral("face"),
                  QJsonObject{{QStringLiteral("body"), face.first().owner}, {QStringLiteral("face"), face.first().name}});
     }

@@ -279,6 +279,7 @@ fn an_imported_hole_of_a_threads_bore_takes_that_threads_screw() {
             color: None,
             shape,
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }]))
         .unwrap();
     let body = imported.bodies[0].uid;

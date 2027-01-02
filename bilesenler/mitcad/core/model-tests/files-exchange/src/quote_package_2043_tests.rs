@@ -223,6 +223,7 @@ fn what_the_service_cannot_take_is_refused_in_words() {
         color: None,
         shape: MockShape::imported(history, 6),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     };
     doc.add_base_feature(BaseInput::new(vec![
         imported("Skin", "sheet"),

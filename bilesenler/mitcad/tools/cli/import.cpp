@@ -690,6 +690,68 @@ int import_fcstd(const std::vector<std::string>& args) {
   return differs ? 1 : 0;
 }
 
+// The "text" of a command's answer.
+static std::string answer_text(const std::string& json) {
+  const std::string key = R"("text":")";
+  std::string out;
+  const std::size_t start = json.find(key);
+  if (start == std::string::npos) {
+    return out;
+  }
+  for (std::size_t i = start + key.size(); i < json.size() && json[i] != '"'; ++i) {
+    if (json[i] == '\\' && i + 1 < json.size()) {
+      ++i;
+      out += json[i] == 'n' ? '\n' : json[i];
+    } else {
+      out += json[i];
+    }
+  }
+  return out;
+}
+
+// A STEP file's bodies made again as features (import_parametric).
+int import_parametric(const std::vector<std::string>& args) {
+  Arguments a;
+  std::string problem;
+  if (!parse_arguments(args, {"--save", "--report", "--seconds", "--body-seconds", "--jobs"},
+                       {"--keep-reference", "--json"}, a, problem)) {
+    return usage(problem);
+  }
+  if (a.positional.size() != 1) {
+    return usage(a.positional.empty() ? "no file" : "more than one file");
+  }
+  std::string command = R"({"cmd": "import_parametric", "path": )" + json_string(a.positional[0]) +
+                        R"(, "keep_reference": )" + (a.flag("--keep-reference") ? "true" : "false");
+  if (const std::string* path = a.option("--report")) {
+    command += R"(, "report_path": )" + json_string(*path);
+  }
+  // The time the conversion and one body may take, and how many documents
+  // plan the bodies side by side.
+  for (const auto& [flag, key] : {std::pair<const char*, const char*>{"--seconds", "seconds"},
+                                  {"--body-seconds", "body_seconds"},
+                                  {"--jobs", "jobs"}}) {
+    if (const std::string* value = a.option(flag)) {
+      if (!is_number(*value)) {
+        return usage(std::string(flag) + " needs a number");
+      }
+      command += std::string(R"(, ")") + key + R"(": )" + *value;
+    }
+  }
+  command += "}";
+  rust::Box<mitcad::Document> document = mitcad::new_document();
+  const std::string result(document->command(command));
+  if (const std::string* save = a.option("--save")) {
+    save_document(*document, *save);
+  }
+  if (a.flag("--json")) {
+    std::cout << R"({"import": )" << result << R"(, "document": )"
+              << std::string(document->query(R"({"query": "report"})")) << "}\n";
+  } else {
+    std::cout << answer_text(result) << std::string(document->report(false));
+  }
+  return result.find(R"("result":"plain")") != std::string::npos ? 1 : 0;
+}
+
 // The bodies stored in an .ipt part file (mitcad#60).
 int import_ipt(const std::vector<std::string>& args) {
   Arguments a;

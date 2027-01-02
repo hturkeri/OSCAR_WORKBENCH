@@ -9,6 +9,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The B-spline basis of Fit Surface's freeform faces.
+mitcad-sketch = { path = "../sketch" }
 # The kernel's data (meshes, curves), appearances, parameters, properties.
 mitcad-model-base = { path = "../model-base" }
 # Plane curves (the curvature comb) and the fits' B-spline helpers.

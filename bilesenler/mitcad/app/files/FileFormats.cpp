@@ -31,6 +31,11 @@ const Suffix kSuffixes[] = {
     // .serp files (mitcad#1870): bodies by layer, blocks as components,
     // through import_file as STEP's.
     {"serp", FileKind::Cad},
+    // SpaceClaim documents: bodies, components and named selections, through
+    // import_file as STEP's.
+    {"scdoc", FileKind::Cad},
+    {"scdocx", FileKind::Cad},
+    {"dsco", FileKind::Cad},
     // 3MF files (mitcad#2156): mesh bodies, a part placed more than once as
     // a component, in the file's own unit.
     {"stl", FileKind::Mesh},
@@ -115,10 +120,12 @@ namespace {
 // (.dwg), NURBS models (.3dm), .serp files (mitcad#1870), then STEP, IGES
 // and BRep, circuit boards (.kicad_pcb, mitcad#2648), .sldprt parts and
 // .sldasm assemblies (mitcad#2929), XT files (.x_t, .x_b, mitcad#5979), and
-// .par, .psm and .asm files (mitcad#6766).
+// .par, .psm and .asm files (mitcad#6766), and SpaceClaim documents (.scdoc,
+// .scdocx, .dsco).
 const char* const kCad = "*.FCStd *.fcstd *.FCSTD *.f3d *.F3D *.f3z *.F3Z *.ipt *.IPT *.iam *.IAM *.ifc *.IFC "
                          "*.ifczip *.IFCZIP *.rvt *.RVT *.rfa *.RFA *.rte *.RTE *.rft *.RFT *.sc *.SC *.solidcraft "
                          "*.SOLIDCRAFT *.solvecraft *.SOLVECRAFT *.dwg *.DWG *.3dm *.3DM *.serp *.SERP *.step *.STEP "
+                         "*.scdoc *.SCDOC *.scdocx *.SCDOCX *.dsco *.DSCO "
                          "*.stp *.STP *.iges *.IGES *.igs *.IGS *.brep *.BREP *.brp *.BRP *.kicad_pcb *.KICAD_PCB "
                          "*.sldprt *.SLDPRT *.sldasm *.SLDASM *.x_t *.X_T *.x_b *.X_B "
                          "*.par *.PAR *.psm *.PSM *.asm *.ASM";

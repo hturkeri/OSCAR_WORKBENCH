@@ -418,7 +418,10 @@ impl Beside<'_> {
 
     fn member(&self, member: &mut SetMember) {
         let (about, path) = match member {
-            SetMember::Body { body, occurrence } => (Some(About::Body(*body)), occurrence),
+            SetMember::Body { body, occurrence }
+            | SetMember::Face {
+                body, occurrence, ..
+            } => (Some(About::Body(*body)), occurrence),
             SetMember::Occurrence { occurrence } => (None, occurrence),
             SetMember::Feature {
                 feature,

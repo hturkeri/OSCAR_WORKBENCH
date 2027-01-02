@@ -333,6 +333,14 @@ QJsonObject dropPlacement(const gp_Pnt& worldPoint, const gp_Dir& worldNormal, c
 // The gap between files imported side by side into a design (mitcad#1894).
 constexpr double kImportGapMm = 10.0;
 
+// MiHAD Workbench starts MitCad with MITCAD_WORKBENCH_SAVE=1: Save stays
+// enabled with no unsaved changes, so a design just opened can be written to
+// its file (Workbench takes the design from the file it watches).
+bool workbenchSave() {
+  static const bool on = qEnvironmentVariableIntValue("MITCAD_WORKBENCH_SAVE") != 0;
+  return on;
+}
+
 // Insert Component's status once designs from outside the project (their
 // files' names) are copied in and linked: where the copies are, the project
 // or, for a design in a folder without one, the parts folder (mitcad#6513).
@@ -409,7 +417,8 @@ void MainWindow::registerFileCommands() {
   // opening took changed linked files, which only a save puts into its file
   // (mitcad#8096; not in Edit in Place, whose Save writes another design).
   runs.saveEnabled = [this] {
-    return isWindowModified() || m_filePath.isEmpty() || windowReadOnly() || (m_openingTookLinks && !m_inPlaceHolder);
+    return isWindowModified() || m_filePath.isEmpty() || windowReadOnly() || (m_openingTookLinks && !m_inPlaceHolder) ||
+           workbenchSave();
   };
   // Revert (mitcad#6256, files/MainWindowRevert.cpp).
   runs.revert = [this] { revertDocument(); };
@@ -509,6 +518,7 @@ void MainWindow::registerFileCommands() {
                         QStringLiteral("rfa"),     QStringLiteral("solidcraft"), QStringLiteral("sc"),
                         QStringLiteral("dwg"),     QStringLiteral("3dm"),   QStringLiteral("open"),
                         QStringLiteral("gltf"),    QStringLiteral("glb"),   QStringLiteral("serp"),
+                        QStringLiteral("scdoc"),   QStringLiteral("scdocx"), QStringLiteral("spaceclaim"),
                         QStringLiteral("kicad_pcb")};
   m_registry->add(importDef);
   CommandDef exportDef = def("file.export", tr("Export…"), "export",

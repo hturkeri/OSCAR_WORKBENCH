@@ -201,6 +201,7 @@ fn plan<K: Kernel>(kernel: &K, serp: &Serp, source: &str) -> Plan<K::Shape> {
             color: serp.color(o),
             shape,
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         },
         folder: o.layer.map(|l| serp.layer_path(l)),
         hidden: !serp.shown(o),
@@ -292,6 +293,7 @@ fn plan<K: Kernel>(kernel: &K, serp: &Serp, source: &str) -> Plan<K::Shape> {
                 color,
                 shape,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             })
             .collect();
         blocks.push(PlannedBlock {

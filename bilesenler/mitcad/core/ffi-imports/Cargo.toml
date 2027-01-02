@@ -53,6 +53,8 @@ mitcad-serp = { path = "../serp" }
 mitcad-sldprt = { path = "../sldprt" }
 mitcad-xt = { path = "../xt" }
 mitcad-import-sldprt = { path = "../import-sldprt" }
+# Bodies without history made again as features.
+mitcad-recognize = { path = "../recognize" }
 # The steps and the stop of a long read of an .f3d file (mitcad#6090).
 mitcad-reading = { path = "../reading" }
 # The .par, .psm and .asm import (mitcad#6766): the documents, their XT

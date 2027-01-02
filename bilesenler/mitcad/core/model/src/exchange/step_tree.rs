@@ -221,6 +221,7 @@ impl<K: Kernel> Document<K> {
                         shape: bodies[i].shape,
                         placements,
                         face_colors: bodies[i].face_colors,
+                        face_names: bodies[i].face_names,
                     })
                     .collect(),
                 instances: instances

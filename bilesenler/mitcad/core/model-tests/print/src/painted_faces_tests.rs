@@ -52,6 +52,7 @@ fn painted(material: bool) -> Document<MockKernel> {
                 color: None,
                 shape: MockShape::imported("mesh", 1),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         })
         .unwrap();
@@ -393,6 +394,7 @@ fn presets_design() -> Document<MockKernel> {
         color: None,
         shape: MockShape::imported("block", 6),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     };
     doc.add_base_feature(BaseInput {
         name: Some("blocks".to_owned()),

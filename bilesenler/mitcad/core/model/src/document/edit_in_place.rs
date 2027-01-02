@@ -255,6 +255,7 @@ impl<K: Kernel> Document<K> {
                 color: None,
                 face_colors: Vec::new(),
                 shape: placed,
+                face_names: Vec::new(),
             });
         }
         // The design's file as the holder follows its link (mitcad#3557).

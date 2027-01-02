@@ -329,6 +329,7 @@ impl Source {
                 color: None,
                 shape,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }]))
             .unwrap();
         } else {

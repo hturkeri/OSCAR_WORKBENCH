@@ -94,6 +94,24 @@ pub mod ffi {
         normal: [f64; 3],
     }
 
+    /// The chain of a body's edges whose faces a loft's Tangent or Smooth
+    /// end continues, on the body at `body` of the bodies: edges by name
+    /// and those of openings, `face` empty for none. Nothing when it has
+    /// neither edges nor openings.
+    struct LoftEndChain {
+        body: usize,
+        edges: Vec<String>,
+        openings: Vec<LoftEndOpening>,
+        face: String,
+    }
+
+    /// As `surface_fills::ffi::ChainOpening`.
+    struct LoftEndOpening {
+        index: i32,
+        faces: Vec<String>,
+        at: Vec<f64>,
+    }
+
     /// `geometry::LoftSpec` with the sections' frames, regions and bodies
     /// passed along. The rails' curves one after another, `rails` holding
     /// how many each has; end kinds 0 free, 1 direction, 2 tangent, 3
@@ -132,6 +150,9 @@ pub mod ffi {
         end_has_face: bool,
         end_face_body: usize,
         end_face: String,
+        /// The chains Tangent and Smooth ends continue the faces beside.
+        start_chain: LoftEndChain,
+        end_chain: LoftEndChain,
         /// Direction ends by quarters round a whole circle (mitcad#2794).
         start_quarters: bool,
         end_quarters: bool,
@@ -307,6 +328,8 @@ use mitcad_model::sweeps::PathFrame;
 use mitcad_model::sweeps::ProfileFace;
 // The faces of a loft's Perpendicular ends (mitcad#2345).
 use mitcad_model::sweeps::LoftFace;
+// The chains its Tangent and Smooth ends continue the faces beside.
+use mitcad_model::BodyEdges;
 
 use super::shape::ffi::new_shape_list;
 use super::{Shape, failed, occt, profile};
@@ -598,6 +621,36 @@ fn loft_inputs(spec: &LoftSpec<'_, SharedPtr<Shape>>) -> Result<LoftInputs, Kern
     };
     let (start_has_face, start_face_body, start_face) = end_face(spec.start_face.as_ref())?;
     let (end_has_face, end_face_body, end_face) = end_face(spec.end_face.as_ref())?;
+    let mut end_chain =
+        |edges: Option<&BodyEdges<'_, SharedPtr<Shape>>>| -> Result<_, KernelError> {
+            let Some(edges) = edges else {
+                return Ok(ffi::LoftEndChain {
+                    body: 0,
+                    edges: Vec::new(),
+                    openings: Vec::new(),
+                    face: String::new(),
+                });
+            };
+            occt(edges.body)?;
+            bodies.push(edges.body.clone());
+            let chain = super::surface_fills::chain(edges, bodies.len() - 1);
+            Ok(ffi::LoftEndChain {
+                body: chain.body,
+                edges: chain.edges,
+                openings: chain
+                    .openings
+                    .into_iter()
+                    .map(|o| ffi::LoftEndOpening {
+                        index: o.index,
+                        faces: o.faces,
+                        at: o.at,
+                    })
+                    .collect(),
+                face: chain.face,
+            })
+        };
+    let start_chain = end_chain(spec.start_edges.as_ref())?;
+    let end_chain = end_chain(spec.end_edges.as_ref())?;
     let input = ffi::LoftInput {
         sections,
         centerline: spec.centerline.map(curves).unwrap_or_default(),
@@ -641,6 +694,8 @@ fn loft_inputs(spec: &LoftSpec<'_, SharedPtr<Shape>>) -> Result<LoftInputs, Kern
         end_has_face,
         end_face_body,
         end_face,
+        start_chain,
+        end_chain,
         start_quarters: spec.start.quarters,
         end_quarters: spec.end.quarters,
         reverse_pairing: spec.reverse_pairing,

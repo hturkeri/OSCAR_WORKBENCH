@@ -39,9 +39,15 @@
 #include <StepShape_ShellBasedSurfaceModel.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <TCollection_HAsciiString.hxx>
+#include <TDataStd_Name.hxx>
+#include <TDF_Label.hxx>
+#include <TDocStd_Document.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopoDS_Shape.hxx>
 #include <Transfer_FinderProcess.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <XSControl_TransferWriter.hxx>
 #include <XSControl_WorkSession.hxx>
 
@@ -232,13 +238,44 @@ void number_occurrences(const occ::handle<Interface_InterfaceModel>& model) {
   }
 }
 
+// Names the faces that OCCT's writer leaves out of the names of sub-shapes
+// (WriteSubshapeNames): it looks a face up as the shape holds it, while a
+// face with a location of its own (moved by a modelling operation) may be
+// recorded without it.
+void name_moved_faces(const occ::handle<TDocStd_Document>& document,
+                      const occ::handle<Transfer_FinderProcess>& process) {
+  const occ::handle<XCAFDoc_ShapeTool> shapes = XCAFDoc_DocumentTool::ShapeTool(document->Main());
+  NCollection_Sequence<TDF_Label> parts;
+  shapes->GetShapes(parts);
+  for (const TDF_Label& part : parts) {
+    NCollection_Sequence<TDF_Label> subs;
+    if (!XCAFDoc_ShapeTool::GetSubShapes(part, subs)) {
+      continue;
+    }
+    for (const TDF_Label& sub : subs) {
+      const TopoDS_Shape face = XCAFDoc_ShapeTool::GetShape(sub);
+      occ::handle<TDataStd_Name> name;
+      if (face.IsNull() || face.ShapeType() != TopAbs_FACE || !sub.FindAttribute(TDataStd_Name::GetID(), name)) {
+        continue;
+      }
+      TopLoc_Location location;
+      const occ::handle<StepRepr_RepresentationItem> found = STEPConstruct::FindEntity(process, face, location);
+      if (!found.IsNull() && (found->Name().IsNull() || found->Name()->IsEmpty())) {
+        found->SetName(new TCollection_HAsciiString(TCollection_AsciiString(name->Get())));
+      }
+    }
+  }
+}
+
 // Writes a document to a STEP file (the caller holds the exchange lock),
 // naming the representation items of `items` once it is transferred, with
 // the annotations of `parts` (mitcad#7236). Returns the annotations that
-// did not become data.
+// did not become data. With `face_names`, the names of the faces'
+// sub-shape labels (face selection sets, Body::face_names) are written as
+// the faces' names; a file without them stays as it was.
 std::vector<StepUnwritten> write_document(const occ::handle<TDocStd_Document>& document, const std::string& path,
                                           const StepWriteOptions& options,
-                                          const std::vector<detail::ItemName>& items,
+                                          const std::vector<detail::ItemName>& items, bool face_names,
                                           const std::vector<detail::AnnotatedPart>& parts = {},
                                           const std::vector<StepView>& views = {}) {
   DESTEP_Parameters parameters;
@@ -248,6 +285,7 @@ std::vector<StepUnwritten> write_document(const occ::handle<TDocStd_Document>& d
   parameters.WriteUnit = occt_unit(options.unit);
   parameters.WriteColor = true;
   parameters.WriteName = true;
+  parameters.WriteSubshapeNames = face_names;
 
   STEPCAFControl_Writer writer;
   writer.SetColorMode(true);
@@ -266,6 +304,9 @@ std::vector<StepUnwritten> write_document(const occ::handle<TDocStd_Document>& d
   // The same design, the same file (mitcad#3747).
   order_presentations(writer.ChangeWriter().Model());
   number_occurrences(writer.ChangeWriter().Model());
+  if (face_names) {
+    name_moved_faces(document, writer.ChangeWriter().WS()->TransferWriter()->FinderProcess());
+  }
   // XCAF's writer names products and instances only: the solids and sheets
   // of a part made of several bodies get their bodies' names here
   // (read_step reads them back as the bodies' names). Their shells carry
@@ -342,6 +383,9 @@ StepTree with_shapes_apart(const StepTree& tree) {
   return apart;
 }
 
+// Whether a body has faces named by face selection sets.
+bool named_faces(const Body& body) { return !body.face_names.empty(); }
+
 } // namespace
 
 void write_step(const std::string& path, const std::vector<Body>& bodies,
@@ -356,18 +400,21 @@ void write_step(const std::string& path, const std::vector<Body>& bodies,
   } else {
     detail::add_bodies(document, bodies);
   }
-  write_document(document, path, options, {});
+  write_document(document, path, options, {}, std::any_of(bodies.begin(), bodies.end(), named_faces));
 }
 
 std::vector<StepUnwritten> write_step_tree(const std::string& path, const StepTree& tree,
                                            const StepWriteOptions& options) {
   const auto lock = detail::exchange_lock();
   const occ::handle<TDocStd_Document> document = detail::new_document();
+  const bool face_names = std::any_of(tree.definitions.begin(), tree.definitions.end(), [](const auto& definition) {
+    return std::any_of(definition.bodies.begin(), definition.bodies.end(), named_faces);
+  });
   const bool annotated =
       std::any_of(tree.definitions.begin(), tree.definitions.end(),
                   [](const StepTree::Definition& definition) { return !definition.annotations.empty(); });
   if (!annotated) {
-    write_document(document, path, options, detail::add_tree(document, tree, detail::file_stem(path)));
+    write_document(document, path, options, detail::add_tree(document, tree, detail::file_stem(path)), face_names);
     return {};
   }
   if (options.schema != StepSchema::AP242) {
@@ -386,7 +433,7 @@ std::vector<StepUnwritten> write_step_tree(const std::string& path, const StepTr
     part.annotations = &apart.definitions[d].annotations;
     parts.push_back(std::move(part));
   }
-  return write_document(document, path, options, items, parts, apart.views);
+  return write_document(document, path, options, items, face_names, parts, apart.views);
 }
 
 namespace {

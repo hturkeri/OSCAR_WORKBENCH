@@ -2,7 +2,8 @@
 //! Blend Surface (mitcad#455): a surface bridging two chains of edges (of
 //! one body or two), each end leaving its chain repeating the face beside
 //! it up to its continuity (G0 through the edges, G1 tangent, G2 also
-//! curved as the face) and as full as its bulge asks. A new surface body
+//! curved as the face, G3 its curvature also changing as the face's) and as
+//! full as its bulge asks. A new surface body
 //! of one face `<feature>:blend`; with `stitch` the blend is sewn onto the
 //! two bodies where the edges meet, into the first body (the second is
 //! consumed).

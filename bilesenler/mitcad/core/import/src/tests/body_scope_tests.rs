@@ -31,12 +31,14 @@ fn verified_replay_and_fallback_preserve_existing_bodies() {
                         color: None,
                         shape: original.clone(),
                         face_colors: Vec::new(),
+                        face_names: Vec::new(),
                     },
                     ImportBody {
                         name: Some("Existing sheet".to_owned()),
                         color: None,
                         shape: sheet.clone(),
                         face_colors: Vec::new(),
+                        face_names: Vec::new(),
                     },
                 ]))
                 .unwrap();
@@ -142,6 +144,7 @@ fn scope_tracks_document_identity_and_worker_copies_and_restores_after_drop() {
             color: None,
             shape: shape.clone(),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }]))
         .unwrap();
     }
@@ -181,6 +184,7 @@ fn an_explicit_candidate_cannot_remove_a_receivers_body() {
         color: None,
         shape: shape.clone(),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }]))
     .unwrap();
     let uid = doc.bodies()[0].uid;

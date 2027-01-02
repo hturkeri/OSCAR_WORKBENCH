@@ -1049,7 +1049,9 @@ public:
   // `images` (one missing is not drawn). Logs "Decals drawn: …" when it
   // changes. The renderer takes what is drawn (drawnDecals).
   void setDecals(const std::vector<DecalShown>& shown, const QHash<QString, QImage>& images);
-  const std::vector<DecalShown>& drawnDecals() const { return m_drawnDecals; }
+  const std::vector<DecalShown>& drawnDecals(bool visibleFacesOnly = false) const {
+    return visibleFacesOnly && hasHiddenFaces() ? m_visibleDecals : m_drawnDecals;
+  }
   const QHash<QString, QImage>& drawnDecalImages() const { return m_drawnDecalImages; }
   // The Center of Mass marker (mitcad#1094, view/CenterOfMassView.cpp): a
   // crossed circle of constant size on screen at `at` (design coordinates,
@@ -1595,13 +1597,18 @@ public:
   private:
     OcctViewer& m_viewer;
   };
+  // Temporary face visibility for this design's view. Names are scoped to
+  // the body and its occurrence, and survive rebuilding its presentation.
+  void hideFaces(const Selection& selection);
+  void showHiddenFaces();
+  bool hasHiddenFaces() const { return !m_hiddenFaces.empty(); }
   // A design is installed: the first design bodies setBodies() brings into
   // an empty view are fitted, once (mitcad#467; view/FirstBodiesFit.hpp),
   // not the bodies shown again after the user hid every one.
-  void expectFirstBodies() { m_firstFit.arm(); }
+  void expectFirstBodies();
   // The bodies shown (setBodies), without command previews; bodies that
   // setGhosts() draws as ghosts are among them, as given.
-  std::vector<BodyDisplay> shownBodies() const;
+  std::vector<BodyDisplay> shownBodies(bool visibleFacesOnly = false) const;
   // What the view draws the design's bodies in, read from their objects and
   // compared with what each asks for (mitcad#6848; drawnLookFault), for the
   // UI tests' step expect-drawn-looks: a log line of what is asked for
@@ -3274,6 +3281,7 @@ private:
     SelectionItem item;                    // complete, except for bodies
     std::shared_ptr<geometry::Shape> body; // bodies: names sub-shapes
     bool highlight = false;
+    std::shared_ptr<geometry::Shape> visiblePart = nullptr; // subset drawn; names still come from body
     // The curve types of the body's edges as nameOwner found them, by the
     // edges' own shapes (the object's shape keeps them alive): whether a
     // spline is a line or a circle takes a fit, and each pick near the edge
@@ -3295,6 +3303,9 @@ private:
     std::string occurrence;
     occ::handle<AIS_Shape> object;
     std::shared_ptr<geometry::Shape> shape;
+    // The presentation alone when faces are hidden, sharing the remaining
+    // subshapes with the model for picking and their original materials.
+    std::shared_ptr<geometry::Shape> visiblePart;
     BodyDisplay::Style style;
     TopLoc_Location placement;
     QColor color;
@@ -3417,6 +3428,9 @@ private:
   void removeInstanceSet(InstanceSet& set);
   // For the UI tests (mitcad#3742): the objects drawn for the bodies.
   void logInstancedCopies();
+  void updateVisiblePart(BodyEntry& entry, const std::string& key);
+  void redrawFaceVisibility(const std::set<std::string>& changed);
+  void updateDecalFaceVisibility();
   // A shape (of the model's or the view's) drawn with the view's lines
   // (mitcad#1633, view/ViewEdges.hpp): its edges from detached copies, the
   // shown bodies' own where they have the edge (`first` tried first), so
@@ -4474,6 +4488,7 @@ private:
   std::map<std::string, InstanceSet> m_instanceSets;
   bool m_instancesPending = false;
   QString m_loggedInstances;
+  std::map<std::string, std::set<std::string>> m_hiddenFaces;
   QStringList m_ghosts; // setGhosts()
   // Inactive ghosts (mitcad#420): the scope, the setting, the sketch
   // entities, profiles and datums drawn pale, and the log line last written.
@@ -5505,6 +5520,11 @@ private:
   QPointF m_panRemainder;
   bool m_pointerMoving = false; // in UpdateMousePosition: a drag zoom's step
   bool m_f4Press = false;
+  // MiHAD: a left press without keys whose drag navigates (the scheme's plain
+  // Left drag row, LeftOrbit), and whether it has moved farther than a click:
+  // until then the view gets no move, so a click never turns it.
+  bool m_leftNavigation = false;
+  bool m_leftNavigationMoved = false;
   // A middle-button double-click shows the home view (mitcad#2663,
   // view/MiddleHomeClick.hpp); passHeldMiddlePress gives the view the held
   // press when it turns out to be a drag.
@@ -6310,6 +6330,7 @@ private:
   std::vector<occ::handle<AIS_InteractiveObject>> m_decalObjects;
   QHash<QString, occ::handle<Graphic3d_Texture2D>> m_decalTextures;
   std::vector<DecalShown> m_drawnDecals;
+  std::vector<DecalShown> m_visibleDecals;
   QHash<QString, QImage> m_drawnDecalImages;
   QString m_loggedDecals = QStringLiteral("Decals drawn: none");
   // A 3D mouse's motion (setSpaceMouseRates, mitcad#951): its rates, the

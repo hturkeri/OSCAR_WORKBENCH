@@ -38,7 +38,7 @@ MODIFY="Press Pull | Fillet | Chamfer | Router Edge | Shell | Knurl | Draft"
 MODIFY="$MODIFY | - | Offset Face | Move Face | Replace Face | Fill Cavity | Split Face | Delete Face"
 # The edits of a body's faces by themselves (mitcad#7919).
 MODIFY="$MODIFY | Synchronous Modeling > [Linear Dimension | Radial Dimension | Fillet Radius | Move Face | Offset Face | Replace Face | Offset Surface | Delete Face]"
-MODIFY="$MODIFY | - | Combine | Split Body | Panelize | Scale | Wrap Body"
+MODIFY="$MODIFY | - | Combine | Split Body | Panelize | Scale | Make Parametric | Wrap Body"
 # The Mesh menu: second places of the Mesh tab's tools, Convert Mesh first
 # (mitcad#5250).
 MODIFY="$MODIFY | Mesh > [Convert Mesh | Mesh Section | Repair Mesh | Decimate Mesh | Remove Region | Segment Mesh | Fit Surface"
@@ -80,17 +80,17 @@ CONSTRUCT="$CONSTRUCT | Point Offset from Plane or Face | Points from Coordinate
 CONSTRUCT="$CONSTRUCT | Point at Body Center of Mass"
 # The Surface tab's CONSTRUCT group ends with the construction sets (mitcad#2514).
 SURFACE_CONSTRUCT="$CONSTRUCT | - | New Construction Set | Deactivate Construction Set"
-INSPECT="Measure | Interference | Motion Study… | Tolerance Stack | Manufacturing Check | Section Analysis | Print Analysis | Draft Analysis | Symmetry Check | Point Cloud Deviation | Minimum Radius | Continuity Analysis | Minimum Distance | Accessibility Analysis | Thickness Analysis | Zebra | Curvature Map | Isocurve Analysis | Environment Map | Surface Type Analysis | Curvature Comb | Check Geometry | Wing Parameter | Physical Properties | Center of Mass | Add To-do"
+INSPECT="Measure | Interference | Motion Study… | Tolerance Stack | Manufacturing Check | Section Analysis | Print Analysis | Draft Analysis | Symmetry Check | Point Cloud Deviation | Minimum Radius | Continuity Analysis | Minimum Distance | Accessibility Analysis | Thickness Analysis | Zebra | Curvature Map | Isocurve Analysis | Environment Map | Surface Type Analysis | Highlight Lines | Section Curvature | Surface Deviation | Curvature Comb | Check Geometry | Wing Parameter | Physical Properties | Center of Mass | Add To-do"
 # Insert in five sections, Insert from Library its one button (mitcad#4193).
 INSERT="Insert from Library | Insert Component | From an Open Design… | Component from Web… | Insert Board…"
 INSERT="$INSERT | - | Import… | Insert Mesh | - | Insert DXF | Insert SVG | Insert Points"
 INSERT="$INSERT | - | Image Reference | Point Cloud | - | Decal"
 SURFACE_CREATE="Create Sketch | - | Surface Extrude | Surface Revolve | Surface Sweep | Surface Loft | Surface Helix"
-SURFACE_CREATE="$SURFACE_CREATE | - | Patch | Ruled Surface | Boundary Surface | Blend Surface | - | Offset Surface | Midsurface"
+SURFACE_CREATE="$SURFACE_CREATE | - | Patch | Ruled Surface | Boundary Surface | Blend Surface | Face Blend | Section Surface | - | Offset Surface | Variable Offset | Midsurface"
 # Reference Geometry (mitcad#3360, formerly Reference Faces) and Reference
 # Edges (mitcad#3200).
 SURFACE_CREATE="$SURFACE_CREATE | - | Reference Geometry | Reference Edges"
-SURFACE_MODIFY="Trim | Untrim | Extend | - | Stitch | Unstitch | Flatten | Reverse Normal | - | Match Surface | Fair Surface | Rebuild Surface"
+SURFACE_MODIFY="Trim | Untrim | Extend | - | Stitch | Unstitch | Flatten | Reverse Normal | - | Match Surface | Fair Surface | Rebuild Surface | Edit Surface | Refit Surface | Deform Body"
 SURFACE_MODIFY="$SURFACE_MODIFY | - | Thicken | Boundary Fill"
 SHEET_CREATE="Create Sketch | - | Face | Flange | Contour Flange | Hem | Convert to Sheet Metal | Insert Sheet Parts… | Lofted Flange | Contour Roll | Swept Flange | - | Bend | Fold | Jog | Bump Bending"
 SHEET_MODIFY="Sheet Cut | Perforate | Bead | Extend | Punch"

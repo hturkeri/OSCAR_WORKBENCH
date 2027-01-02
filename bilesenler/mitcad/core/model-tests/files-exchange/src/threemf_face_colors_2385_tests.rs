@@ -44,6 +44,7 @@ fn design() -> (Document<MockKernel>, BodyUid, BodyUid) {
         color: None,
         shape: MockShape::imported("block", 6),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     };
     doc.kernel().files.borrow_mut().insert(
         "/models/sign.step".to_owned(),

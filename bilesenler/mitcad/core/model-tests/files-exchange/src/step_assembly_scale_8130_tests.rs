@@ -59,6 +59,7 @@ fn plant() -> ImportAssembly<MockShape> {
                 face: 1,
                 color: [0.0, 1.0, 0.0],
             }],
+            face_names: Vec::new(),
         }],
         instances: Vec::new(),
     });

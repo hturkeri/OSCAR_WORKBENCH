@@ -762,7 +762,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 return Err("a blend needs a chain of edges at each end".into());
             }
             let mut value = self.chain_value(component, &side.body, &side.edges, names)?;
-            value["continuity"] = json!(order(&b.continuity[i])?);
+            value["continuity"] = json!(order_g3(&b.continuity[i])?);
             if b.bulge[i] != 0.0 {
                 if b.bulge[i] < -0.9 {
                     return Err(NotMapped::Unmapped(format!(
@@ -903,7 +903,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
         let m: k::SurfaceMatch = f.typed()?;
         let body = self.body(&m.body)?;
         let mut def = json!({"type": "match_surface", "body": body.to_string(),
-            "continuity": order(&m.order)?});
+            "continuity": order_g3(&m.order)?});
         match m.faces.as_slice() {
             [] => {}
             [at] => {
@@ -969,6 +969,15 @@ impl<K: Kernel> Importer<'_, '_, K> {
         self.add(&def, Some(&f.name), component)?;
         Ok(Mapped::parametric())
     }
+}
+
+/// A blend's or a match's continuity of the file, which goes up to G3 as
+/// MitCad's does.
+fn order_g3(g: &str) -> Result<&'static str, NotMapped> {
+    if g.eq_ignore_ascii_case("g3") {
+        return Ok("g3");
+    }
+    order(g)
 }
 
 /// A continuity of the file (`g0` to `g3`) as MitCad's.

@@ -86,6 +86,11 @@ pub use usdz_animation::{
 // and face appearances written as the faces' colours (mitcad#2313).
 mod face_colors;
 pub(crate) use face_colors::{color_key, imported_color_look};
+// Faces of face selection sets written with the sets' names to STEP.
+mod face_names;
+
+// Documents of other CAD programs with named groups (SpaceClaim).
+mod design_import;
 // A sketch's curves in an IGES file as wire geometry (mitcad#3540).
 mod sketch_iges;
 // Support Regions written as a slicer's support painting (mitcad#4406).
@@ -101,9 +106,10 @@ pub use print_textures::{NoRelief, PrintAppearanceReport};
 // The data the kernel reads and writes, below the model (mitcad#777).
 pub use mitcad_model_base::exchange::{
     BodyKind, BodyPlacement, ExportBody, ExportDefinition, ExportFormat, ExportInstance,
-    ExportOptions, ExportTree, FaceColor, FaceMeshes, FacedTriangleMesh, FileRead, ImportAssembly,
-    ImportBody, ImportInstance, ImportPart, LengthUnit, MeshTolerance, ReadOptions, Refinement,
-    RefinementPreset, StepSchema, TriangleMesh,
+    ExportOptions, ExportTree, FaceColor, FaceLabel, FaceMeshes, FacedTriangleMesh, FileRead,
+    ImportAssembly, ImportBody, ImportDesign, ImportGroup, ImportInstance, ImportMember,
+    ImportPart, LengthUnit, MeshTolerance, ReadOptions, Refinement, RefinementPreset, StepSchema,
+    TriangleMesh,
 };
 
 /// Where exported bodies are (mitcad#17, mitcad#19).
@@ -326,6 +332,9 @@ pub struct Exported {
     /// 3MF with a slicer's settings (mitcad#2008): geometry only or a
     /// print project.
     pub delivery: Option<crate::print_files::Delivery>,
+    /// STEP: the names written on faces (selection sets that hold faces),
+    /// each with a body and the number of its faces that have it.
+    pub named_faces: Vec<(String, BodyUid, usize)>,
     /// 3MF with a slicer's settings (mitcad#4348): the filament slots of
     /// each written part's faces coloured on their own (0 the first), in
     /// `parts` order; empty for a part without them or not painted.
@@ -682,7 +691,7 @@ impl<K: Kernel> Document<K> {
             })
         })?;
         // Faces coloured on their own in the file (mitcad#2313): face
-        // appearances, in the same undo step.
+        // appearances, in the same undo step; so are the faces' names.
         let mut coloured = Vec::with_capacity(added.len());
         for ((feature, (def, _, _)), base) in added.iter().zip(&defs).zip(&features) {
             let mut inputs = Vec::new();
@@ -708,7 +717,26 @@ impl<K: Kernel> Document<K> {
         } else {
             vec![Vec::new(); added.len()]
         };
-        if any_painted || looks_made {
+        // Faces the file names: selection sets of the names.
+        let mut any_named = false;
+        for (((feature, (def, _, _)), base), warnings) in
+            added.iter().zip(&defs).zip(&features).zip(&mut painted)
+        {
+            let FeatureDef::Base(def) = def else {
+                continue;
+            };
+            if !matches!(def.operation, Operation::NewBody | Operation::NewComponent) {
+                continue;
+            }
+            for (i, body) in (0..).zip(&base.bodies) {
+                if !body.face_names.is_empty() {
+                    let uid = def.body_uid(feature.uid, i);
+                    warnings.append(&mut self.name_imported_faces(uid, &body.face_names));
+                    any_named = true;
+                }
+            }
+        }
+        if any_painted || any_named || looks_made {
             self.merge_undo(depth, label);
         }
         // What the bodies' colours could not do (mitcad#2423) first.
@@ -1445,8 +1473,37 @@ impl<K: Kernel> Document<K> {
                 }
             })
             .collect();
+        // STEP names the faces of face selection sets after the sets, the
+        // boundary names of meshers (polyMesher, Gmsh, Fluent Meshing).
+        let mut named_warnings = Vec::new();
+        let face_names: Vec<Vec<FaceLabel>> = chosen
+            .iter()
+            .map(|b| {
+                if format == ExportFormat::Step {
+                    let (labels, mut warnings) = self.face_labels(b.uid);
+                    named_warnings.append(&mut warnings);
+                    labels
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let mut named_faces = Vec::new();
+        for set in self.selection_sets() {
+            for (body, labels) in chosen.iter().zip(&face_names) {
+                let count = labels.iter().filter(|l| l.name == set.name).count();
+                if count > 0 {
+                    named_faces.push((set.name.clone(), body.uid, count));
+                }
+            }
+        }
         let mut out = Vec::with_capacity(chosen.len());
-        for ((body, placements), face_colors) in chosen.iter().zip(&placed).zip(&face_colors) {
+        for (((body, placements), face_colors), face_names) in chosen
+            .iter()
+            .zip(&placed)
+            .zip(&face_colors)
+            .zip(&face_names)
+        {
             // Stopped by the monitor between bodies, before the kernel
             // writes the file (mitcad#5116).
             self.export_stopped()?;
@@ -1469,6 +1526,7 @@ impl<K: Kernel> Document<K> {
                 shape: body.shape,
                 placements,
                 face_colors,
+                face_names,
             });
         }
         // STEP keeps the design's components as its assemblies
@@ -1523,6 +1581,8 @@ impl<K: Kernel> Document<K> {
             if written {
                 return Ok(Exported {
                     bodies: chosen.iter().map(|b| b.uid).collect(),
+                    warnings: named_warnings,
+                    named_faces,
                     annotations: report,
                     ..Exported::default()
                 });
@@ -1538,6 +1598,8 @@ impl<K: Kernel> Document<K> {
             .map_err(kernel_error)?;
         Ok(Exported {
             bodies: chosen.iter().map(|b| b.uid).collect(),
+            warnings: named_warnings,
+            named_faces,
             ..Exported::default()
         })
     }
@@ -2024,6 +2086,7 @@ impl<K: Kernel> Document<K> {
                 placements,
                 // The faces' own colours as materials (mitcad#3837).
                 face_colors: faces,
+                face_names: &[],
             })
             .collect();
         self.kernel()

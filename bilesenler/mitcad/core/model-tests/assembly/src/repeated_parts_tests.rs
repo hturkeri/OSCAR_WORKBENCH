@@ -31,6 +31,7 @@ fn body(name: &str, history: &str, faces: usize, color: Option<[f64; 3]>) -> Imp
         color,
         shape: MockShape::imported(history, faces),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }
 }
 

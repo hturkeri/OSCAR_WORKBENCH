@@ -154,6 +154,7 @@ fn mesh_bodies_are_left_out_and_several_components_have_no_one_curve() {
                 color: None,
                 shape: MockShape::imported(history, faces),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }],
         );
         // Into the root itself: a STEP file has a component of its own else.

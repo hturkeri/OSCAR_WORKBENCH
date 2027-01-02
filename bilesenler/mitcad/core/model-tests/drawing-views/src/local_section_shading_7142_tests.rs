@@ -242,6 +242,7 @@ fn a_body_of_mesh_faces_keeps_its_color() {
         color: None,
         shape,
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     };
     let files = &doc.kernel().files;
     files.borrow_mut().insert("scan.stl".to_owned(), vec![scan]);

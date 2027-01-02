@@ -35,6 +35,12 @@ void add_body(FileStructure& out, io::Body& body, ShapeList& shapes) {
     color.color = {rounded(face.color.r), rounded(face.color.g), rounded(face.color.b)};
     info.face_colors.push_back(color);
   }
+  for (const io::FaceName& face : body.face_names) {
+    StructureFaceName name;
+    name.face = face.face;
+    name.name = rust::String::lossy(face.name);
+    info.face_names.push_back(std::move(name));
+  }
   out.bodies.push_back(std::move(info));
   shapes.push(std::make_shared<geometry::Shape>(std::move(body.shape)));
 }

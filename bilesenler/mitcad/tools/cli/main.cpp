@@ -313,6 +313,19 @@ const char* const kUsage = R"(usage:
       Prints each body (solid or sheet, validity, volume) and the report.
       --history also takes the bodies of the .smbh blobs (with ASM history,
       often copies), --owners also bodies of which only faces are saved.
+  mitcad-cli import-parametric <file.step> [--save <out.mitcad>] [--report <report.json>]
+                        [--keep-reference] [--seconds <s>] [--body-seconds <s>] [--jobs <n>] [--json]
+      The file's bodies made again as sketches, features and parameters:
+      turned bodies, rows of round holes, vanes and slots, turned
+      openings and fillets, whole or a sector (reference/mihad-additions.md, "Bodies
+      without history made parametric"). What is not recognized stays a
+      plain solid; the report names it and compares each body with the
+      file's. --keep-reference keeps the imported bodies beside them.
+      --seconds is the time the conversion may take and --body-seconds
+      one body: when it is over a body is ended with what was recognized,
+      the rest as plain solids, or stays as imported, and the report says
+      so. --jobs documents plan the file's bodies side by side.
+      The exit code is 1 when a body stays as imported.
   mitcad-cli import-fcstd <file.FCStd> [--save <out.mitcad>] [--report <report.json>]
                           [--bodies-only | --preserve-history] [--reference <dump.json>]
                           [--set <name>=<expression>]... [--json]
@@ -880,6 +893,7 @@ using mitcad::cli::Arguments;
 using mitcad::cli::import;
 using mitcad::cli::import_f3d;
 using mitcad::cli::import_fcstd;
+using mitcad::cli::import_parametric;
 using mitcad::cli::import_ipt;
 using mitcad::cli::import_iam;
 using mitcad::cli::import_ifc;
@@ -2137,6 +2151,9 @@ int run(int argc, char* argv[]) {
     }
     if (mode == "import-fcstd") {
       return import_fcstd(args);
+    }
+    if (mode == "import-parametric") {
+      return import_parametric(args);
     }
     if (mode == "import-ipt") {
       return import_ipt(args);

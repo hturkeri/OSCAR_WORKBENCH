@@ -287,6 +287,10 @@ struct FileOut<'a> {
     // Selection sets (mitcad#2192), when there are any.
     #[serde(skip_serializing_if = "<[crate::document::SelectionSet]>::is_empty")]
     selection_sets: &'a [crate::document::SelectionSet],
+    /// The sets' faces once more, as MitCad 0.81's named faces: scripts read
+    /// and edit this list (`document/named_faces.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    named_faces: Vec<crate::document::NamedFaceFile>,
     // Accepted overlaps (mitcad#7242), when there are any.
     #[serde(skip_serializing_if = "<[crate::document::AcceptedOverlap]>::is_empty")]
     accepted_overlaps: &'a [crate::document::AcceptedOverlap],
@@ -1194,6 +1198,7 @@ fn write_file<T>(
             })
             .collect(),
         selection_sets: &state.selection_sets,
+        named_faces: state.named_faces_file(),
         accepted_overlaps: &state.accepted_overlaps,
         point_clouds: &state.point_clouds,
         decals: &state.decals,
@@ -1873,6 +1878,8 @@ const TOP_FIELDS: &[&str] = &[
     "parameter_group_properties",
     // Selection sets (mitcad#2192).
     "selection_sets",
+    // The faces of the selection sets, as MitCad 0.81's named faces.
+    "named_faces",
     // Point clouds (mitcad#2240).
     "point_clouds",
     // Decals (mitcad#2244).
@@ -2991,6 +2998,38 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             return Err(invalid(format!(
                 "selection_sets[{i}]: selection set {} is listed more than once",
                 set.name
+            )));
+        }
+    }
+    // Named faces of MitCad 0.81, which become selection sets once the state
+    // is read. None when the file has no such list.
+    let named_faces = top
+        .contains_key("named_faces")
+        .then(|| array(&mut top, "named_faces", false))
+        .transpose()?
+        .map(|items| {
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| {
+                    serde_json::from_value::<crate::document::NamedFaceFile>(value)
+                        .map_err(|e| schema(format!("named_faces[{i}]: {e}")))?
+                        .checked()
+                        .map_err(|e| invalid(format!("named_faces[{i}]: {e}")))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    for (i, named) in named_faces.iter().flatten().enumerate() {
+        if named_faces
+            .iter()
+            .flatten()
+            .take(i)
+            .any(|n| n.name == named.name)
+        {
+            return Err(invalid(format!(
+                "named_faces[{i}]: named face {} is listed more than once",
+                named.name
             )));
         }
     }
@@ -4153,6 +4192,9 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
     state.symbols = symbols;
     state.accepted_overlaps = accepted_overlaps;
     state.selection_sets = selection_sets;
+    if let Some(named) = named_faces {
+        warnings.extend(state.adopt_named_faces(named));
+    }
     state.prune_selection_sets();
     state.decals = decals;
     // Explode views (mitcad#2113): of components that exist, the

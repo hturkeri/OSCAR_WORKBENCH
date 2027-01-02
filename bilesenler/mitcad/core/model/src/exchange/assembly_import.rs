@@ -86,20 +86,25 @@ pub struct ImportWrapper {
 
 /// Whether a file at `path` is of the formats an import wraps in a
 /// component by default (mitcad#1629): STEP, IGES and BRep, glTF
-/// (mitcad#1826), whose node trees are components too, and `.serp`
-/// (mitcad#1870), by the extension.
+/// (mitcad#1826), whose node trees are components too, `.serp`
+/// (mitcad#1870), and SpaceClaim documents, by the extension.
 fn wrapped_format(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| {
             [
-                "step", "stp", "iges", "igs", "brep", "brp", "glb", "gltf", "serp",
+                "step", "stp", "iges", "igs", "brep", "brp", "glb", "gltf", "serp", "scdoc",
+                "scdocx", "dsco",
             ]
             .iter()
             .any(|known| e.eq_ignore_ascii_case(known))
         })
 }
+
+/// An assembly brought in: what was made, the component it is wrapped in,
+/// and the part of each component made.
+type ImportedAssembly = (ImportedFile, Option<ImportWrapper>, Vec<usize>);
 
 /// The name of the component an import wraps the file in: the file's name
 /// without directories and its extension (`bracket` for
@@ -602,6 +607,7 @@ impl<K: Kernel> Document<K> {
                 let annotations = self.imported_annotations(annotations, &hosts);
                 Ok((imported, wrapper, annotations))
             }
+            FileRead::Design(design) => self.import_design(path, design, name, wrap).map(bare),
         }
     }
 
@@ -609,12 +615,12 @@ impl<K: Kernel> Document<K> {
     /// [`Document::import_file_structured`]), with `wrap` placed in a new
     /// component named after the file; nothing stays of a failed import.
     /// Also each component's part.
-    fn import_assembly(
+    pub(super) fn import_assembly(
         &mut self,
         path: &str,
         assembly: ImportAssembly<K::Shape>,
         wrap: bool,
-    ) -> Result<(ImportedFile, Option<ImportWrapper>, Vec<usize>), ModelError> {
+    ) -> Result<ImportedAssembly, ModelError> {
         let ImportAssembly { mut parts, roots } = assembly;
         let count = parts.len();
         let mut warnings = Vec::new();

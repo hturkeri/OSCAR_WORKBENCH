@@ -43,6 +43,7 @@ fn mesh_body() -> ImportBody<MockShape> {
         // The mock kernel's mesh body: its history names a mesh.
         shape: MockShape::imported("mesh triangles", 4),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }
 }
 

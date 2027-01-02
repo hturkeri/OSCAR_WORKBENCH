@@ -114,6 +114,7 @@ std::string save_document(mitcad::Document& document, const std::string& path, c
 int import(const std::vector<std::string>& args);
 int import_f3d(const std::vector<std::string>& args);
 int import_fcstd(const std::vector<std::string>& args);
+int import_parametric(const std::vector<std::string>& args);
 int import_ipt(const std::vector<std::string>& args);
 int import_iam(const std::vector<std::string>& args);
 int import_ifc(const std::vector<std::string>& args);

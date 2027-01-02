@@ -2,6 +2,7 @@
 #include "mitcad/geometry/surfaces.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -42,6 +43,8 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <Geom2d_Curve.hxx>
+#include <Standard_Failure.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_Curve.hxx>
 #include <Geom_OffsetSurface.hxx>
@@ -341,6 +344,9 @@ GeomAbs_Shape order_of(Continuity continuity) {
     return GeomAbs_G1;
   case Continuity::G2:
     return GeomAbs_C1;
+  case Continuity::G3:
+    throw std::invalid_argument("patch: a patch meets the face beside an edge up to G2 (the same curvature); G3 is for "
+                                "Match Surface and Blend Surface");
   case Continuity::G0:
     break;
   }
@@ -939,13 +945,67 @@ ShapePtr split_at_creases(const Shape& sheet) {
   return std::make_shared<Shape>(split, faces);
 }
 
-// OCCT's thick offset of the sheet by `d` with the join `join`; the sheet
-// is written into.
+// OCCT's thick offset of the sheet by `d` with the join `join`; null where
+// OCCT gave up inside. The sheet is written into.
 std::unique_ptr<BRepOffset_MakeOffset> offset_of(const Shape& sheet, double d, GeomAbs_JoinType join) {
   auto maker = std::make_unique<BRepOffset_MakeOffset>();
   maker->Initialize(offset_input(sheet.occt()), d, kTolerance, BRepOffset_Skin, false, false, join, true);
-  detail::interruptible([&](const Message_ProgressRange& range) { maker->MakeOffsetShape(range); });
+  try {
+    detail::interruptible([&](const Message_ProgressRange& range) { maker->MakeOffsetShape(range); });
+  } catch (const Standard_OutOfMemory&) {
+    throw;
+  } catch (const Standard_Failure&) {
+    return nullptr; // the kernel's own words say nothing to a user
+  }
   return maker;
+}
+
+constexpr const char* kFades =
+    "thicken failed; two faces of the surface run into each other smoothly along part of an edge and at a slight angle "
+    "along the rest; thicken them as surfaces of their own";
+
+// Whether faces of a sheet run into each other smoothly along part of an
+// edge and at a slight angle along the rest: the kernel can take such an
+// edge neither for a crease nor for a smooth one.
+bool fades_into_a_crease(const Shape& sheet) {
+  const detail::EdgeFaces edge_faces(sheet);
+  for (int e = 0; e < sheet.edge_count(); ++e) {
+    const std::vector<int> faces = edge_faces.at(e);
+    if (faces.size() != 2 || faces.front() == faces.back() || BRep_Tool::Degenerated(sheet.edge(e))) {
+      continue;
+    }
+    double least = 1.0e9;
+    double most = 0.0;
+    constexpr int kLooks = 32;
+    for (int i = 1; i < kLooks; ++i) {
+      std::array<gp_Vec, 2> normals;
+      for (const std::size_t side : {0, 1}) {
+        const TopoDS_Face& face = sheet.face(faces[side]);
+        double first = 0.0;
+        double last = 0.0;
+        const occ::handle<Geom2d_Curve> on = BRep_Tool::CurveOnSurface(sheet.edge(e), face, first, last);
+        if (on.IsNull()) {
+          return false;
+        }
+        const gp_Pnt2d uv = on->Value(first + (last - first) * i / kLooks);
+        gp_Pnt p;
+        gp_Vec du;
+        gp_Vec dv;
+        BRep_Tool::Surface(face)->D1(uv.X(), uv.Y(), p, du, dv);
+        normals[side] = du.Crossed(dv);
+      }
+      if (normals[0].Magnitude() < 1.0e-12 || normals[1].Magnitude() < 1.0e-12) {
+        continue;
+      }
+      const double angle = normals[0].Angle(normals[1]);
+      least = std::min({least, angle, std::acos(-1.0) - angle});
+      most = std::max(most, std::min(angle, std::acos(-1.0) - angle));
+    }
+    if (least < 1.0e-2 && most > 1.0e-4 && most > 2.0 * least) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // --- Thicken's trace (mitcad#5672)
@@ -1248,6 +1308,9 @@ std::unique_ptr<BRepOffset_MakeOffset> traced_offset(const Shape& sheet, double 
     const ThickenStep step(what);
     maker = offset_of(sheet, d, join);
   }
+  if (!maker) {
+    return nullptr; // the kernel gave up inside
+  }
   if (tracing_thicken()) {
     int solids = 0;
     int faces = 0;
@@ -1549,10 +1612,17 @@ ShapePtr thick_solid(const std::string& feature, const Shape& sheet, double wall
     // (An offset with faces left untrimmed, not done, still tells the side
     // the kernel took: made the other way when that is the wrong one, else
     // refused below, mitcad#6514.)
-    if (!detail::offset_readable(*maker)) {
+    if (!maker && !creased) {
+      // Extended faces that do not meet (a hole across a ridge): the arc
+      // join, as below.
+      copy = detail::working_copy(sheet);
+      maker = traced_offset(*copy, d, GeomAbs_Arc);
+      by_arcs = true;
+    }
+    if (!maker || !detail::offset_readable(*maker)) {
       // A C0 face is refused before any offset (mitcad#5969): its crease
       // is the cause, not its curvature or the thickness.
-      if (maker->Error() == BRepOffset_C0Geometry) {
+      if (maker && maker->Error() == BRepOffset_C0Geometry) {
         throw std::runtime_error(detail::creased_offset_error(
             sheet, {}, "thicken failed; the surface could not be thickened", "thicken"));
       }
@@ -1566,16 +1636,25 @@ ShapePtr thick_solid(const std::string& feature, const Shape& sheet, double wall
     if (creased && !sound_solid(*maker, "the arc join's solid")) {
       refuse_wall(sheet, wall, kCreaseRefusal, search, behind);
     }
+    // Edges between the pieces of a split face (split_at_creases) come
+    // without the flag that their curves run over one range, which they
+    // do; the check takes that for an error.
+    for (TopExp_Explorer it(maker->Shape(), TopAbs_EDGE); it.More(); it.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+      if (!BRep_Tool::SameRange(edge)) {
+        BRepLib::SameRange(edge);
+      }
+    }
     // Faces meeting at a crease that fades into a tangency along their
     // edge (a die formed transition's bands, sharp at a rectangle's corner
     // and smooth at the circle, mitcad#2584): the extended faces' walls
     // meet at no angle there and the intersection join can leave no solid
     // or one that is not sound; then the arc join, rounding the crease on
     // the outside instead, where it gives a sound solid.
-    if (!creased && !sound_solid(*maker, "the intersection join's solid")) {
+    if (!by_arcs && !sound_solid(*maker, "the intersection join's solid")) {
       ShapePtr arc_copy = detail::working_copy(sheet);
       std::unique_ptr<BRepOffset_MakeOffset> arc = traced_offset(*arc_copy, d, GeomAbs_Arc);
-      if (sound_solid(*arc, "the arc join's solid")) {
+      if (arc && sound_solid(*arc, "the arc join's solid")) {
         maker = std::move(arc);
         copy = arc_copy;
         by_arcs = true;
@@ -1584,7 +1663,9 @@ ShapePtr thick_solid(const std::string& feature, const Shape& sheet, double wall
     const ThickenStep naming("the naming and checks of the thickened solid");
     const TopoDS_Shape result = maker->Shape();
     if (!TopExp_Explorer(result, TopAbs_SOLID).More()) {
-      refuse_wall(sheet, wall, "thicken failed; the thickened surface does not close", search, behind);
+      refuse_wall(sheet, wall,
+                  fades_into_a_crease(sheet) ? kFades : "thicken failed; the thickened surface does not close", search,
+                  behind);
     }
     NCollection_List<TopoDS_Shape> arguments;
     arguments.Append(copy->occt());
@@ -1747,6 +1828,9 @@ ShapePtr thick_solid(const std::string& feature, const Shape& sheet, double wall
           refuse_closed_wall(sheet, closed, wall, behind);
         }
         refuse_curved_wall(sheet, wall, behind);
+      }
+      if (fades_into_a_crease(sheet)) {
+        throw std::runtime_error(kFades);
       }
       detail::require_valid(thick->occt(), "thicken");
     }
@@ -2018,6 +2102,20 @@ ShapePtr thick_part(const std::string& feature, const Shape& sheet, double thick
   }
   const Shape& start = ready ? *ready : sheet;
   if (!symmetric) {
+    // Faces that stay C0 (a tube as a B-spline surface with weights, Edit
+    // Surface's) in pieces, which keep their names: the kernel's offset
+    // refuses them whole.
+    if (const ShapePtr pieces = split_at_creases(start)) {
+      try {
+        return thick_solid(feature, *pieces, thickness);
+      } catch (const Cancelled&) {
+        throw;
+      } catch (const std::exception& error) {
+        if (tracing_thicken()) {
+          thicken_line("the wall from the sheet's pieces: %s", error.what());
+        }
+      }
+    }
     return thick_solid(feature, start, thickness);
   }
   const double half = std::abs(thickness) / 2;

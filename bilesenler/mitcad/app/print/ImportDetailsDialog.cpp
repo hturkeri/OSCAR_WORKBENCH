@@ -79,11 +79,14 @@ void ImportDetailsDialog::build(const QString& window, const QString& title,
   resize(kTextWidth + 48, std::min(textHeight + buttons->sizeHint().height() + 40, 560));
 }
 
-void ImportDetailsDialog::showReport(const PrintImportSummary& summary, QWidget* parent) {
+void ImportDetailsDialog::showReport(const PrintImportSummary& summary, QWidget* parent, const QString& title) {
   if (summary.details.isEmpty()) {
     return;
   }
   ImportDetailsDialog dialog(summary, parent);
+  if (!title.isEmpty()) {
+    dialog.setWindowTitle(title);
+  }
   present(dialog, summary.details);
 }
 

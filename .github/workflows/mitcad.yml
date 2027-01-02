@@ -48,4 +48,4 @@ jobs:
         run: >
           cargo test -p mitcad-model-tests-assembly -p mitcad-model-tests-files-exchange
           -p mitcad-model-tests-features-construction
-          -p mitcad-asm -p mitcad-xt -p mitcad-scdoc
+          -p mitcad-asm -p mitcad-xt -p mitcad-scxt -p mitcad-scdoc

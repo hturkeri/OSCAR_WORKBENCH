@@ -502,6 +502,7 @@ pub(crate) fn build_xt_bodies(
             color: colour,
             shape,
             face_colors,
+            face_names: Vec::new(),
         });
     }
     BuiltBodies {

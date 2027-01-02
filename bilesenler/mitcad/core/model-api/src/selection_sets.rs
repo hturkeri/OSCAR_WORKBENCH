@@ -12,6 +12,7 @@ use super::dispatch::named_enum;
 use mitcad_model::features::OccurrencePath;
 use mitcad_model::ids::{BodyUid, ComponentUid, FeatureUid};
 use mitcad_model::kernel::Kernel;
+use mitcad_model::topo::FaceName;
 use mitcad_model::{Document, SetMember};
 
 /// A member in a command: a body (`body`), a feature (`feature`: a sketch,
@@ -24,6 +25,9 @@ pub(crate) struct MemberInput {
     /// A body's uid (`F2.b0`) or its name at the marker.
     #[serde(default)]
     body: Option<String>,
+    /// A topological face name on the body.
+    #[serde(default)]
+    face: Option<FaceName>,
     /// A feature's uid (`F5`) or name.
     #[serde(default)]
     feature: Option<String>,
@@ -78,6 +82,11 @@ fn path_of<K: Kernel>(doc: &Document<K>, text: Option<&str>) -> Result<Occurrenc
 /// A member of a command as the model keeps it.
 fn member_of<K: Kernel>(doc: &Document<K>, input: &MemberInput) -> Result<SetMember, ApiError> {
     let occurrence = path_of(doc, input.occurrence.as_deref())?;
+    if input.face.is_some() && (input.body.is_none() || input.feature.is_some()) {
+        return Err(ApiError(
+            "a face member needs its body and occurrence path only".to_owned(),
+        ));
+    }
     match (&input.body, &input.feature) {
         (Some(body), None) => {
             let body = match body.trim().parse::<BodyUid>() {
@@ -91,7 +100,14 @@ fn member_of<K: Kernel>(doc: &Document<K>, input: &MemberInput) -> Result<SetMem
                         ApiError(format!("no body at the timeline marker is named {body}"))
                     })?,
             };
-            Ok(SetMember::Body { body, occurrence })
+            Ok(match &input.face {
+                Some(face) => SetMember::Face {
+                    body,
+                    face: face.clone(),
+                    occurrence,
+                },
+                None => SetMember::Body { body, occurrence },
+            })
         }
         (None, Some(feature)) => {
             let text = feature.trim();
@@ -193,6 +209,15 @@ fn member_json<K: Kernel>(doc: &Document<K>, member: &SetMember) -> Value {
                 "name": doc.body_name(*body),
                 "component": component,
                 "active": exists && component.is_some(),
+            })
+        }
+        SetMember::Face { body, face, .. } => {
+            let resolved = doc.selection_set_face(*body, face);
+            json!({
+                "kind": "face", "body": body, "face": face, "name": face.to_string(),
+                "resolved_face": resolved.as_ref().map(|(name, _)| name),
+                "geometry": resolved.as_ref().map(|(_, surface)| surface),
+                "component": doc.body_component(*body), "active": exists && resolved.is_some(),
             })
         }
         SetMember::Feature { feature, .. } => match doc.feature(*feature) {

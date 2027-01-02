@@ -215,6 +215,10 @@ const CommandText kCommandTexts[] = {
     // scan lists only for a command whose name it finds.
     {"inspect.isocurve_analysis", {"RibbonLabel", "Isocurve Analysis"}, {}},
     {"inspect.environment_map", {"QObject", "Environment Map"}, {}},
+    // Their names come from surfaceInspectionTitle (SurfaceInspections.cpp).
+    {"inspect.highlight_lines", {"QObject", "Highlight Lines"}, {}},
+    {"inspect.section_curvature", {"QObject", "Section Curvature"}, {}},
+    {"inspect.surface_deviation", {"QObject", "Surface Deviation"}, {}},
     {"drawing.export_pdf", {"mitcad::MainWindow", "PDF…"}, {}},
     {"drawing.export_svg", {"mitcad::MainWindow", "SVG…"}, {}},
     {"drawing.export_dxf", {"mitcad::MainWindow", "DXF…"}, {}},

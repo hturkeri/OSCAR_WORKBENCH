@@ -42,6 +42,9 @@ mod body_look_colors_3677_tests;
 // Print Regions' colours written to 3MF and OBJ files, a split's pieces
 // each in its colour (mitcad#3837).
 mod print_regions_3837_tests;
+// Documents of other CAD programs (SpaceClaim's): components, and named
+// selections as selection sets.
+mod design_import_tests;
 // The occurrences picked limit a body's placements in every format, as
 // Export…'s Selected bodies sends them (mitcad#4107).
 mod export_picked_occurrences_4107_tests;

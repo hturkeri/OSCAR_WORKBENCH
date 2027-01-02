@@ -724,6 +724,10 @@ pub const QUERY_PURPOSES: &[(&str, &str)] = &[
         "Lists the selection sets with their members.",
     ),
     (
+        "named_faces",
+        "Lists the names that selection sets give to faces, with whether each finds its faces now.",
+    ),
+    (
         "print_service_check",
         "Tells which bodies may be sent to a print service: a body placed by a library component whose license forbids printing is not printable, and the answer says why.",
     ),
@@ -850,6 +854,14 @@ pub const QUERY_PURPOSES: &[(&str, &str)] = &[
     (
         "surface_analysis",
         "Gives a surface quality analysis of the faces of bodies, such as zebra stripes or curvature, as colored meshes for the view and its numbers.",
+    ),
+    (
+        "surface_deviation",
+        "Measures the signed distance from faces to the nearest point of another body's faces: the largest either way and where, the mean and RMS, and the area in each tolerance band.",
+    ),
+    (
+        "surface_poles",
+        "Gives the control net of a face: its degree, patches, knots, weights and control points.",
     ),
     (
         "curvature_comb",

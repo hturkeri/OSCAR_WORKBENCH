@@ -25,7 +25,7 @@ pub mod ffi {
     /// The loop a patch fills: the named `edges` and the free edges of
     /// `openings`, or the body's open
     /// boundary at `opening` when it is not negative. Continuities are 0,
-    /// 1 or 2 (G0, G1, G2); `edge_continuity[i]` is that of
+    /// 1, 2 or 3 (G0 to G3, which a patch refuses); `edge_continuity[i]` is that of
     /// `edge_continuity_edges[i]`. Points x0, y0, z0, x1, ...
     struct PatchLoopData {
         edges: Vec<String>,
@@ -87,6 +87,7 @@ pub(crate) fn continuity(g: PatchContinuity) -> u8 {
         PatchContinuity::G0 => 0,
         PatchContinuity::G1 => 1,
         PatchContinuity::G2 => 2,
+        PatchContinuity::G3 => 3,
     }
 }
 

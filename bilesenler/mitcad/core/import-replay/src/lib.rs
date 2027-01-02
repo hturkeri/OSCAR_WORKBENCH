@@ -8825,6 +8825,7 @@ impl<'a, K: ImportKernel> Importer<'a, K> {
                     color: None,
                     shape,
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 });
             }
             // Removed bodies come after the replacing ones, when there are

@@ -70,6 +70,7 @@ fn scan_document() -> Document<MockKernel> {
             color: None,
             shape,
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
     doc

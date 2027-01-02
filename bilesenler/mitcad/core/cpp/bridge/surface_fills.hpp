@@ -6,9 +6,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "bridge/shape.hpp"
 #include "mitcad/geometry/shape.hpp"
+#include "mitcad/geometry/surface_fills.hpp"
 #include "mitcad_bridge/kernel/sweeps.h"
 #include "rust/cxx.h"
 
@@ -18,6 +20,11 @@ namespace mitcad::bridge {
 struct BlendEndData;
 struct BoundaryData;
 struct ChainData;
+struct MatchEdgesData;
+
+// The curves, their bodies kept alive by `bodies`.
+std::vector<geometry::BoundaryCurve> boundary_curves(rust::Slice<const BoundaryData> input, const ShapeList& bodies,
+                                                     rust::Slice<const SweepCurve> curves);
 
 // geometry::blend_surface.
 std::shared_ptr<geometry::Shape> blend_surface(rust::Str feature, const ShapeList& bodies, const BlendEndData& from,
@@ -31,7 +38,8 @@ std::shared_ptr<geometry::Shape> boundary_surface(rust::Str feature, const Shape
                                                   rust::Slice<const BoundaryData> guides);
 // geometry::match_surface.
 std::shared_ptr<geometry::Shape> match_surface(const geometry::Shape& body, rust::Str face, const ShapeList& bodies,
-                                               const ChainData& target, std::uint8_t continuity);
+                                               const ChainData& target, std::uint8_t continuity,
+                                               const MatchEdgesData& edges);
 // geometry::fair_surface.
 std::shared_ptr<geometry::Shape> fair_surface(const geometry::Shape& body, rust::Slice<const rust::String> faces,
                                               double strength, std::uint32_t iterations, bool keep_edges,

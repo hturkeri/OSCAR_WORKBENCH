@@ -184,6 +184,9 @@ public:
     std::set<int> sources;
   };
   std::vector<Piece> pieces() const;
+  // The faces outside solids: one shape per group of them that hang
+  // together over their edges, in geometric order.
+  std::vector<Piece> sheets() const;
 
   // Whether a face of the result was made of faces of several inputs that
   // `made`, the namer of the same operation's result before its faces were

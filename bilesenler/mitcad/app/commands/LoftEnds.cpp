@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "LoftEnds.hpp"
 
+#include <QJsonArray>
+#include <QObject>
+
 namespace mitcad::cmd {
 namespace {
 
@@ -46,9 +49,11 @@ const QVector<QPair<QString, QString>>& loftEndChoices(const CommandState& state
                                     {QStringLiteral("point_tangent"), QStringLiteral("Point Tangent")}};
   // A chain of a body's edges (Surface Loft's): the model's
   // EndCondition::fits takes Free, Tangent (continuing a face across the
-  // edges: Tangent to Face, mitcad#4438) and Perpendicular to Face there.
+  // edges: Tangent to Face, mitcad#4438), Smooth (its curvature too) and
+  // Perpendicular to Face there.
   static const Choices edgeEnds = {{QStringLiteral("free"), QStringLiteral("Free")},
                                    {QStringLiteral("tangent"), QStringLiteral("Tangent to Face")},
+                                   {QStringLiteral("smooth"), QStringLiteral("Smooth to Face")},
                                    {perpendicular, QStringLiteral("Perpendicular to Face")}};
   const Selection& sections = state.items(QStringLiteral("sections"));
   if (sections.isEmpty()) {
@@ -72,7 +77,7 @@ bool loftEndTakesFace(const CommandState& state, bool last, const QString& condi
   if (condition == QStringLiteral("perpendicular")) {
     return true;
   }
-  if (condition != QStringLiteral("tangent")) {
+  if (condition != QStringLiteral("tangent") && condition != QStringLiteral("smooth")) {
     return false;
   }
   const Selection& sections = state.items(QStringLiteral("sections"));
@@ -97,6 +102,47 @@ void settleLoftEnds(CommandState& state) {
     // A point has no Free: its first condition, Point Sharp, which the
     // definition leaves out as it does Free (mitcad#4290).
     state.setChoice(key, takesFree ? free : choices.first().first);
+  }
+}
+
+bool addLoftFacesBeside(QJsonObject& def, const CommandState& state, Built& result) {
+  const QString face = QStringLiteral("face");
+  for (const bool last : {false, true}) {
+    const QString input = last ? QStringLiteral("end_face") : QStringLiteral("start_face");
+    const Selection& picked = state.items(input);
+    QJsonArray sections = def.value(QStringLiteral("sections")).toArray();
+    const QString smooth = QStringLiteral("smooth");
+    if (picked.isEmpty() || sections.isEmpty() ||
+        state.choice(last ? QStringLiteral("end_condition") : QStringLiteral("start_condition")) != smooth ||
+        !loftEndTakesFace(state, last, smooth)) {
+      continue;
+    }
+    const qsizetype at = last ? sections.size() - 1 : 0;
+    QJsonObject section = sections.at(at).toObject();
+    if (section.value(QStringLiteral("body")).toString() != picked.first().owner) {
+      result = Built::failure(QObject::tr("The face beside must be of the edges' body."), input);
+      return false;
+    }
+    section.insert(face, picked.first().name);
+    sections.replace(at, section);
+    def.insert(QStringLiteral("sections"), sections);
+  }
+  return true;
+}
+
+void loadLoftFacesBeside(const QJsonObject& feature, CommandState& state) {
+  const QJsonArray sections = feature.value(QStringLiteral("sections")).toArray();
+  for (const bool last : {false, true}) {
+    if (sections.isEmpty()) {
+      return;
+    }
+    const QString input = last ? QStringLiteral("end_face") : QStringLiteral("start_face");
+    const QJsonObject section = (last ? sections.last() : sections.first()).toObject();
+    const QString face = section.value(QStringLiteral("face")).toString();
+    if (section.value(QStringLiteral("type")).toString() == QStringLiteral("edges") && !face.isEmpty() &&
+        state.items(input).isEmpty()) {
+      state.setItems(input, {{SelectKind::Face, section.value(QStringLiteral("body")).toString(), face, QString()}});
+    }
   }
 }
 

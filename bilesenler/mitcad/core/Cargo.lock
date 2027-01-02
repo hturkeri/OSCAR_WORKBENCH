@@ -2959,6 +2959,7 @@ dependencies = [
  "mitcad-model-api",
  "mitcad-par",
  "mitcad-reading",
+ "mitcad-recognize",
  "mitcad-rvt",
  "mitcad-serp",
  "mitcad-sldprt",
@@ -2979,6 +2980,7 @@ dependencies = [
  "mitcad-ipt",
  "mitcad-model",
  "mitcad-reading",
+ "mitcad-scdoc",
  "mitcad-zip",
  "serde_json",
 ]
@@ -3497,6 +3499,7 @@ dependencies = [
  "mitcad-model-base",
  "mitcad-model-testkit",
  "mitcad-print-keys",
+ "mitcad-sketch",
  "mitcad-test-time",
  "mitcad-vec3",
  "serde",
@@ -4062,6 +4065,14 @@ name = "mitcad-reading"
 version = "0.100.0"
 
 [[package]]
+name = "mitcad-recognize"
+version = "0.100.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitcad-rvt"
 version = "0.100.0"
 dependencies = [
@@ -4071,6 +4082,23 @@ dependencies = [
  "mitcad-vec3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mitcad-scdoc"
+version = "0.100.0"
+dependencies = [
+ "mitcad-asm",
+ "mitcad-scxt",
+ "mitcad-zip",
+ "roxmltree 0.20.0",
+]
+
+[[package]]
+name = "mitcad-scxt"
+version = "0.100.0"
+dependencies = [
+ "mitcad-asm",
 ]
 
 [[package]]

@@ -85,6 +85,9 @@ rust::Vec<TreeUnwritten> write_step_tree(rust::Str path, const ShapeList& shapes
         body.face_colors.push_back(
             io::FaceColor{face.face, io::Color{face.color[0], face.color[1], face.color[2]}});
       }
+      for (const TreeFaceLabel& face : info.face_names) {
+        body.face_names.push_back(io::FaceName{face.face, std::string(face.name)});
+      }
       for (const TreePlacement& placement : info.placements) {
         body.placements.push_back(placement_of(placement));
       }

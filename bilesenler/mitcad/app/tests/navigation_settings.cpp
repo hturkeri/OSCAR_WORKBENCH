@@ -169,6 +169,22 @@ void settingsTests() {
   settings.scheme = NavigationScheme::RightOrbit;
   CHECK(navigationAction(settings, Input::RightButton, Qt::NoModifier) == Action::Orbit);
   CHECK(navigationAction(settings, Input::RightButton, Qt::ShiftModifier) == Action::Pan);
+  // Left Orbit (MiHAD): the plain left drag orbits, with Shift or Ctrl it
+  // selects with a window; the middle button as in Middle Pan. A scheme of
+  // the list, not of a named preset.
+  settings.scheme = NavigationScheme::LeftOrbit;
+  CHECK(navigationAction(settings, Input::LeftButton, Qt::NoModifier) == Action::Orbit);
+  CHECK(navigationAction(settings, Input::LeftButton, Qt::ShiftModifier) == Action::None);
+  CHECK(navigationAction(settings, Input::LeftButton, Qt::ControlModifier) == Action::None);
+  CHECK(navigationAction(settings, Input::MiddleButton, Qt::NoModifier) == Action::Pan);
+  CHECK(navigationAction(settings, Input::MiddleButton, Qt::ShiftModifier) == Action::Orbit);
+  CHECK(navigationAction(settings, Input::RightButton, Qt::NoModifier) == Action::None);
+  CHECK(!navigationSchemeOfPresetOnly(NavigationScheme::LeftOrbit));
+  CHECK(navigationPresetOfScheme(NavigationScheme::LeftOrbit) == NavigationPreset::None);
+  // The default, once, also over a Middle Pan saved before it was.
+  CHECK(leftOrbitByDefault(NavigationScheme::MiddlePan, false) == NavigationScheme::LeftOrbit);
+  CHECK(leftOrbitByDefault(NavigationScheme::MiddlePan, true) == NavigationScheme::MiddlePan);
+  CHECK(leftOrbitByDefault(NavigationScheme::RightOrbit, false) == NavigationScheme::RightOrbit);
   settings.scheme = NavigationScheme::MiddlePanF4;
   CHECK(navigationAction(settings, Input::LeftButton, Qt::NoModifier, true) == Action::Orbit);
   CHECK(navigationAction(settings, Input::LeftButton, Qt::ShiftModifier, true) == Action::Orbit);
@@ -352,8 +368,11 @@ void settingsTests() {
   settings.scheme = NavigationScheme::Custom;
   settings.customBindings = custom;
   CHECK(navigationAction(settings, Input::MiddleButton, Qt::NoModifier) == Action::Zoom);
-  settings.customBindings.prepend({Input::LeftButton, Qt::NoModifier, false, Action::Orbit});
+  // The plain left drag (MiHAD): free for a Custom table, None unless chosen;
+  // Shift, Ctrl and Meta alone stay the window selection's.
   CHECK(navigationAction(settings, Input::LeftButton, Qt::NoModifier) == Action::None);
+  settings.customBindings.prepend({Input::LeftButton, Qt::NoModifier, false, Action::Orbit});
+  CHECK(navigationAction(settings, Input::LeftButton, Qt::NoModifier) == Action::Orbit);
   CHECK(!navigationBindingAllowed({Input::LeftButton, Qt::ShiftModifier, false, Action::Orbit}));
   CHECK(!navigationBindingAllowed({Input::LeftButton, Qt::ControlModifier, false, Action::Orbit}));
   CHECK(!navigationBindingAllowed({Input::LeftButton, Qt::MetaModifier, false, Action::Orbit}));
@@ -529,7 +548,7 @@ void settingsTests() {
     loadNavigationDetails(store, loaded);
     CHECK(navigationAction(loaded, Input::MiddleButton, Qt::NoModifier) == Action::Zoom);
     CHECK(navigationAction(loaded, Input::TrackpadScroll, Qt::AltModifier) == Action::Orbit);
-    CHECK(navigationAction(loaded, Input::LeftButton, Qt::NoModifier) == Action::None);
+    CHECK(navigationAction(loaded, Input::LeftButton, Qt::NoModifier) == Action::Orbit);
     CHECK(loaded.orbitSpeed == 0.5 && loaded.panSpeed == 2.5 && loaded.zoomSpeed == 3.0 &&
           loaded.trackpadSpeed == 0.25);
     CHECK(loaded.turnStep == 30.0);
@@ -578,7 +597,7 @@ void settingsTests() {
     loadNavigationDetails(store, loaded);
     CHECK(loaded.orbitSpeed == 1.0 && loaded.panSpeed == 0.1 && loaded.turnStep == 15.0);
     CHECK(loaded.orbitCenter == OrbitCenter::Model); // an unknown id: Model
-    CHECK(navigationAction(loaded, Input::LeftButton, Qt::NoModifier) == Action::None);
+    CHECK(navigationAction(loaded, Input::LeftButton, Qt::NoModifier) == Action::Orbit);
     CHECK(navigationAction(loaded, Input::MiddleButton, Qt::NoModifier) == Action::Pan);
   }
 }

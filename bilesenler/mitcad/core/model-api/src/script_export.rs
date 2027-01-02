@@ -908,8 +908,13 @@ fn export_feature<K: Kernel>(
         script.push(json!({"cmd": "add_parameter", "name": p.name(),
                            "expression": value_to_expression(p.value(), p.unit())}));
     }
-    let def = serde_json::to_value(&def)
+    let mut def = serde_json::to_value(&def)
         .map_err(|e| ApiError(format!("{}: its definition: {e}", f.name)))?;
+    // A match saved before its result was measured keeps a face that misses
+    // the target, with a warning; adding it without the flag would refuse it.
+    if f.def.type_name() == "match_surface" && def.get("measured").is_none() {
+        def["measured"] = json!(false);
+    }
     // Its component always: the script activates components to make
     // others in them, and a feature of the root added while another is
     // active would go there.

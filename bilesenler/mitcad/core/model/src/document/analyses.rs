@@ -107,6 +107,12 @@ pub enum AnalysisDef {
     /// Solid bodies' faces by how their mirror images in a plane lie on
     /// the same body's faces (mitcad#3867, `symmetry_analysis.rs`).
     Symmetry(super::SymmetryAnalysis),
+    /// The faces lit by a row of light lines, cut by parallel planes with
+    /// the curves' curvature, or by their distance from another body's
+    /// faces (`surface_inspections.rs`).
+    Highlight(super::HighlightAnalysis),
+    SectionCurvature(super::SectionCurvatureAnalysis),
+    SurfaceDeviation(super::SurfaceDeviationAnalysis),
     /// The faces of bodies, or faces picked, by the type of their surface
     /// (mitcad#5960, `surface_type_analysis.rs`).
     SurfaceType(super::SurfaceTypeAnalysis),
@@ -157,6 +163,9 @@ impl AnalysisDef {
             Self::Thickness(_) => "Thickness",
             Self::CurvatureComb(_) => "CurvatureComb",
             Self::Symmetry(_) => "Symmetry",
+            Self::Highlight(_) => "Highlight",
+            Self::SectionCurvature(_) => "SectionCurvature",
+            Self::SurfaceDeviation(_) => "SurfaceDeviation",
             Self::SurfaceType(_) => "SurfaceType",
             Self::ToleranceStack(_) => "ToleranceStack",
             Self::Manufacturing(_) => "Manufacturing",
@@ -966,6 +975,15 @@ impl Analysis {
                     .check()
                     .map_err(|e| format!("{}: {e}", self.name))?;
             }
+            AnalysisDef::Highlight(a) => {
+                a.check().map_err(|e| format!("{}: {e}", self.name))?;
+            }
+            AnalysisDef::SectionCurvature(a) => {
+                a.check().map_err(|e| format!("{}: {e}", self.name))?;
+            }
+            AnalysisDef::SurfaceDeviation(a) => {
+                a.check().map_err(|e| format!("{}: {e}", self.name))?;
+            }
             // mitcad#2638
             AnalysisDef::Accessibility(access) => {
                 access.check().map_err(|e| format!("{}: {e}", self.name))?;
@@ -1376,6 +1394,21 @@ impl<K: Kernel> Document<K> {
                                 value["error"] = json!(error);
                             }
                         }
+                        // The lights' or the planes' direction at the
+                        // marker, or why a body or it is not there.
+                        AnalysisDef::Highlight(_) | AnalysisDef::SectionCurvature(_) => {
+                            match self.inspection_direction(&analysis.def) {
+                                Some(Ok(at)) => value["resolved_direction"] = json!(at),
+                                Some(Err(error)) => value["error"] = json!(error),
+                                None => {}
+                            }
+                        }
+                        // Why a body is not there.
+                        AnalysisDef::SurfaceDeviation(a) => {
+                            if let Err(error) = self.surface_deviation_check(a) {
+                                value["error"] = json!(error);
+                            }
+                        }
                     }
                     value
                 })
@@ -1446,6 +1479,15 @@ impl<K: Kernel> Document<K> {
             AnalysisDef::Symmetry(symmetry) => {
                 self.symmetry_plane(symmetry)
                     .map_err(|e| invalid(format!("the symmetry check: {e}")))?;
+            }
+            AnalysisDef::Highlight(_) | AnalysisDef::SectionCurvature(_) => {
+                if let Some(Err(e)) = self.inspection_direction(def) {
+                    return Err(invalid(format!("the surface analysis: {e}")));
+                }
+            }
+            AnalysisDef::SurfaceDeviation(a) => {
+                self.surface_deviation_check(a)
+                    .map_err(|e| invalid(format!("the surface deviation: {e}")))?;
             }
             // mitcad#5960
             AnalysisDef::SurfaceType(types) => {

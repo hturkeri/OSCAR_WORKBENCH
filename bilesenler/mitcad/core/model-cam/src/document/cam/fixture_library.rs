@@ -151,6 +151,7 @@ impl<K: Kernel> CamFixtureLibraryCommands<K> for Document<K> {
                 color: None,
                 shape,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             });
         }
         let project = self.cam_project(to.project);

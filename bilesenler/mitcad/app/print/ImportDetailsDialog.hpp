@@ -31,7 +31,7 @@ public:
   ImportDetailsDialog(const MessageDetails& details, QWidget* parent = nullptr);
 
   // Shows the report modally (a sheet on macOS) and logs it.
-  static void showReport(const PrintImportSummary& summary, QWidget* parent);
+  static void showReport(const PrintImportSummary& summary, QWidget* parent, const QString& title = QString());
   // Shows a message's details the same way (mitcad#4397).
   static void showDetails(const MessageDetails& details, QWidget* parent);
 

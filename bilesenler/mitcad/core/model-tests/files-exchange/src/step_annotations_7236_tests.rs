@@ -123,6 +123,7 @@ fn welded_part(doc: &mut Document<MockKernel>) {
         color: None,
         shape: MockShape::imported("part", 6),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }]))
     .unwrap();
     add(
@@ -451,6 +452,7 @@ fn importing(list: Vec<FileAnnotation>) -> Document<MockKernel> {
             color: None,
             shape: MockShape::imported("part", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
     for (name, z, up) in [("F1:import(0)", 0.0, -1.0), ("F1:import(1)", 10.0, 1.0)] {
@@ -727,6 +729,7 @@ fn a_part_placed_twice_has_its_annotations_at_the_first_place() {
                 color: None,
                 shape: MockShape::imported("part", 6),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }],
             instances: Vec::new(),
         }],

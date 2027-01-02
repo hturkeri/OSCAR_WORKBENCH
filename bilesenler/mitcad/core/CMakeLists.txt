@@ -244,7 +244,16 @@ corrosion_add_cxxbridge(mitcad_kernel_bridge CRATE mitcad_ffi_kernel_sources FIL
   # Walls measured on a body's exact faces: Print Analysis (mitcad#8036).
   kernel/wall_rays.rs
   # The radius of a rounding read and set: Fillet Radius (mitcad#8202).
-  kernel/rounding_radius.rs)
+  kernel/rounding_radius.rs
+  # Edit Surface and Refit Surface: a face's control net.
+  kernel/surface_poles.rs
+  # Variable Offset and Section Surface.
+  kernel/surface_laws.rs
+  # Highlight lines, section curvature and surface deviation.
+  kernel/surface_inspection.rs
+  # Face Blend and Deform Body.
+  kernel/face_blend.rs
+  kernel/deform_body.rs)
 set_target_properties(mitcad_kernel_bridge PROPERTIES
   EXCLUDE_FROM_ALL ON
   EXPORT_COMPILE_COMMANDS OFF)
@@ -561,6 +570,24 @@ target_sources(mitcad_bridge PRIVATE
 target_sources(mitcad_bridge PRIVATE
   cpp/bridge/vertex_chamfer.cpp
   cpp/bridge/vertex_chamfer.hpp)
+# Edit Surface and Rebuild Surface: a face's control net.
+target_sources(mitcad_bridge PRIVATE
+  cpp/bridge/surface_poles.cpp
+  cpp/bridge/surface_poles.hpp)
+# Variable Offset and Section Surface.
+target_sources(mitcad_bridge PRIVATE
+  cpp/bridge/surface_laws.cpp
+  cpp/bridge/surface_laws.hpp)
+# Face Blend and Deform Body.
+target_sources(mitcad_bridge PRIVATE
+  cpp/bridge/face_blend.cpp
+  cpp/bridge/face_blend.hpp
+  cpp/bridge/deform_body.cpp
+  cpp/bridge/deform_body.hpp)
+# Highlight lines, section curvature and surface deviation.
+target_sources(mitcad_bridge PRIVATE
+  cpp/bridge/surface_inspection.cpp
+  cpp/bridge/surface_inspection.hpp)
 # Sketches on general cones and cylinders (mitcad#4290).
 target_sources(mitcad_bridge PRIVATE
   cpp/bridge/face_rulings.cpp
@@ -1250,6 +1277,7 @@ if(BUILD_TESTING)
   # outline, holes, footprints, copper and silkscreen, the older format,
   # the 3D models' paths.
   mitcad_cargo_test(core.pcb mitcad-pcb)
+  mitcad_cargo_test(core.recognize mitcad-recognize)
   # The mean-line pump calculation (mitcad#6075; no OCCT, no kernel): closed
   # solutions and the affinity laws, ten measured pumps, impellers built from
   # known numbers and read back, each refusal's words.

@@ -1324,6 +1324,7 @@ impl<K: Kernel> Document<K> {
                         color: None,
                         shape: shape.value.clone(),
                         face_colors: Vec::new(),
+                        face_names: Vec::new(),
                     });
                     let instance = Instance {
                         path: selected.example.clone(),

@@ -47,6 +47,9 @@ pub struct ImportBody<S> {
     /// IGES file's faces with colours of their own); the import gives them
     /// face appearances. Empty for most importers.
     pub face_colors: Vec<FaceColor>,
+    /// The faces a STEP file names; the import makes selection sets of them
+    /// (`mitcad_model::document::named_faces`). Empty for other importers.
+    pub face_names: Vec<FaceLabel>,
 }
 
 /// A face of a body and its colour (mitcad#2313): the face's index in the
@@ -59,12 +62,57 @@ pub struct FaceColor {
     pub color: [f64; 3],
 }
 
+/// A face of a body and the name a STEP file gives it: the face's index in
+/// the body's shape (the kernel's face order, as [`FaceColor::face`]) and
+/// the name of the selection set the face is in (face selection sets,
+/// `mitcad_model::document::selection_sets`). STEP writes it as the name
+/// of the face (its `ADVANCED_FACE`), which meshers read as the boundary's
+/// (patch's) name; the other formats leave it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceLabel {
+    pub face: usize,
+    pub name: String,
+}
+
 /// What [`Kernel::read_file_structure`] read (mitcad#1274): a file's
 /// assembly structure, or its bodies as [`Kernel::read_file`] reads them.
 #[derive(Debug, Clone)]
 pub enum FileRead<S> {
     Bodies(Vec<ImportBody<S>>),
     Assembly(ImportAssembly<S>),
+    Design(ImportDesign<S>),
+}
+
+/// A document of another CAD program (a SpaceClaim document): bodies of its
+/// own beside the components, and named groups of bodies and faces.
+#[derive(Debug, Clone)]
+pub struct ImportDesign<S> {
+    /// The document's own bodies, in no component.
+    pub bodies: Vec<ImportBody<S>>,
+    pub assembly: ImportAssembly<S>,
+    pub groups: Vec<ImportGroup>,
+    /// What was not read, in words.
+    pub warnings: Vec<String>,
+}
+
+/// A named group of bodies and faces: the import makes a selection set of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportGroup {
+    pub name: String,
+    pub members: Vec<ImportMember>,
+}
+
+/// A body or a face of an [`ImportDesign`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportMember {
+    /// Index in the assembly's parts; `None` for the document's own bodies.
+    pub part: Option<usize>,
+    /// Index in the bodies of the part or the document.
+    pub body: usize,
+    /// The face's index in the body's shape (as [`FaceColor::face`]);
+    /// `None` for the body itself.
+    pub face: Option<usize>,
 }
 
 /// The assembly structure of a file (mitcad#1274): each distinct part and
@@ -121,6 +169,9 @@ pub struct ExportBody<'a, S> {
     /// colours beside the body's, OBJ as the faces' materials
     /// (mitcad#3837); the other formats leave them out.
     pub face_colors: &'a [FaceColor],
+    /// The faces named by face selection sets ([`FaceLabel`]): STEP writes
+    /// them as the faces' names; the other formats leave them out.
+    pub face_names: &'a [FaceLabel],
 }
 
 /// Where [`Kernel::write_file`] puts a body: a rotation and a translation

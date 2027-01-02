@@ -53,7 +53,7 @@ use super::{
     BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
     References, is_false,
 };
-use crate::ids::BodyUid;
+use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::{BooleanOp, Kernel};
 use crate::links::OccurrenceLink;
 use crate::parameters::ParamId;
@@ -211,6 +211,12 @@ pub struct CombineDef<P = ParamId> {
     /// before it). Only a cut takes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_walls: Option<super::extrude::SheetWalls>,
+    /// Features whose bodies are tools too, however many they make: the
+    /// copies of a pattern of bodies, so that the combine follows its
+    /// quantity. Bodies of the combine's own component; the target and the
+    /// bodies in `tools` are left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_features: Vec<FeatureUid>,
     /// Keep Appearances (mitcad#5759): the faces of the result that came
     /// from a tool show that tool's appearance (the tool face's own, else
     /// the tool body's), whether the tool stays or goes; the target's
@@ -238,6 +244,7 @@ impl<P> CombineDef<P> {
             one_body: copy,
             cut_scope: clone,
             sheet_walls: copy,
+            tool_features: clone,
             keep_appearances: copy,
             marker: phantom,
         }
@@ -301,6 +308,9 @@ impl FeatureInfo for CombineDef {
             references.body(tool);
         }
         references
+            .features
+            .extend(self.tool_features.iter().copied());
+        references
     }
 
     fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
@@ -331,8 +341,14 @@ impl FeatureInfo for CombineDef {
             (Some(_), Some(_)) => return Err(SCOPE_AND_TARGET.to_owned()),
             (None, None) => return Err(NO_TARGET.to_owned()),
         }
-        if self.tools.is_empty() {
+        if self.tools.is_empty() && self.tool_features.is_empty() {
             return Err("no tool bodies selected".to_owned());
+        }
+        for (i, uid) in self.tool_features.iter().enumerate() {
+            let entry = ctx.feature(*uid)?;
+            if self.tool_features[..i].contains(uid) {
+                return Err(format!("{} is listed more than once", entry.name));
+            }
         }
         for (i, tool) in self.tools.iter().enumerate() {
             if Some(tool.body) == self.target {
@@ -408,6 +424,7 @@ impl<K: Kernel> Evaluate<K> for CombineDef {
         let target_uid = self.target.ok_or_else(|| NO_TARGET.to_owned())?;
         // Mesh bodies are refused (mitcad#399).
         let target = ctx.surface_body(target_uid)?;
+        let tool_uids = self.tool_uids(ctx);
         let (tools, places) = self.tool_shapes(ctx)?;
         let kernel = ctx.kernel;
         let error = |e: crate::kernel::KernelError| e.to_string();
@@ -429,7 +446,7 @@ impl<K: Kernel> Evaluate<K> for CombineDef {
                 let mut joined = match ctx.unite(&all) {
                     Ok(joined) => joined,
                     Err(e) => {
-                        let order = self.join_order(target_uid, 0..self.tools.len());
+                        let order = Self::join_order(target_uid, &tool_uids, 0..tool_uids.len());
                         return Err(self.join_failure(ctx, &order, &e));
                     }
                 };
@@ -449,12 +466,8 @@ impl<K: Kernel> Evaluate<K> for CombineDef {
                 // (mitcad#1558); otherwise the sheet-domain adapter takes
                 // the join, as before.
                 if !self.has_links() {
-                    let sheet_tools: Vec<(BodyUid, &K::Shape)> = self
-                        .tools
-                        .iter()
-                        .map(|t| t.body)
-                        .zip(tools.iter())
-                        .collect();
+                    let sheet_tools: Vec<(BodyUid, &K::Shape)> =
+                        tool_uids.iter().copied().zip(tools.iter()).collect();
                     match crate::sheet::body_copy::combined(
                         ctx,
                         (target_uid, &target),
@@ -489,8 +502,7 @@ impl<K: Kernel> Evaluate<K> for CombineDef {
                     // The tools a join leaves apart, said with where they
                     // are and whether they touch the target (mitcad#5701).
                     let tolerance = contact_tolerance(ctx.join_tolerance());
-                    let bodies: Vec<BodyUid> = self.tools.iter().map(|t| t.body).collect();
-                    let left = tools_left_apart(kernel, &bodies, &tools, &pieces, tolerance);
+                    let left = tools_left_apart(kernel, &tool_uids, &tools, &pieces, tolerance);
                     remark_left_apart(ctx, &left, apart);
                     // (mitcad#5717) A tool left apart stays the body it was,
                     // and the target is joined with the tools that fused
@@ -505,7 +517,7 @@ impl<K: Kernel> Evaluate<K> for CombineDef {
                         pieces = match rebuilt {
                             Ok(rebuilt) => rebuilt,
                             Err((e, fused)) => {
-                                let order = self.join_order(target_uid, fused);
+                                let order = Self::join_order(target_uid, &tool_uids, fused);
                                 return Err(self.join_failure(ctx, &order, &e));
                             }
                         };
@@ -604,12 +616,8 @@ impl<K: Kernel> Evaluate<K> for CombineDef {
         // The faces of the tools keep their appearance (mitcad#5759),
         // read before the tools go.
         let kept_faces = if self.keep_appearances {
-            let sources: Vec<(BodyUid, &K::Shape)> = self
-                .tools
-                .iter()
-                .map(|t| t.body)
-                .zip(tools.iter())
-                .collect();
+            let sources: Vec<(BodyUid, &K::Shape)> =
+                tool_uids.iter().copied().zip(tools.iter()).collect();
             super::kept_faces::kept_faces(
                 kernel,
                 &super::kept_faces::set_shapes(&changes),
@@ -619,7 +627,7 @@ impl<K: Kernel> Evaluate<K> for CombineDef {
         } else {
             BTreeMap::new()
         };
-        self.consume_tools(&mut changes);
+        self.consume_tools(ctx, &mut changes);
         Ok(FeatureOutput {
             changes,
             sheets,
@@ -644,7 +652,8 @@ impl CombineDef {
         &self,
         ctx: &mut EvalContext<'_, K>,
     ) -> Result<(Vec<K::Shape>, Vec<Transform>), String> {
-        let mut tools = Vec::with_capacity(self.tools.len());
+        let made = self.made_tools(ctx);
+        let mut tools = Vec::with_capacity(self.tools.len() + made.len());
         let mut places = Vec::with_capacity(self.tools.len());
         for tool in &self.tools {
             let (shape, place) = match self.link_of(tool) {
@@ -653,6 +662,10 @@ impl CombineDef {
             };
             tools.push(shape);
             places.push(place);
+        }
+        for body in made {
+            tools.push(ctx.surface_body(body)?);
+            places.push(Transform::IDENTITY);
         }
         if !self.has_links() {
             places.clear();
@@ -674,14 +687,36 @@ impl CombineDef {
         Ok((tools, places))
     }
 
+    /// The bodies of `tool_features` at this point, in order of their ids,
+    /// without the target and the bodies listed as tools.
+    fn made_tools<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) -> Vec<BodyUid> {
+        if self.tool_features.is_empty() {
+            return Vec::new();
+        }
+        ctx.bodies()
+            .into_iter()
+            .map(|(body, _)| body)
+            .filter(|body| {
+                self.tool_features.contains(&body.feature)
+                    && Some(*body) != self.target
+                    && !self.tool_bodies().any(|tool| tool == *body)
+            })
+            .collect()
+    }
+
     /// Removes the tool bodies unless they are kept: a body that is a tool
     /// in two occurrences goes once.
-    fn consume_tools<S>(&self, changes: &mut Vec<BodyChange<S>>) {
+    fn consume_tools<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        changes: &mut Vec<BodyChange<K::Shape>>,
+    ) {
         if self.keep_tools {
             return;
         }
         let mut removed: Vec<BodyUid> = Vec::new();
-        for body in self.tool_bodies() {
+        let made = self.made_tools(ctx);
+        for body in self.tool_bodies().chain(made) {
             if !removed.contains(&body) {
                 removed.push(body);
                 changes.push(BodyChange::Remove(body));
@@ -704,8 +739,8 @@ impl CombineDef {
         let mut discovery = scope.discover(ctx)?;
         let (tools, _) = self.tool_shapes(ctx)?;
         let tool = united_tools(ctx.kernel, &tools)?;
-        let tool_bodies: Vec<BodyUid> = self.tool_bodies().collect();
-        discovery.leave_out(&tool_bodies);
+        let tool_uids = self.tool_uids(ctx);
+        discovery.leave_out(&tool_uids);
         // The bodies the cut may change, as they are before it: their faces
         // are no tool's (Keep Appearances, mitcad#5759).
         let targets = if self.keep_appearances {
@@ -715,12 +750,8 @@ impl CombineDef {
         };
         let mut output = scope.apply(ctx, discovery, tool)?;
         if self.keep_appearances {
-            let sources: Vec<(BodyUid, &K::Shape)> = self
-                .tools
-                .iter()
-                .map(|t| t.body)
-                .zip(tools.iter())
-                .collect();
+            let sources: Vec<(BodyUid, &K::Shape)> =
+                tool_uids.iter().copied().zip(tools.iter()).collect();
             let own: Vec<&K::Shape> = targets.iter().collect();
             output.kept_faces = super::kept_faces::kept_faces(
                 ctx.kernel,
@@ -729,16 +760,28 @@ impl CombineDef {
                 &own,
             );
         }
-        self.consume_tools(&mut output.changes);
+        self.consume_tools(ctx, &mut output.changes);
         Ok(output)
     }
 
     /// The bodies of a Join's union in the order it was given them: the
     /// target, then the tools at the places `tools`.
-    fn join_order(&self, target: BodyUid, tools: impl IntoIterator<Item = usize>) -> Vec<BodyUid> {
+    fn join_order(
+        target: BodyUid,
+        tool_uids: &[BodyUid],
+        tools: impl IntoIterator<Item = usize>,
+    ) -> Vec<BodyUid> {
         std::iter::once(target)
-            .chain(tools.into_iter().map(|i| self.tools[i].body))
+            .chain(tools.into_iter().map(|i| tool_uids[i]))
             .collect()
+    }
+
+    /// The bodies `tool_shapes` gives, in its order: the listed tools,
+    /// then those of `tool_features`.
+    fn tool_uids<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) -> Vec<BodyUid> {
+        let mut uids: Vec<BodyUid> = self.tools.iter().map(|t| t.body).collect();
+        uids.extend(self.made_tools(ctx));
+        uids
     }
 
     /// The error of a Join whose union failed (mitcad#4219). Where the

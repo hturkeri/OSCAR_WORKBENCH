@@ -31,10 +31,21 @@ namespace mitcad {
 // and a right tap with the middle held zooms) and MiddlePanCtrlShiftZoom
 // (middle pans, Shift + middle orbits, Ctrl + Shift + middle zooms). Only
 // their presets show them in Preferences.
+// LeftOrbit (MiHAD): the plain left drag orbits, Shift or Ctrl + left drag
+// selects with a window, and the middle button is Middle Pan's.
 enum class NavigationScheme {
   MiddlePan, AltButtons, MiddlePanF4, MiddleOrbit, RightOrbit, Trackpad, TrackpadShift, Custom, PointerMove,
   MiddleOrbitShiftPan, MiddleRightOrbit, MiddleRightTapZoom, MiddlePanCtrlShiftZoom,
+  LeftOrbit,
 };
+
+// The scheme the settings give (MiHAD): Left Orbit instead of Middle Pan
+// while `chosen` is false, that is without settings, or with ones saved
+// before Left Orbit was the default, which hold Middle Pan though nobody
+// chose it. Any other scheme, and Middle Pan chosen since, stays.
+inline NavigationScheme leftOrbitByDefault(NavigationScheme saved, bool chosen) {
+  return saved == NavigationScheme::MiddlePan && !chosen ? NavigationScheme::LeftOrbit : saved;
+}
 
 enum class NavigationAction { None, Orbit, Pan, Zoom };
 // PointerMove (mitcad#2784): the pointer moved with every button up (a
@@ -131,7 +142,7 @@ inline bool navigationPansRecognizedTouchpad(NavigationScheme scheme) {
   (void)scheme;
   return false;
 #else
-  return scheme == NavigationScheme::MiddlePan;
+  return scheme == NavigationScheme::MiddlePan || scheme == NavigationScheme::LeftOrbit;
 #endif
 }
 
@@ -352,7 +363,7 @@ inline NavigationPreset navigationPresetFromId(const QString& id) {
 
 // Whether only a preset gives the scheme (the schemes made for them).
 inline bool navigationSchemeOfPresetOnly(NavigationScheme scheme) {
-  return int(scheme) > int(NavigationScheme::PointerMove);
+  return int(scheme) > int(NavigationScheme::PointerMove) && scheme != NavigationScheme::LeftOrbit;
 }
 
 // The preset a scheme stands for when the settings name none: the one
@@ -552,9 +563,12 @@ inline bool navigationBindingAllowed(const NavigationBinding& binding) {
   if (binding.input == NavigationInput::PointerMove) {
     return binding.modifiers != Qt::NoModifier;
   }
-  // Left drag without Alt belongs to selection and component dragging. The
-  // orientation cube always keeps its own gesture, regardless of this table.
-  return binding.input != NavigationInput::LeftButton || binding.modifiers.testFlag(Qt::AltModifier);
+  // A left drag with Shift or Ctrl alone belongs to the window selection; the
+  // plain one navigates where its row says so (MiHAD, LeftOrbit) and selects
+  // where it says None. The orientation cube always keeps its own gesture,
+  // and a component its joints move its own drag, regardless of this table.
+  return binding.input != NavigationInput::LeftButton || binding.modifiers == Qt::NoModifier ||
+         binding.modifiers.testFlag(Qt::AltModifier);
 }
 
 inline QVector<NavigationBinding> navigationBindings(NavigationScheme scheme) {
@@ -606,8 +620,12 @@ inline QVector<NavigationBinding> navigationBindings(NavigationScheme scheme) {
   switch (scheme) {
   case NavigationScheme::MiddlePan:
   case NavigationScheme::MiddlePanF4:
+  case NavigationScheme::LeftOrbit:
     bind(Input::MiddleButton, Qt::NoModifier, Action::Pan);
     bind(Input::MiddleButton, Qt::ShiftModifier, Action::Orbit);
+    if (scheme == NavigationScheme::LeftOrbit) {
+      bind(Input::LeftButton, Qt::NoModifier, Action::Orbit);
+    }
     if (scheme == NavigationScheme::MiddlePanF4) {
       bind(Input::LeftButton, Qt::NoModifier, Action::Orbit, true);
     }

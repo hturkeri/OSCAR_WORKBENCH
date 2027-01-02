@@ -2728,7 +2728,8 @@ namespace {
 bool rowSelected(const QVector<BrowserNode>& selected, const BrowserNode& node) {
   return std::any_of(selected.begin(), selected.end(), [&node](const BrowserNode& other) {
     return other.type == node.type && other.uid == node.uid && other.occurrence == node.occurrence &&
-           other.sketch == node.sketch && other.feature == node.feature && other.selectionSet == node.selectionSet;
+           other.sketch == node.sketch && other.feature == node.feature && other.selectionSet == node.selectionSet &&
+           other.face == node.face;
   });
 }
 
@@ -3444,6 +3445,14 @@ void BrowserController::dissolveFolder(const BrowserNode& folder) {
 QJsonArray BrowserController::selectionSetMembers(const Selection& items) const {
   // The Browser's selected rows show the selection: a feature's row there
   // stands for the feature, which the items give as its body.
+  // A viewport pick is more specific than its body row. An explicit
+  // feature row still stands for the feature, including a modifier whose
+  // selected geometry consists of the faces it made.
+  if (m_shownFeatures.isEmpty() && std::any_of(items.cbegin(), items.cend(), [](const SelectionItem& item) {
+        return item.kind == SelectKind::Face;
+      })) {
+    return setMembersOf(items);
+  }
   QJsonArray members = setMembersOf(m_browser->selectedNodes());
   if (members.isEmpty()) {
     members = setMembersOf(items);
@@ -3641,7 +3650,7 @@ void BrowserController::changeSetMembers(const QString& name, bool replace) {
   }
   const QJsonArray members = selectionSetMembers(m_shownItems);
   if (members.isEmpty()) {
-    m_host.showStatus(tr("Select bodies, components, sketches or features to put in %1.").arg(name),
+    m_host.showStatus(tr("Select faces, bodies, components, sketches or features to put in %1.").arg(name),
                       NoticeLevel::Information);
     return;
   }
@@ -6539,6 +6548,9 @@ void BrowserController::browserMenu(const BrowserNode& node, const QPoint& at) {
       const QString text = type == QStringLiteral("zebra")       ? tr("New Zebra")
                            : type == QStringLiteral("curvature") ? tr("New Curvature Map")
                            : type == QStringLiteral("isocurve")  ? tr("New Isocurve Analysis")
+                           : type == QStringLiteral("highlight") ? tr("New Highlight Lines")
+                           : type == QStringLiteral("section_curvature") ? tr("New Section Curvature")
+                           : type == QStringLiteral("surface_deviation") ? tr("New Surface Deviation")
                                                                  : tr("New Environment Map");
       menu.add(surfaceAnalysisIcon(type), text, [this, type] {
         if (canChange()) {
@@ -6638,6 +6650,9 @@ void BrowserController::browserMenu(const BrowserNode& node, const QPoint& at) {
              : node.featureType == QStringLiteral("curvature") ? tr("Edit Curvature Map")
              : node.featureType == QStringLiteral("isocurve")  ? tr("Edit Isocurve Analysis")
              : node.featureType == QStringLiteral("environment") ? tr("Edit Environment Map") // mitcad#2517
+             : node.featureType == QStringLiteral("highlight")         ? tr("Edit Highlight Lines")
+             : node.featureType == QStringLiteral("section_curvature") ? tr("Edit Section Curvature")
+             : node.featureType == QStringLiteral("surface_deviation") ? tr("Edit Surface Deviation")
              : node.featureType == QStringLiteral("print") ? tr("Edit Print Analysis")
              : node.featureType == QStringLiteral("draft") ? tr("Edit Draft Analysis")
              : node.featureType == QStringLiteral("point_cloud_deviation") ? tr("Edit Point Cloud Deviation")
@@ -8347,7 +8362,7 @@ void BrowserController::pickRowsOfTree(const Selection& items, const QStringList
   QStringList uids = features;
   QSet<QString> listed(features.cbegin(), features.cend()); // by a set (mitcad#1631)
   for (const SelectionItem& item : items) {
-    const QString uid = item.kind == SelectKind::Body ? item.creatingFeature() : item.owner;
+    const QString uid = item.kind == SelectKind::Body || item.kind == SelectKind::Face ? item.creatingFeature() : item.owner;
     if (item.kind != SelectKind::Component && !listed.contains(uid) && m_snapshot.feature(uid) != nullptr) {
       listed.insert(uid);
       uids.append(uid);

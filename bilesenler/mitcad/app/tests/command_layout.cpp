@@ -483,7 +483,8 @@ void shippedDefaultTests() {
         "inspect.continuity_analysis", "inspect.minimum_distance", "inspect.accessibility_analysis",
         "inspect.thickness_analysis", "inspect.zebra", "inspect.curvature_map", "inspect.isocurve_analysis",
         "inspect.environment_map", "inspect.surface_type_analysis", "inspect.curvature_comb",
-        "inspect.check_geometry", "inspect.tolerance_stack", "inspect.manufacturing_check"}) {
+        "inspect.check_geometry", "inspect.tolerance_stack", "inspect.manufacturing_check",
+        "inspect.highlight_lines", "inspect.section_curvature", "inspect.surface_deviation"}) {
     CHECK(home(id) == QStringLiteral("SOLID/INSPECT"));
   }
   {

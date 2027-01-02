@@ -722,6 +722,8 @@ pub fn slot_unit(slot: &str) -> Unit {
         // Decimate Mesh's share of the triangles to keep, in percent
         // (mitcad#3528).
         || slot == "keep"
+        // The conics of a Section Surface and a Face Blend, a Deform Body's taper and stretch.
+        || matches!(slot, "rho" | "shape.scale")
         // A pattern's Size per Step, in percent (mitcad#5440).
         || field == "size_step"
         // Where Flatten's seam runs through its edge, a share of the edge's

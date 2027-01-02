@@ -778,6 +778,7 @@ pub const QUERY_EXAMPLES: &[(&str, &str)] = &[
         "driver_data",
         r#"{"query": "driver_data", "component": "C2"}"#,
     ),
+    ("named_faces", r#"{"query": "named_faces"}"#),
 ];
 
 /// A query's example request, when the catalog has one.

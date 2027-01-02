@@ -221,7 +221,7 @@ set(CPACK_NSIS_DEFINES "!include '${mitcad_nsis_filetype}'")
 # Explorer may still hold, are moved aside before the files are put in
 # place (mitcad#1695, mitcad#7908, filetype.nsh).
 set(CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS "!insertmacro MitcadThumbnailsMoveAside")
-set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "!insertmacro MitcadFileTypeRegister")
+set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "!insertmacro MitcadFileTypeRegister\n  !insertmacro MitcadUpdateCheckOff")
 set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS "!insertmacro MitcadFileTypeUnregister")
 # ON (cpack -D CPACK_MITCAD_PER_USER_ONLY=ON): the installer installs just
 # for the current user, never for all users (a trial version's, mitcad#5973;

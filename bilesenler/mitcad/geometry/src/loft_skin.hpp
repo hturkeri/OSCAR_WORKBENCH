@@ -7,6 +7,7 @@
 // conditions ask for, then bent through the rails; the faces are sewn with
 // the caps into a solid. Internal to the geometry library.
 
+#include <memory>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -17,6 +18,7 @@
 #include <TopoDS_Shape.hxx>
 #include <gp_Dir.hxx>
 
+#include "edge_side.hpp"
 #include "mitcad/geometry/loft.hpp"
 #include "mitcad/geometry/shape.hpp"
 #include "spine.hpp"
@@ -39,6 +41,9 @@ struct SkinSection {
   // section's own face, or its plane (`normal`). At a chain a Tangent end's
   // face too (mitcad#4438), the face it continues across its edges.
   TopoDS_Face end_face;
+  // A chain's Tangent or Smooth end: the faces beside its edges, each
+  // continued.
+  std::shared_ptr<const EdgeSide> side;
   // Keep Opening (mitcad#5928), set alike on every section of the loft: a
   // Tangent end's takeoff at each point of the section as long as the
   // point is from its corresponding point on the next section (times the

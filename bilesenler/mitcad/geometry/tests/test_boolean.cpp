@@ -27,6 +27,7 @@
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <GProp_GProps.hxx>
@@ -620,6 +621,85 @@ void test_cut_misses_or_removes() {
   CHECK(body->face_count() == 6);
 }
 
+// A surface body cut by a solid keeps what lies outside the solid.
+void test_cut_of_a_surface_body() {
+  const auto area = [](const Shape& shape) {
+    GProp_GProps found;
+    BRepGProp::SurfaceProperties(shape.occt(), found);
+    return found.Mass();
+  };
+  const TopoDS_Face flat = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 60, 0, 40).Face();
+  const Shape sheet(flat, {{flat, {"F2:patch"}}});
+  const auto cut = [&](const Shape& body, const TopoDS_Shape& tool) {
+    return boolean(BooleanOp::Cut, {&body}, Shape(tool, {}), 0.0);
+  };
+  const auto post = [](double x, double r, double z) {
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 20, z), gp_Dir(0, 0, 1)), r, 20).Shape();
+  };
+  const BooleanResult hole = cut(sheet, post(30, 5, -10));
+  CHECK(hole.touched[0] && hole.pieces.size() == 1);
+  if (hole.pieces.size() == 1) {
+    CHECK_NEAR_TOL(area(*hole.pieces[0].shape), 2400.0 - 25.0 * kPi, 1e-6);
+    CHECK(hole.pieces[0].shape->find_faces("F2:patch").size() == 1);
+    CHECK(BRepCheck_Analyzer(hole.pieces[0].shape->occt()).IsValid());
+  }
+  // At the border, across into two, beside, touching, and wholly inside.
+  const BooleanResult half = cut(sheet, post(0, 5, -10));
+  CHECK(half.pieces.size() == 1);
+  CHECK_NEAR_TOL(area(*half.pieces.at(0).shape), 2400.0 - 12.5 * kPi, 1e-6);
+  const BooleanResult two = cut(sheet, BRepPrimAPI_MakeBox(gp_Pnt(20, -5, -5), 10, 50, 10).Shape());
+  CHECK(two.pieces.size() == 2);
+  CHECK(!cut(sheet, post(100, 5, -10)).touched[0]);
+  CHECK(!cut(sheet, BRepPrimAPI_MakeBox(gp_Pnt(60, 0, -5), 10, 40, 10).Shape()).touched[0]);
+  // A hole of 0.1 mm in a sheet of 6 x 4 m, 3e-10 of its area; a tool that
+  // only touches that sheet, at a side or with its end, leaves it whole.
+  const Shape large(BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 6000, 0, 4000).Face(), {});
+  const BooleanResult pin = cut(large, post(3000, 0.05, -10));
+  CHECK(pin.touched[0] && pin.pieces.size() == 1);
+  if (pin.pieces.size() == 1) {
+    int wires = 0;
+    for (TopExp_Explorer w(pin.pieces[0].shape->occt(), TopAbs_WIRE); w.More(); w.Next()) {
+      ++wires;
+    }
+    CHECK(wires == 2);
+    CHECK_NEAR_TOL(area(*pin.pieces[0].shape), 24.0e6 - 0.0025 * kPi, 1e-5);
+  }
+  CHECK(!cut(large, BRepPrimAPI_MakeBox(gp_Pnt(6000, 0, -5), 10, 40, 10).Shape()).touched[0]);
+  CHECK(!cut(large, BRepPrimAPI_MakeBox(gp_Pnt(6000, 10, 0), 0.1, 0.1, 5).Shape()).touched[0]);
+  CHECK(!cut(large, BRepPrimAPI_MakeSphere(gp_Pnt(3000, 2000, 5), 5).Shape()).touched[0]);
+  const BooleanResult gone = cut(sheet, BRepPrimAPI_MakeBox(gp_Pnt(-5, -5, -5), 80, 60, 10).Shape());
+  CHECK(gone.touched[0] && gone.pieces.empty());
+  // Several faces: an open box's five, a post through its floor.
+  const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 60, 40, 30).Shape();
+  BRep_Builder builder;
+  TopoDS_Shell shell;
+  builder.MakeShell(shell);
+  for (TopExp_Explorer f(block, TopAbs_FACE); f.More(); f.Next()) {
+    GProp_GProps found;
+    BRepGProp::SurfaceProperties(f.Current(), found);
+    if (found.CentreOfMass().Z() < 29.0) {
+      builder.Add(shell, f.Current());
+    }
+  }
+  const BooleanResult tray = cut(Shape(shell, {}), post(30, 5, -10));
+  CHECK(tray.pieces.size() == 1 && tray.pieces[0].shape->face_count() == 5);
+  CHECK_NEAR_TOL(area(*tray.pieces.at(0).shape), 2400.0 + 200.0 * 30.0 - 25.0 * kPi, 1e-6);
+}
+
+void test_cut_changes_by_more_than_a_billionth() {
+  // A body changes when its volume changes by more than 1e-9 of it
+  // (48 000 mm3 here): a pocket of 1e-4 mm3 does. So does one of 2e-5 mm3
+  // (mitcad#2969: the faces the cut added decide, not the volume): its
+  // floor lies 0.002 mm inside the body. A tool standing on the top face
+  // removes nothing.
+  const ShapePtr deep = extrude("F4", {rectangle(5, 30, 20, 0.1, 0.1)}, 19.99, 21);
+  CHECK(run(BooleanOp::Cut, {block()}, deep).touched == std::vector<bool>{true});
+  const ShapePtr shallow = extrude("F4", {rectangle(5, 30, 20, 0.1, 0.1)}, 19.998, 21);
+  CHECK(run(BooleanOp::Cut, {block()}, shallow).touched == std::vector<bool>{true});
+  const ShapePtr standing = extrude("F4", {rectangle(5, 30, 20, 0.1, 0.1)}, 20, 21);
+  CHECK(run(BooleanOp::Cut, {block()}, standing).touched == std::vector<bool>{false});
+}
+
 void test_cut_of_several_bodies_at_once() {
   // (mitcad#8151) The bodies a cut reaches are cut beside each other: what
   // each becomes is told of that body, in the order of the bodies. One lies
@@ -1119,6 +1199,8 @@ void boolean_tests() {
   test_cut_splitting_a_face_numbers_the_pieces();
   test_cut_splitting_the_body();
   test_cut_misses_or_removes();
+  guarded("test_cut_of_a_surface_body", test_cut_of_a_surface_body);
+  test_cut_changes_by_more_than_a_billionth();
   test_cut_of_several_bodies_at_once();
   test_intersect();
   // Joins within a tolerance (mitcad#298).

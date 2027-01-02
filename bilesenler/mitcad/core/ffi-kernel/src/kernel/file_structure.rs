@@ -15,6 +15,15 @@ pub mod ffi {
         color: [f64; 3],
         /// The faces whose colour is not the body's (mitcad#2313).
         face_colors: Vec<StructureFaceColor>,
+        /// The faces the file names (`mitcad::io::Body::face_names`).
+        face_names: Vec<StructureFaceName>,
+    }
+
+    /// A face of a body and its name: the face's index in the body's shape
+    /// (the kernel's face order, from 0).
+    struct StructureFaceName {
+        face: usize,
+        name: String,
     }
 
     /// A face of a body and its colour: the face's index in the body's
@@ -88,8 +97,8 @@ pub mod ffi {
 use cxx::SharedPtr;
 use mitcad_model::Kernel;
 use mitcad_model::exchange::{
-    ExportFormat, FaceColor, FileRead, ImportAssembly, ImportBody, ImportInstance, ImportPart,
-    ReadOptions,
+    ExportFormat, FaceColor, FaceLabel, FileRead, ImportAssembly, ImportBody, ImportInstance,
+    ImportPart, ReadOptions,
 };
 use mitcad_model::kernel::KernelError;
 use mitcad_model::step_annotations::AnnotatedFile;
@@ -109,6 +118,12 @@ impl OcctKernel {
         keep_assembly: bool,
         annotated: bool,
     ) -> Result<AnnotatedFile<SharedPtr<Shape>>, KernelError> {
+        // Every component a SpaceClaim document places, once too.
+        if keep_assembly && mitcad_scdoc::is_scdoc_path(path) {
+            return super::scdoc::read_design(path)
+                .map(FileRead::Design)
+                .map(AnnotatedFile::bare);
+        }
         if ExportFormat::of_path(path) != Some(ExportFormat::Step) {
             return self
                 .read_file(path, options)
@@ -165,6 +180,14 @@ impl OcctKernel {
                     .map(|f| FaceColor {
                         face: f.face,
                         color: f.color,
+                    })
+                    .collect(),
+                face_names: info
+                    .face_names
+                    .into_iter()
+                    .map(|f| FaceLabel {
+                        face: f.face,
+                        name: f.name,
                     })
                     .collect(),
             })

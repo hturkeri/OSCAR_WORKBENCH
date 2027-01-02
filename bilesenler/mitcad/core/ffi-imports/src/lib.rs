@@ -57,6 +57,8 @@ mod xt_import;
 // The .par, .psm and .asm import (mitcad#6766): exact bodies and assembly
 // structure.
 mod par_import;
+// Bodies made again as features (STEP to parametric).
+mod parametric;
 // The memory guard of the imports that stop as a whole (mitcad#6464).
 mod guarded_import;
 

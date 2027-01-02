@@ -1201,6 +1201,13 @@ impl DocState {
         if let FeatureDef::SheetRules(rules) = &mut resolved {
             rules.flange_corner_relief.get_or_insert(true);
         }
+        // A match added or edited is refused where it does not meet its
+        // target; one saved before that was measured keeps its face, with a
+        // warning, until it is edited (mitcad#455). So does one added with an
+        // explicit `false`: the exported script of such a design.
+        if let FeatureDef::MatchSurface(matched) = &mut resolved {
+            matched.measured = Some(old.is_some() || matched.measured != Some(false));
+        }
         // A bend table's CSV text or shipped table becomes its rows, and a
         // table or an unfold equation is checked as it is entered
         // (mitcad#3122): the rules' and a fold's own.
@@ -8902,6 +8909,12 @@ pub use link_parts::{
 // (mitcad#2192).
 mod selection_sets;
 pub use selection_sets::{SelectionSet, SetMember};
+// The faces selection sets hold, as names of faces (meshers' boundaries).
+mod named_faces;
+pub(crate) use named_faces::NamedFaceFile;
+pub use named_faces::{
+    NamedFaceMemberState, NamedFaceMemberStatus, NamedFaceState, NamedFaceStatus,
+};
 // Features that follow a feature whose operation an edit changed: a Join
 // edited to New Component takes the fillets on its edges along
 // (mitcad#2185).
@@ -9301,6 +9314,14 @@ mod print_region_looks;
 // Flexible placements between it and the active component (mitcad#4005).
 mod joint_holder_reach;
 pub use joint_holder_reach::{FlexRoute, HolderReach, linked_owner};
+// Highlight Lines, Section Curvature and Surface Deviation kept in the
+// document.
+mod surface_inspections;
+pub use surface_inspections::{
+    DEFAULT_CURVATURE_SECTIONS, DEFAULT_LIGHTS, DEFAULT_SURFACE_TOLERANCE, HighlightAnalysis,
+    MAX_CURVATURE_SECTIONS, MAX_DEVIATION_BANDS, MAX_LIGHTS, SectionCurvatureAnalysis,
+    SurfaceDeviationAnalysis,
+};
 
 // An open edge of a surface body projected into a sketch, kept by its
 // opening and a point, and the Sketch tab's Blend Curve from a model edge

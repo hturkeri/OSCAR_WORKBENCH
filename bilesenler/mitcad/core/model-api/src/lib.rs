@@ -239,6 +239,7 @@ mod draft_silhouette;
 mod parameter_groups;
 // Selection sets: named links to bodies, occurrences and features
 // (mitcad#2192).
+mod named_faces;
 mod selection_sets;
 // Which bodies a print service may take: library parts not for print
 // services left out (mitcad#2214).
@@ -282,6 +283,8 @@ mod continuity;
 // Surface quality analyses: Zebra, Curvature Map, Isocurve Analysis and
 // Environment Map (mitcad#2517).
 mod surface_quality;
+// Highlight Lines, Section Curvature and Surface Deviation.
+mod surface_inspection;
 // Curvature combs of sketch curves and edges (mitcad#2520).
 mod curvature_comb;
 // Gear Drive: a planetary set, a gear train, a rack and pinion or a bevel
@@ -403,6 +406,8 @@ mod drawing_local_shading;
 // Clone Body: the clone_body command and the body_timeline query
 // (mitcad#3834).
 mod body_clone;
+// Edit Surface: a face's control net, the surface_poles query.
+mod surface_poles;
 // The texture sets fetched for library appearances: embed_library_texture
 // (mitcad#4092).
 mod library_textures;
@@ -2779,6 +2784,11 @@ named_enum! {
         // The design's selection sets with their members (mitcad#2192,
         // `selection_sets.rs`).
         "selection_sets" => SelectionSets,
+        // The names of faces that selection sets give (`named_faces.rs`).
+        "named_faces" => NamedFaces {
+            #[serde(default)]
+            body: Option<BodyUid>,
+        },
         // Which bodies a print service may take (mitcad#2214,
         // `print_service.rs`).
         "print_service_check" => PrintServiceCheck(print_service::PrintServiceQuery),
@@ -2870,6 +2880,9 @@ named_enum! {
         // values, an Isocurve Analysis' curves or an Environment Map's mesh
         // (mitcad#2517, `surface_quality.rs`).
         "surface_analysis" => SurfaceAnalysis(Box<surface_quality::SurfaceQuery>),
+        // Surface Deviation of a definition given field by field
+        // (`surface_inspection.rs`).
+        "surface_deviation" => SurfaceDeviation(Box<surface_inspection::DeviationQuery>),
         // Curvature combs of sketch curves and edges with their inflection
         // points (mitcad#2520, `curvature_comb.rs`).
         "curvature_comb" => CurvatureComb(curvature_comb::CombQuery),
@@ -3126,6 +3139,9 @@ named_enum! {
         // The steps of one body's history, for the timeline's filter
         // (mitcad#3834, `body_clone.rs`).
         "body_timeline" => BodyTimeline(body_clone::BodyTimelineQuery),
+        // A face's control net, as Edit Surface moves it
+        // (`surface_poles.rs`).
+        "surface_poles" => SurfacePoles(Box<surface_poles::PolesQuery>),
         // Bodies and occurrences copied for a paste into any design
         // (mitcad#4094, `body_paste.rs`).
         "copy_bodies" => CopyBodies(body_paste::CopyBodiesQuery),
@@ -4210,6 +4226,9 @@ impl<K: Kernel> EntriesHere<K> for Document<K> {
                     value["instances"] =
                         self.instances_json(&components::InstancesQuery::everything())?;
                 }
+                if let Some(named) = named_faces::report_json(self) {
+                    value["named_faces"] = named;
+                }
                 value
             }
             Query::Datums(query) => self.datums_json(&query),
@@ -4597,6 +4616,7 @@ impl<K: Kernel> EntriesHere<K> for Document<K> {
             Query::DraftSilhouette(query) => draft_silhouette::query(self, query),
             // Selection sets (mitcad#2192).
             Query::SelectionSets => selection_sets::sets_json(self),
+            Query::NamedFaces { body } => named_faces::named_faces_json(self, body),
             // Which bodies a print service may take (mitcad#2214).
             Query::PrintServiceCheck(query) => print_service::query(self, &query)?,
             // Point clouds and Point Cloud Deviation (mitcad#2240).
@@ -4623,6 +4643,8 @@ impl<K: Kernel> EntriesHere<K> for Document<K> {
             Query::EdgeContinuity(query) => continuity::query(self, &query)?,
             // Surface quality analyses (mitcad#2517).
             Query::SurfaceAnalysis(query) => self.surface_analysis_json(&query)?,
+            // Surface Deviation.
+            Query::SurfaceDeviation(query) => surface_inspection::query(self, *query)?,
             // Curvature combs (mitcad#2520).
             Query::CurvatureComb(query) => curvature_comb::query(self, &query)?,
             // The design's form (mitcad#2691).
@@ -4745,6 +4767,8 @@ impl<K: Kernel> EntriesHere<K> for Document<K> {
             }
             // A body's own timeline (mitcad#3834).
             Query::BodyTimeline(query) => body_clone::timeline(self, &query)?,
+            // A face's control net.
+            Query::SurfacePoles(query) => surface_poles::query(self, &query)?,
             // Bodies copied for a paste (mitcad#4094).
             Query::CopyBodies(query) => body_paste::copy(self, &query)?,
             // Components copied with their history (mitcad#8101).

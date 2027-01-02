@@ -4836,6 +4836,111 @@ if(BUILD_TESTING)
     COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/sheet_cut_split_pieces.json")
 endif()
 
+# A STEP file's bodies made again as features (parametric-test.cmake): a
+# small reverse-flow combustor, equal to the file and following its
+# parameters.
+if(BUILD_TESTING)
+  add_test(NAME cli.parametric
+    COMMAND "${CMAKE_COMMAND}" "-DCLI=$<TARGET_FILE:mitcad-cli>"
+            "-DSCRIPTS=${CMAKE_CURRENT_SOURCE_DIR}/tests"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/parametric"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/parametric-test.cmake")
+  set_tests_properties(cli.parametric PROPERTIES TIMEOUT 600)
+  # Names of faces from the design to STEP and back, and a 0.81 design file's
+  # (named-faces-test.cmake).
+  add_test(NAME cli.named_faces
+    COMMAND "${CMAKE_COMMAND}" "-DCLI=$<TARGET_FILE:mitcad-cli>"
+            "-DSCRIPTS=${CMAKE_CURRENT_SOURCE_DIR}/tests"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/named-faces"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/named-faces-test.cmake")
+endif()
+
+# Edit Surface and Refit Surface: a tube's control points moved and its
+# side refitted, closed by caps into known volumes, following their
+# parameters, refused in words, saved and opened again.
+if(BUILD_TESTING)
+  foreach(script edit_surface refit_surface)
+    set(design "${CMAKE_CURRENT_BINARY_DIR}/${script}.mitcad")
+    add_test(NAME cli.${script}
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.json" --save "${design}")
+    set_tests_properties(cli.${script} PROPERTIES FIXTURES_SETUP cli_${script})
+    add_test(NAME cli.${script}_reopened
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}_reopened.json" --open "${design}")
+    set_tests_properties(cli.${script}_reopened PROPERTIES FIXTURES_REQUIRED cli_${script})
+  endforeach()
+endif()
+
+# Laws along ruled surfaces, Variable Offset and Section Surface: known
+# areas and volumes, following their parameters, refused in words, saved and
+# opened again.
+if(BUILD_TESTING)
+  foreach(script law_extension variable_offset section_surface)
+    set(design "${CMAKE_CURRENT_BINARY_DIR}/${script}.mitcad")
+    add_test(NAME cli.${script}
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.json" --save "${design}")
+    set_tests_properties(cli.${script} PROPERTIES FIXTURES_SETUP cli_${script})
+    add_test(NAME cli.${script}_reopened
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}_reopened.json" --open "${design}")
+    set_tests_properties(cli.${script}_reopened PROPERTIES FIXTURES_REQUIRED cli_${script})
+  endforeach()
+endif()
+
+# Face Blend and Deform Body: a ball rolled round a tube on a plate, in a
+# corner and round a tube through a free-form strip; bodies bent, twisted,
+# stretched, tapered and pulled, into known volumes, areas and extents,
+# following their parameters, refused in words, saved and opened again.
+if(BUILD_TESTING)
+  foreach(script face_blend deform_body)
+    set(design "${CMAKE_CURRENT_BINARY_DIR}/${script}.mitcad")
+    add_test(NAME cli.${script}
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.json" --save "${design}")
+    set_tests_properties(cli.${script} PROPERTIES FIXTURES_SETUP cli_${script})
+    add_test(NAME cli.${script}_reopened
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}_reopened.json" --open "${design}")
+    set_tests_properties(cli.${script}_reopened PROPERTIES FIXTURES_REQUIRED cli_${script})
+  endforeach()
+endif()
+
+# Face Blends and deformed bodies that would pass through themselves or fold,
+# refused in words, beside ones that just do not.
+if(BUILD_TESTING)
+  add_test(NAME cli.surface_self_crossing
+    COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/surface_self_crossing.json")
+  # The same and the other features that make faces anew, on extruded bodies
+  # (whose ends are one shape at two places).
+  add_test(NAME cli.extruded_bodies_shaping
+    COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/extruded_bodies_shaping.json")
+endif()
+
+# Surface Deviation, Highlight Lines and Section Curvature: balls, boxes, a
+# cylinder, a torus, a rounded box and free-form sheets against their known
+# distances, lit areas and curvatures, following their parameters, refused
+# in words, saved and opened again.
+if(BUILD_TESTING)
+  foreach(script surface_deviation surface_lines)
+    set(design "${CMAKE_CURRENT_BINARY_DIR}/${script}.mitcad")
+    add_test(NAME cli.${script}
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}.json" --save "${design}")
+    set_tests_properties(cli.${script} PROPERTIES FIXTURES_SETUP cli_${script})
+    add_test(NAME cli.${script}_reopened
+      COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}_reopened.json" --open "${design}")
+    set_tests_properties(cli.${script}_reopened PROPERTIES FIXTURES_REQUIRED cli_${script})
+  endforeach()
+endif()
+
+# Fit Surface over free-form regions: meshes of a folded sheet, a part of a
+# tube and a round pulled blank fitted near their surfaces' areas and
+# extents, trimmed, refused in words, saved and opened again.
+if(BUILD_TESTING)
+  set(design "${CMAKE_CURRENT_BINARY_DIR}/mesh_fit_freeform.mitcad")
+  add_test(NAME cli.mesh_fit_freeform
+    COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesh_fit_freeform.json" --save "${design}")
+  set_tests_properties(cli.mesh_fit_freeform PROPERTIES FIXTURES_SETUP cli_mesh_fit_freeform)
+  add_test(NAME cli.mesh_fit_freeform_reopened
+    COMMAND mitcad-cli run "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesh_fit_freeform_reopened.json" --open "${design}")
+  set_tests_properties(cli.mesh_fit_freeform_reopened PROPERTIES FIXTURES_REQUIRED cli_mesh_fit_freeform)
+endif()
+
 if(BUILD_TESTING AND WIN32)
   get_property(mitcad_cli_tests DIRECTORY PROPERTY TESTS)
   set_property(TEST ${mitcad_cli_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION

@@ -185,6 +185,14 @@ pub(super) fn families<K: Kernel>() -> Vec<CommandFamily<K>> {
                 crate::selection_sets::run(doc, parse(value, "command")?)
             },
         },
+        // Names of faces, kept as selection sets (`named_faces.rs`).
+        CommandFamily {
+            names: crate::named_faces::NamedFaceCommand::NAMES,
+            prefix: None,
+            run: |doc: &mut Document<K>, value: Value| -> Result<Value, ApiError> {
+                crate::named_faces::run(doc, parse(value, "command")?)
+            },
+        },
         // Scripts: the timeline as a script, a script run as one undo
         // step (mitcad#2245, `script_export.rs`).
         CommandFamily {

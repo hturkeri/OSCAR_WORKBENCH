@@ -256,7 +256,7 @@ PrintKeyTable::PrintKeyTable(const QJsonObject& answer) {
     const QString categoryName = key.category.isEmpty() ? QStringLiteral("settings") : key.category;
     int category = indexOfCategory(categories, categoryName);
     if (category < 0) {
-      categories.append({categoryName, titleOfId(categoryName), {}});
+      categories.append(PrintCategory{categoryName, titleOfId(categoryName), {}});
       category = static_cast<int>(categories.size()) - 1;
     }
     const QString groupName = key.group.isEmpty() ? categories[category].id : key.group;

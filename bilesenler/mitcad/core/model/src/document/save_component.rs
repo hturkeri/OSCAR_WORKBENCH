@@ -1627,6 +1627,7 @@ impl<K: Kernel> Document<K> {
                 color: None,
                 shape: frozen.shape.clone(),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             })
             .collect();
         let mut bodies = self.base_bodies(&imports)?;
@@ -2059,6 +2060,7 @@ impl<K: Kernel> Document<K> {
                 color: None,
                 shape: b.shape.clone(),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             })
             .collect();
         let mut base_bodies = self.base_bodies(&imports)?;

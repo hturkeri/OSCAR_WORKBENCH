@@ -672,7 +672,7 @@ int runApplication(int argc, char* argv[]) {
       QStringLiteral("Open <file> at start-up: a MitCad design (.mitcad), an .f3d or .f3z design, "
                      "a FreeCAD document (.FCStd), an .ipt part, an .iam assembly, an IFC file (.ifc, .ifczip), an "
                      ".rvt project or .rfa family, a SolidCraft design (.sc, .solidcraft), a .dwg drawing's 3D content, "
-                     "a .3dm model, a .sldprt part or .sldasm assembly, an XT file (.x_t, .x_b), "
+                     "a .3dm model, a SpaceClaim document (.scdoc, .scdocx), a .sldprt part or .sldasm assembly, an XT file (.x_t, .x_b), "
                      "a .par or .psm component, an .asm assembly, "
                      "STEP, IGES, BRep, STL, OBJ, glTF (.glb, .gltf) or DXF as a new document."),
       QStringLiteral("file"));

@@ -1697,6 +1697,7 @@ impl<'a, K: ImportKernel> Importer<'a, K> {
                     color: None,
                     shape: body.shape.clone(),
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 });
         }
         if by_component.is_empty() {

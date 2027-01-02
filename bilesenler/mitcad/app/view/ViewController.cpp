@@ -361,6 +361,8 @@ const SchemeEntry kSchemes[] = {
      QT_TRANSLATE_NOOP("View", "Trackpad (two-finger scroll pans, pinch zooms, Shift orbits)")},
     {NavigationScheme::PointerMove, "pointer-move",
      QT_TRANSLATE_NOOP("View", "Move without a click: Shift pans, Alt orbits, Ctrl + Shift zooms")},
+    {NavigationScheme::LeftOrbit, "left-orbit",
+     QT_TRANSLATE_NOOP("View", "Left orbits, middle pans, Shift + left selects with a window")},
     // The schemes only the named presets give (mitcad#3138): Preferences
     // lists them by their preset's abbreviation, not by these names.
     {NavigationScheme::MiddleOrbitShiftPan, "middle-orbit-shift-pan",
@@ -552,6 +554,11 @@ QVector<QPair<QString, QString>> mouseRows(const NavigationSettings& settings) {
             {QObject::tr("%1 + Shift + middle drag").arg(ctrlKey()), QObject::tr("Zoom")},
             {wheel, QObject::tr("Zoom")},
             {QObject::tr("Middle double-click"), QObject::tr("Fit")}};
+  case NavigationScheme::LeftOrbit:
+    return {{QObject::tr("Left drag, Shift + middle drag"), QObject::tr("Orbit")},
+            {QObject::tr("Middle drag"), QObject::tr("Pan")},
+            {QObject::tr("Shift or %1 + left drag").arg(ctrlKey()), QObject::tr("Window selection")},
+            {wheel, QObject::tr("Zoom")}};
   case NavigationScheme::MiddlePan:
   case NavigationScheme::Custom:
     break;
@@ -694,6 +701,13 @@ ViewSettings ViewSettings::load(const QSettings& store) {
     s.navigation.scheme = static_cast<NavigationScheme>(
         std::clamp(number("navigation", 0), 0, int(NavigationScheme::RightOrbit)));
   }
+#ifndef Q_OS_MACOS
+  // MiHAD: a left drag orbits by default. The UI test scripts select with
+  // plain left windows and keep Middle Pan.
+  if (qEnvironmentVariableIsEmpty("MITCAD_TEST_INPUT")) {
+    s.navigation.scheme = leftOrbitByDefault(s.navigation.scheme, flag("leftOrbitDefault", false));
+  }
+#endif
   s.navigation.zoomToCursor = flag("zoomToCursor", true);
   s.navigation.reverseZoom = flag("reverseZoom", false);
   s.navigation.animate = flag("animate", true);
@@ -769,6 +783,7 @@ void ViewSettings::save(QSettings& store, Keys keys) const {
   }
   if (has(KeyNavigation)) {
     store.setValue(kGroup + QStringLiteral("navigationScheme"), QLatin1String(schemeEntry(navigation.scheme).id));
+    store.setValue(kGroup + QStringLiteral("leftOrbitDefault"), true); // the scheme is a choice now (load)
     store.remove(kGroup + QStringLiteral("navigation"));
     store.setValue(kGroup + QStringLiteral("zoomToCursor"), navigation.zoomToCursor);
     store.setValue(kGroup + QStringLiteral("reverseZoom"), navigation.reverseZoom);

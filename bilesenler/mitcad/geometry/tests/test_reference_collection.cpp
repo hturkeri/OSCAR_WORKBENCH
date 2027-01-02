@@ -539,10 +539,10 @@ int run(const std::string& dir) {
   CHECK(mitcad::geometry::free_curve_count(*mixed) == 1);
   CHECK(count(mixed->occt(), TopAbs_SOLID) == 1);
 
-  const std::vector<mitcad::io::Body> sources = {mitcad::io::Body{"Block", block->occt(), {}, {}, {}},
-                                                 mitcad::io::Body{"Plate", plate->occt(), {}, {}, {}},
-                                                 mitcad::io::Body{"Cylinder", cylinder->occt(), {}, {}, {}}};
-  check_written(dir, "mixed", mitcad::io::Body{"BC_001", mixed->occt(), {}, {}, {}}, sources,
+  const std::vector<mitcad::io::Body> sources = {mitcad::io::Body{"Block", block->occt(), {}, {}, {}, {}},
+                                                 mitcad::io::Body{"Plate", plate->occt(), {}, {}, {}, {}},
+                                                 mitcad::io::Body{"Cylinder", cylinder->occt(), {}, {}, {}, {}}};
+  check_written(dir, "mixed", mitcad::io::Body{"BC_001", mixed->occt(), {}, {}, {}, {}}, sources,
                 Expected{1, 1000.0, 100.0, 1, kCircle}, true, true, true);
 
   // Faces only: the plate's top and the block's top, side by side.
@@ -551,13 +551,13 @@ int run(const std::string& dir) {
   if (block_tops.size() == 1) {
     const Shape block_top(BRepBuilderAPI_Copy(block->face(block_tops.front()), true, false).Shape());
     const ShapePtr faces = mitcad::geometry::compound({&block_top, &top_copy});
-    check_written(dir, "faces", mitcad::io::Body{"BC_002", faces->occt(), {}, {}, {}}, sources,
+    check_written(dir, "faces", mitcad::io::Body{"BC_002", faces->occt(), {}, {}, {}, {}}, sources,
                   Expected{0, 0.0, 200.0, 0, 0.0}, false, true, false);
-    check_body_product(dir, mitcad::io::Body{"BC_002", faces->occt(), {}, {}, {}}, sources);
+    check_body_product(dir, mitcad::io::Body{"BC_002", faces->occt(), {}, {}, {}, {}}, sources);
   }
   // A solid and a face, no curves, alone in a component too.
   const ShapePtr solid_and_face = mitcad::geometry::compound({&block_copy, &top_copy});
-  check_body_product(dir, mitcad::io::Body{"BC_004", solid_and_face->occt(), {}, {}, {}}, sources);
+  check_body_product(dir, mitcad::io::Body{"BC_004", solid_and_face->occt(), {}, {}, {}, {}}, sources);
 
   // One open edge of a surface (mitcad#6374).
   check_free_edge_copy(*plate, *cylinder);
@@ -569,7 +569,7 @@ int run(const std::string& dir) {
   const ShapePtr line_copy = mitcad::geometry::edge_copies(*block, {line});
   const ShapePtr curves = mitcad::geometry::compound({circle_copy.get(), line_copy.get()});
   CHECK(mitcad::geometry::free_curve_count(*curves) == 2);
-  check_written(dir, "curves", mitcad::io::Body{"BC_003", curves->occt(), {}, {}, {}}, sources,
+  check_written(dir, "curves", mitcad::io::Body{"BC_003", curves->occt(), {}, {}, {}, {}}, sources,
                 Expected{0, 0.0, 0.0, 2, kCircle + 10.0}, true, false, false);
 
   // Writing left the shapes as they were.

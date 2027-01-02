@@ -3377,6 +3377,10 @@ private:
   // folder, named with the pack's prefix and date and time.
   CommandDef drawingPackCommand();
   void exportDrawingPack();
+  // Solid › Modify › Make Parametric (files/MainWindowParametric.cpp):
+  // imported bodies made again as sketches, features and parameters.
+  CommandDef makeParametricCommand();
+  void makeParametric();
   // Solid › Create › Wing Parts… (mitcad#7785,
   // files/MainWindowWingParts.cpp): what a Wing Structure is cut from, its
   // files written into a folder and its flat parts nested.
@@ -7487,6 +7491,10 @@ private:
   void openKeptCage(const QString& body) override;
   QString m_formEditUid;
   QPointer<FormCageOverlay> m_formOverlay;
+  // Edit Surface (MainWindowSurfacePoles.cpp): it and Rebuild Surface
+  // registered, and the face's control net drawn while the panel is open.
+  void registerSurfacePoleActions();
+  QPointer<FormCageOverlay> m_poleOverlay;
   // Edit Form's Display (mitcad#5525): Box leaves the edited Form's bodies
   // out of the view (displayBodies; m_formBodiesLeftOut, the Form's uid,
   // empty while none are) and draws the cage as shaded faces; Smooth and

@@ -414,6 +414,7 @@ impl Document {
                     color: None,
                     shape: list.at(*index),
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 }])
             })
             .collect();
@@ -870,6 +871,7 @@ impl Document {
                         color: None,
                         shape,
                         face_colors: Vec::new(),
+                        face_names: Vec::new(),
                     }])
                 }),
                 Err(e) => skipped.push(json!({"source": place, "error": e})),

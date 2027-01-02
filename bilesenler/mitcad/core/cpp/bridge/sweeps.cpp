@@ -102,6 +102,29 @@ geometry::ShapePtr body_at(const ShapeList& bodies, std::size_t index) {
   return bodies.at(index);
 }
 
+// The chain of edges whose faces a Tangent or Smooth end continues.
+void set_chain(geometry::LoftEnd& end, const LoftEndChain& chain, const ShapeList& bodies) {
+  if (chain.edges.empty() && chain.openings.empty()) {
+    return;
+  }
+  end.body = body_at(bodies, chain.body);
+  end.face = std::string(chain.face);
+  for (const rust::String& edge : chain.edges) {
+    end.edges.emplace_back(edge);
+  }
+  for (const LoftEndOpening& opening : chain.openings) {
+    geometry::OpeningEdges edges;
+    edges.index = opening.index;
+    for (const rust::String& face : opening.faces) {
+      edges.faces.emplace_back(face);
+    }
+    for (std::size_t i = 0; i + 2 < opening.at.size(); i += 3) {
+      edges.at.emplace_back(opening.at[i], opening.at[i + 1], opening.at[i + 2]);
+    }
+    end.openings.push_back(std::move(edges));
+  }
+}
+
 } // namespace
 
 // A path curve of the geometry library (thin extrusions along curves, mitcad#463).
@@ -278,6 +301,8 @@ geometry::LoftSpec loft_spec(rust::Str feature, const LoftInput& input, rust::Sl
     spec.end.body = body_at(bodies, input.end_face_body);
     spec.end.face = std::string(input.end_face);
   }
+  set_chain(spec.start, input.start_chain, bodies);
+  set_chain(spec.end, input.end_chain, bodies);
   // Reverse Edge Pairing of open chains (mitcad#4438).
   spec.reverse_pairing = input.reverse_pairing;
   // Keep Opening of two face sections (mitcad#5928).

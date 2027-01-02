@@ -48,6 +48,7 @@ fn design() -> (Document<MockKernel>, String, String) {
             color: None,
             shape: MockShape::imported("part", 6),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }]))
         .unwrap();
     let part = b

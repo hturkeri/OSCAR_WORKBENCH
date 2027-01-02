@@ -40,6 +40,7 @@ fn design(base_after: Option<i64>) -> (Vec<Value>, TestGeometry) {
                     color: None,
                     shape: shape.clone(),
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 })
                 .collect();
             reference = sketched();

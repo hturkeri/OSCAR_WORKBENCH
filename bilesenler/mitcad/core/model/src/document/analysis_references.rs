@@ -23,7 +23,6 @@ use crate::features::OccurrencePath;
 use crate::features::geom_ref::GeomRef;
 use crate::ids::{BodyUid, FeatureUid};
 use crate::placed_references::{About, PlacedReference};
-use crate::topo::FaceName;
 
 /// How a change takes what an analysis names.
 pub(super) trait AnalysisChange {
@@ -66,6 +65,8 @@ impl AnalysisDef {
             Self::Manufacturing(d) => picked(&mut d.pull, &mut d.occurrence),
             Self::Zebra(d) => picked(&mut d.direction, &mut d.occurrence),
             Self::ToleranceStack(d) => picked(&mut d.direction, &mut d.occurrence),
+            Self::Highlight(d) => picked(&mut d.direction, &mut d.occurrence),
+            Self::SectionCurvature(d) => picked(&mut d.direction, &mut d.occurrence),
             // (Its method takes one of the two.)
             Self::Accessibility(d) => {
                 let geometry = if d.direction.is_some() {
@@ -99,6 +100,7 @@ impl AnalysisDef {
             | Self::Environment(_)
             | Self::Interference(_)
             | Self::Thickness(_)
+            | Self::SurfaceDeviation(_)
             | Self::SurfaceType(_) => Vec::new(),
         }
     }
@@ -137,9 +139,9 @@ fn follow_faces<'f>(
 /// The body a deviation is measured from and its faces, one value: a face is
 /// read beside its body, as in every reference (mitcad#7689).
 #[derive(Serialize, Deserialize)]
-struct Measured {
+struct Measured<F> {
     body: BodyUid,
-    faces: Vec<FaceName>,
+    faces: Vec<F>,
 }
 
 /// Everything an analysis names, as `change` takes it.
@@ -185,6 +187,25 @@ pub(super) fn follow_analysis(def: &mut AnalysisDef, change: &impl AnalysisChang
         AnalysisDef::Environment(d) => {
             follow_bodies(&mut d.bodies, change);
             follow_faces(&mut d.faces, change);
+        }
+        AnalysisDef::Highlight(d) => {
+            follow_bodies(&mut d.bodies, change);
+            follow_faces(&mut d.faces, change);
+        }
+        AnalysisDef::SectionCurvature(d) => {
+            follow_bodies(&mut d.bodies, change);
+            follow_faces(&mut d.faces, change);
+        }
+        AnalysisDef::SurfaceDeviation(d) => {
+            follow_bodies(&mut d.bodies, change);
+            follow_faces(&mut d.faces, change);
+            let mut against = Measured {
+                body: d.against,
+                faces: std::mem::take(&mut d.against_faces),
+            };
+            change.analysed(d.against, &mut against);
+            d.against = against.body;
+            d.against_faces = against.faces;
         }
         AnalysisDef::Accessibility(d) => {
             follow_bodies(&mut d.bodies, change);

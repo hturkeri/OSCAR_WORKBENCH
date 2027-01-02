@@ -487,6 +487,7 @@ impl<K: Kernel> DiscardHistoryCommands<K> for Document<K> {
                 color: body.color(),
                 shape,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             });
         }
         let mut base_bodies = if imports.is_empty() {

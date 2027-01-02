@@ -550,6 +550,8 @@ pub const RULES: &[Rule] = &[
     ),
     synced("view", Number, "curvatureComb/", "Curvature comb"),
     // How this computer's screen and graphics are.
+    // Left Orbit offered once as the default mouse mapping (MiHAD).
+    device("view/leftOrbitDefault"),
     device("view/screenCalibrations"),
     device("view/viewportAntialiasing"),
     device("view/timelineHiddenTold"),

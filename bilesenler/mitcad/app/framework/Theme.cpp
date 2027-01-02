@@ -454,12 +454,13 @@ const std::vector<RoleEntry>& roleTable() {
       MITCAD_ROLE(FormulaLine, hex(0xdde3ec), hex(0x23272e), Fill, Text),
       MITCAD_ROLE(FormulaBracket, hex(0xd3e2f7), hex(0x2b3b55), Fill, Text),
       // Continuity Analysis' classes (mitcad#2521): magenta where the faces
-      // do not touch, violet G0, blue G1, teal G2, by the view's
-      // background; none of the status hues, each far in hue from the next.
+      // do not touch, violet G0, blue G1, teal G2, leaf green G3, by the
+      // view's background; none of the status hues, each far in hue from the next.
       MITCAD_ROLE(ContinuityNone, hex(0xb5179e), hex(0xe27ad3), View, ContinuityNone),
       MITCAD_ROLE(ContinuityG0, hex(0x7b4fd0), hex(0xb398f2), View, ContinuityG0),
       MITCAD_ROLE(ContinuityG1, hex(0x2166ac), hex(0x6b9be0), View, ContinuityG1),
       MITCAD_ROLE(ContinuityG2, hex(0x00897b), hex(0x4dd0c0), View, ContinuityG2),
+      MITCAD_ROLE(ContinuityG3, hex(0x4f8a10), hex(0xa3d65c), View, ContinuityG3),
       // The uncut stock's outline (mitcad#2569): the stock's own warm grey,
       // darker on a light background and lighter on a dark one, at least
       // 3:1 on every view background and over two of the stock's

@@ -38,6 +38,7 @@ fn a_mesh_a_surface_body_and_what_the_component_holds_are_refused() {
                 color: None,
                 shape: MockShape::imported(history, faces),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }]))
             .unwrap();
         let body = imported.bodies[0].uid;

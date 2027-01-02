@@ -505,6 +505,29 @@ pub use composite_curve::{CompositeCurveDef, CompositePick, CurveRun, JoinedPath
 pub mod print_regions;
 pub use print_regions::{AngleGrowth, HeightBand, PrintRegion, PrintRegionPick, PrintRegionsDef};
 
+// Edit Surface and Refit Surface: a face's control points moved, a face
+// refitted with chosen degrees and patch counts.
+pub mod edit_surface;
+pub use edit_surface::EditSurfaceDef;
+pub mod refit_surface;
+pub use refit_surface::RefitSurfaceDef;
+
+// Variable Offset and Section Surface: a face offset by a distance that
+// changes over it, a surface by its sections along a spine.
+pub mod variable_offset;
+pub use variable_offset::{CornerDistances, OffsetAlong, VariableOffsetDef};
+pub mod section_surface;
+pub use section_surface::SectionSurfaceDef;
+// Face Blend and Deform Body: a ball rolled between faces, a body bent,
+// twisted, tapered, stretched or pulled as a whole.
+pub mod face_blend;
+pub use face_blend::{BlendFacesRef, FaceBlendDef, RadiusAt};
+pub mod deform_body;
+pub use deform_body::{DeformBodyDef, DeformShape, KeepBox, PullPoint};
+// Fit Surface's B-spline surface over free-form regions of a scan.
+pub mod mesh_fit_freeform;
+pub use mesh_fit_freeform::FitBase;
+
 // Chamfer's vertex form: corners cut off (mitcad#3943).
 pub use chamfer::{ChamferEdgeDistanceDef, ChamferVertexDef, ChamferVertexSizeDef};
 // Curve Through Points: a spline or a straight path with corner radii
@@ -953,6 +976,12 @@ feature_types! {
     CompositeCurve(CompositeCurveDef),
     // Print Regions (mitcad#3837).
     PrintRegions(PrintRegionsDef),
+    // Edit Surface and Refit Surface.
+    EditSurface(EditSurfaceDef), RefitSurface(RefitSurfaceDef),
+    // Variable Offset and Section Surface.
+    VariableOffset(VariableOffsetDef), SectionSurface(SectionSurfaceDef),
+    // Face Blend and Deform Body.
+    FaceBlend(FaceBlendDef), DeformBody(DeformBodyDef),
     // Curve Through Points (mitcad#4130).
     CurveThroughPoints(CurveThroughPointsDef),
     // Measured Parameter (mitcad#4708).
@@ -1013,11 +1042,13 @@ feature_types! {
 /// read: what a reference cannot carry by itself moves to the feature
 /// (F2's tools, see [`face_refs::migrate_tool`]). References in earlier
 /// forms are read by [`GeomRef`] and [`PathRef`] themselves. A propeller's
-/// stations written without ids get theirs here (mitcad#7254).
+/// stations written without ids get theirs here (mitcad#7254), and a Refit
+/// Surface of a MiHAD build before 0.100 its name.
 fn migrate(value: &mut serde_json::Value) {
     if let serde_json::Value::Object(def) = value {
         face_refs::migrate_tool(def);
         propeller::number_stations(def);
+        refit_surface::take_earlier_rebuild(def);
     }
 }
 

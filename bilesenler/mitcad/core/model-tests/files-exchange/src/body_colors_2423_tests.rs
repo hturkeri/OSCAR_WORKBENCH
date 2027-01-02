@@ -39,6 +39,7 @@ fn board() -> ImportBody<MockShape> {
         color: Some(GREEN),
         shape: MockShape::imported("board", 6),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }
 }
 
@@ -50,6 +51,7 @@ fn connector() -> ImportBody<MockShape> {
         color: Some(TAN),
         shape: MockShape::imported("connector", 6),
         face_colors: (0..4).map(|face| FaceColor { face, color: GREY }).collect(),
+        face_names: Vec::new(),
     }
 }
 
@@ -60,6 +62,7 @@ fn wireframe() -> ImportBody<MockShape> {
         color: None,
         shape: MockShape::imported("wireframe", 0),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }
 }
 
@@ -260,6 +263,7 @@ fn bodies_without_a_colour_keep_their_material_s_look() {
         vec![ImportBody {
             color: None,
             face_colors: Vec::new(),
+            face_names: Vec::new(),
             ..board()
         }],
     );

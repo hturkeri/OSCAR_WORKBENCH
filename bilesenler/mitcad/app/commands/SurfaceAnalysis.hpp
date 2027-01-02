@@ -31,7 +31,7 @@ constexpr double kDefaultZebraWidth = 0.5;
 constexpr int kDefaultIsocurves = 10;
 
 // The analyses' types as the model writes them: "zebra", "curvature",
-// "isocurve", "environment".
+// "isocurve", "environment", and those of SurfaceInspections.hpp.
 QStringList surfaceAnalysisTypes();
 bool isSurfaceAnalysis(const QString& type);
 // Each type's command ("inspect.zebra"), icon ("zebra-analysis"), name in
@@ -99,6 +99,8 @@ struct SurfaceColors {
   std::array<QColor, 3> scale;  // hollow, flat, bulging
   QColor isocurve;              // the iso curves without curvature colors
   std::array<QColor, 3> studio; // the studio picture's sky, floor and lights
+  std::array<QColor, 3> deviation; // Surface Deviation: inside, within tolerance, outside
+  QColor unmeasured;               // past an open border
 };
 // The view's colors of the analyses, from the roles (Theme.hpp).
 SurfaceColors surfaceColors();

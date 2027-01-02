@@ -201,6 +201,12 @@
 //! [`crate::SelectionSet`]. Members whose items are gone are left out when
 //! the design is read.
 //!
+//! The faces of the selection sets once more, when there are any:
+//! `named_faces` (`name`, `faces`: each `{"body": "F2.b0", "face":
+//! "F2:end"}`), the list of MitCad 0.81 with named faces. Scripts read and
+//! edit it, so where a file has it, it decides which faces each set holds
+//! (`document/named_faces.rs`); a file with the list alone gets its sets
+//! from it.
 //! Accepted overlaps (mitcad#7242), when there are any: `accepted_overlaps`
 //! (`id`, `bodies`: the two bodies, each as its uid (every placement) or as
 //! `{"body", "occurrence"}`, `"every": true`, `names` when it was accepted,

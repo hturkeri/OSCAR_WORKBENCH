@@ -45,6 +45,7 @@ fn models(doc: &Document<MockKernel>, dir: &Path) {
                 color: None,
                 shape: MockShape::imported(name, 6),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }],
         );
     }

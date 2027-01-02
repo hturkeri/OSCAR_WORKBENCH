@@ -105,7 +105,7 @@ std::optional<std::pair<gp_Pnt, gp_Dir>> surfaceAt(OcctViewer& viewer, const QPo
   const gp_XYZ ray = to - from;
   double nearest = std::numeric_limits<double>::infinity();
   gp_XYZ hitNormal;
-  for (const BodyDisplay& body : viewer.shownBodies()) {
+  for (const BodyDisplay& body : viewer.shownBodies(true)) {
     if (!body.shape) {
       continue;
     }

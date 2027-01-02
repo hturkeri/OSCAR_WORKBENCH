@@ -66,8 +66,10 @@ struct OpenBoundaryIndex {
 std::shared_ptr<const OpenBoundaryIndex> open_boundary_index(const Shape& body);
 
 // How a patch meets the face beside an edge of its loop: through the edge,
-// tangent to the face, or tangent and of the same curvature.
-enum class Continuity { G0, G1, G2 };
+// tangent to the face, or tangent and of the same curvature. G3 (the
+// curvature across the edge also changes as the face's) is for Match
+// Surface and Blend Surface alone; every other operation refuses it.
+enum class Continuity { G0, G1, G2, G3 };
 
 // The loop a patch fills: edge references of the body (every edge each
 // resolves to) and free edges of its openings (mitcad#1955: single free

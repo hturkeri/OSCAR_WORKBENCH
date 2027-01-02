@@ -415,6 +415,7 @@ fn a_rolled_back_design_writes_what_it_shows_and_says_so() {
         color: None,
         shape: MockShape::imported("part", 6),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }]))
     .unwrap();
     let whole = known.save(&mut doc, &file);

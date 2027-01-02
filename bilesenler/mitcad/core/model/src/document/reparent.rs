@@ -660,6 +660,26 @@ fn rewrite_references(
                     }
                 }
             }
+            // The lights' and the planes' directions' paths.
+            AnalysisDef::Highlight(a) => {
+                if let Some(path) = &a.occurrence {
+                    let mut moved = path.0.clone();
+                    if absolute_all(rewrites, &mut moved) {
+                        out.analyses.push((i, false, OccurrencePath(moved)));
+                        updates.push(analysis.name.clone());
+                    }
+                }
+            }
+            AnalysisDef::SectionCurvature(a) => {
+                if let Some(path) = &a.occurrence {
+                    let mut moved = path.0.clone();
+                    if absolute_all(rewrites, &mut moved) {
+                        out.analyses.push((i, false, OccurrencePath(moved)));
+                        updates.push(analysis.name.clone());
+                    }
+                }
+            }
+            AnalysisDef::SurfaceDeviation(_) => {}
             // Bodies and faces by uid and name (mitcad#2517): no
             // occurrence path.
             AnalysisDef::Curvature(_) | AnalysisDef::Isocurve(_) | AnalysisDef::Environment(_) => {}
@@ -1659,6 +1679,9 @@ fn take_changes(state: &mut DocState, changes: &Rewritten) {
             // Rewritten whole below (mitcad#2519).
             AnalysisDef::MinimumDistance(_) => {}
             AnalysisDef::Zebra(zebra) => zebra.occurrence = Some(path.clone()),
+            AnalysisDef::Highlight(a) => a.occurrence = Some(path.clone()),
+            AnalysisDef::SectionCurvature(a) => a.occurrence = Some(path.clone()),
+            AnalysisDef::SurfaceDeviation(_) => {}
             AnalysisDef::Curvature(_) | AnalysisDef::Isocurve(_) | AnalysisDef::Environment(_) => {}
             // Rewritten whole below (mitcad#2638).
             AnalysisDef::Accessibility(_) => {}

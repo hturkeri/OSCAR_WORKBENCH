@@ -81,6 +81,7 @@ fn imported(doc: &mut Document<MockKernel>, history: &str) -> BodyUid {
                 color: None,
                 shape: MockShape::imported(history, 6),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         })
         .unwrap();

@@ -28,6 +28,7 @@ fn add_mesh(doc: &mut Document<MockKernel>, name: &str) -> BodyUid {
                 color: None,
                 shape: MockShape::imported("mesh", 1),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         })
         .unwrap();

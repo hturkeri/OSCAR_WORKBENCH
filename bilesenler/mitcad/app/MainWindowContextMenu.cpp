@@ -329,6 +329,9 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
       addCall(def->icon, def->name, [this] { m_controller->unisolate(); });
     }
   };
+  if (m_viewer->hasHiddenFaces()) {
+    addCall(QStringLiteral("eye"), tr("Show Hidden Faces"), [this] { m_viewer->showHiddenFaces(); });
+  }
   if (m_selection.isEmpty()) {
     addIsolation(Selection());
     // Paste (mitcad#4094) over empty space: what was copied, bodies of this
@@ -781,6 +784,15 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
                                            : tr("Hide %n Components", nullptr, static_cast<int>(occurrences.size())),
                    [this, selection] { m_controller->hideOccurrences(selection); });
     }
+    if (std::all_of(selection.cbegin(), selection.cend(), [](const SelectionItem& item) {
+          return item.kind == SelectKind::Face && !item.name.isEmpty();
+        })) {
+      hide.addCall(selection.size() == 1 ? tr("Hide Face") : tr("Hide %1 Faces").arg(selection.size()),
+                   [this, selection] {
+                     m_viewer->hideFaces(selection);
+                     clearSelection();
+                   });
+    }
     if (!jointOrigins.isEmpty()) {
       hide.addCall(jointOrigins.size() == 1 ? tr("Hide Joint Origin")
                                             : tr("Hide %n Joint Origins", nullptr,
@@ -861,8 +873,8 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
   // right-clicked, none over empty space.
   addSurroundingToggle(menu, entries, picked);
   // Create Selection Set (mitcad#2192): when every item selected is one a
-  // set takes (bodies, components, sketches, construction geometry,
-  // joints, features; not faces, edges or vertices).
+  // set takes (faces, bodies, components, sketches, construction geometry,
+  // joints, features; not edges or vertices).
   if (!windowReadOnly()) {
     const QJsonArray setMembers = m_controller->selectionSetMembers(selection);
     if (!setMembers.isEmpty() && !setMembersOf(selection).isEmpty()) {

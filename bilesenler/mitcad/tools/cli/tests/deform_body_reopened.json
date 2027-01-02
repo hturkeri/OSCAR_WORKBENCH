@@ -1,0 +1,13 @@
+[
+  {"comment": "The design of cli.deform_body reopened: the deformed bodies as saved; then turn = 60 degrees: the bend's arc has the radius rho = 60 / (pi / 3), its top's middle at x = rho / 2, the farthest corners at x = (rho + 5) / 2 and z = (rho + 5) sin 60; the twist keeps its volume; lift = 9: the sheet reaches z = 9."},
+  {"expect": {"feature": "DeformBody1", "status": "ok", "body": "F1.b0", "volume": 4712.38898038469, "min": [-5, -5, 0], "max": [38.197186342054884, 5, 43.197186342054884], "tolerance": 1e-5}},
+  {"expect": {"feature": "DeformBody4", "status": "ok", "body": "F3.b0", "volume": 24050.885142487143, "tolerance": 1e-5}},
+  {"expect": {"feature": "DeformBody5", "status": "ok", "body": "F9.b0", "max": [60, 140, 6], "tolerance": 1e-3}},
+  {"cmd": "set_parameter", "name": "turn", "expression": "60 deg"},
+  {"cmd": "set_parameter", "name": "lift", "value": 9},
+  {"expect": {"feature": "DeformBody1", "status": "ok", "body": "F1.b0", "volume": 4712.38898038469, "min": [-5, -5, 0], "max": [31.147889756541158, 5, 53.949727606883485], "tolerance": 1e-5}},
+  {"expect": {"feature": "DeformBody2", "status": "ok"}},
+  {"expect": {"feature": "DeformBody4", "status": "ok", "body": "F3.b0", "volume": 24050.885142487143, "tolerance": 1e-5}},
+  {"expect": {"feature": "DeformBody5", "status": "ok", "body": "F9.b0", "max": [60, 140, 9], "tolerance": 1e-3}},
+  {"expect": {"feature": "F11", "status": "ok"}}
+]

@@ -1316,6 +1316,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
                     color: None,
                     shape,
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 },
             ));
         }

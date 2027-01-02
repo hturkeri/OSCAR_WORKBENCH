@@ -16,6 +16,7 @@
 #include "../framework/LengthUnits.hpp"
 #include "../framework/Theme.hpp"
 #include "../framework/UserText.hpp"
+#include "SurfaceInspections.hpp"
 
 namespace mitcad {
 namespace {
@@ -163,7 +164,9 @@ std::optional<double> optionalAt(const QJsonArray& values, int i) {
 
 } // namespace
 
-QStringList surfaceAnalysisTypes() { return {kZebra, kCurvature, kIsocurve, kEnvironment}; }
+QStringList surfaceAnalysisTypes() {
+  return QStringList{kZebra, kCurvature, kIsocurve, kEnvironment} + surfaceInspectionTypes();
+}
 
 bool isSurfaceAnalysis(const QString& type) { return surfaceAnalysisTypes().contains(type); }
 
@@ -180,7 +183,7 @@ QString surfaceAnalysisCommand(const QString& type) {
   if (type == kEnvironment) {
     return QStringLiteral("inspect.environment_map");
   }
-  return QString();
+  return surfaceInspectionCommand(type);
 }
 
 QString surfaceAnalysisIcon(const QString& type) {
@@ -196,7 +199,7 @@ QString surfaceAnalysisIcon(const QString& type) {
   if (type == kEnvironment) {
     return QStringLiteral("environment-map");
   }
-  return QString();
+  return surfaceInspectionIcon(type);
 }
 
 QString surfaceAnalysisTitle(const QString& type) {
@@ -212,7 +215,7 @@ QString surfaceAnalysisTitle(const QString& type) {
   if (type == kEnvironment) {
     return QObject::tr("Environment Map");
   }
-  return QString();
+  return surfaceInspectionTitle(type);
 }
 
 QString surfaceAnalysisKind(const QString& type) {
@@ -228,7 +231,7 @@ QString surfaceAnalysisKind(const QString& type) {
   if (type == kEnvironment) {
     return QStringLiteral("Environment map");
   }
-  return QString();
+  return surfaceInspectionKind(type);
 }
 
 namespace {
@@ -324,6 +327,9 @@ QString curvatureText(double value, const QString& unit, const QString& designUn
 
 QString surfaceAnalysisText(const QJsonObject& answer, const BodyNames& name, const std::array<QColor, 3>& scale,
                             const std::array<QColor, 2>& zebra, const QString& designUnit) {
+  if (isSurfaceInspection(answer.value(QStringLiteral("type")).toString())) {
+    return surfaceInspectionText(answer, name, surfaceColors(), designUnit);
+  }
   // An area in the design's unit (mitcad#3449), "<number> mm²" in a mm
   // design as it always was.
   const auto area = [&designUnit](double squareMillimetres) {
@@ -421,6 +427,9 @@ QString surfaceAnalysisText(const QJsonObject& answer, const BodyNames& name, co
 
 QString surfaceAnalysisLog(const QJsonObject& answer, const BodyNames& name) {
   const QString type = answer.value(QStringLiteral("type")).toString();
+  if (isSurfaceInspection(type)) {
+    return surfaceInspectionLog(answer, name);
+  }
   QString head;
   QStringList bodies;
   for (const QJsonValue& value : bodiesOf(answer)) {
@@ -481,6 +490,9 @@ QString surfaceAnalysisLog(const QJsonObject& answer, const BodyNames& name) {
 
 QJsonObject surfaceOverlayJson(const QJsonObject& def, const QJsonObject& answer, const QString& title) {
   const QString type = def.value(QStringLiteral("type")).toString();
+  if (isSurfaceInspection(type)) {
+    return {{QStringLiteral("surface"), surfaceInspectionOverlayJson(answer)}, {QStringLiteral("title"), title}};
+  }
   QJsonObject surface{{QStringLiteral("type"), type}};
   const QJsonArray bodies = bodiesOf(answer);
   if (type == kZebra) {
@@ -534,6 +546,10 @@ void addSurfaceOverlay(const QJsonObject& json, const SurfaceColors& colors, Pri
   // withDesignUnit); none: mm.
   const QString designUnit = json.value(QStringLiteral("unit")).toString();
   overlay.unit = designUnit;
+  if (isSurfaceInspection(type)) {
+    addSurfaceInspectionOverlay(surface, colors, designUnit, overlay);
+    return;
+  }
   if (type == kZebra) {
     const char* const bands[2] = {"dark", "light"};
     for (std::size_t b = 0; b < 2; ++b) {
@@ -674,6 +690,9 @@ SurfaceColors surfaceColors() {
   colors.isocurve = viewColor(ColorRole::Isocurve, false);
   colors.studio = {viewColor(ColorRole::EnvironmentSky, false), viewColor(ColorRole::EnvironmentFloor, false),
                    viewColor(ColorRole::EnvironmentLight, false)};
+  colors.deviation = {viewColor(ColorRole::DeviationInside, false), viewColor(ColorRole::DeviationNeutral, false),
+                      viewColor(ColorRole::DeviationOutside, false)};
+  colors.unmeasured = viewColor(ColorRole::DeviationUnmeasured, false);
   return colors;
 }
 

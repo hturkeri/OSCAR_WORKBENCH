@@ -571,6 +571,11 @@ const COMMANDS: &[(&str, ApiClass)] = &[
     ("set_selection_set_members", Model),
     ("rename_selection_set", Model),
     ("delete_selection_set", Model),
+    // Names of faces, kept as selection sets.
+    ("name_faces", Model),
+    ("rename_named_face", Model),
+    ("delete_named_face", Model),
+    ("clear_named_faces", Model),
     // Extend to Meet of two sketch curves (mitcad#2178).
     ("sketch.extend_to_meet", Model),
     // Point clouds (mitcad#2240): an insert reads its file.
@@ -1535,6 +1540,7 @@ const QUERIES: &[(&str, ApiClass)] = &[
     ("draft_silhouette", Model),
     // Selection sets (mitcad#2192).
     ("selection_sets", Model),
+    ("named_faces", Model),
     // Which bodies a print service may take (mitcad#2214).
     ("print_service_check", Model),
     // Point clouds and Point Cloud Deviation (mitcad#2240).
@@ -1587,6 +1593,8 @@ const QUERIES: &[(&str, ApiClass)] = &[
     ("edge_continuity", Model),
     // Surface quality analyses (mitcad#2517).
     ("surface_analysis", Model),
+    // Surface Deviation.
+    ("surface_deviation", Model),
     // Curvature combs of sketch curves and edges (mitcad#2520).
     ("curvature_comb", Model),
     // A cut sheet's cutting paths (mitcad#2553).
@@ -1740,6 +1748,8 @@ const QUERIES: &[(&str, ApiClass)] = &[
     ("link_part_rows", FileIo),
     // A body's own timeline (mitcad#3834).
     ("body_timeline", Model),
+    // A face's control net, as Edit Surface moves it.
+    ("surface_poles", Model),
     // Bodies copied for a paste into any design (mitcad#4094).
     ("copy_bodies", Model),
     // Components copied with their history (mitcad#8101).

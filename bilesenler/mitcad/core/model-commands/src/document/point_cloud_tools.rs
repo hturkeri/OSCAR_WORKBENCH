@@ -714,6 +714,7 @@ impl<K: Kernel> PointCloudToolsCommands<K> for Document<K> {
                 color: None,
                 shape,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         };
         let mut added = self.add_base_features(&format!("Reconstruct {name}"), vec![input])?;

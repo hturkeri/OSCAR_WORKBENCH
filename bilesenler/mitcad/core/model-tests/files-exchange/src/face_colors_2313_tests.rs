@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use mitcad_model::Document;
 use mitcad_model::exchange::{
-    ExportFormat, ExportOptions, ExportPlacement, FaceColor, ImportBody, ReadOptions,
+    ExportFormat, ExportOptions, ExportPlacement, FaceColor, FaceLabel, ImportBody, ReadOptions,
 };
 use mitcad_model::ids::{BodyUid, FeatureUid};
 use mitcad_model::testing::{MockKernel, MockShape};
@@ -47,6 +47,7 @@ fn colored_block() -> ImportBody<MockShape> {
                 color: RED,
             },
         ],
+        face_names: Vec::new(),
     }
 }
 
@@ -204,4 +205,47 @@ fn face_appearances_are_written_as_face_colors_and_read_back() {
     // The faces' two colours and the body's grey (mitcad#2423), used again.
     assert_eq!(doc.custom_appearances().len(), 3);
     assert_eq!(body_look(&doc, again_body), body_look(&doc, body));
+}
+
+/// The names a STEP file gives its faces become selection sets, in the
+/// import's undo step; a file that names every face apart gives none.
+#[test]
+fn the_files_face_names_become_selection_sets() {
+    let mut doc = Document::new(MockKernel::default());
+    let label = |face: usize, name: &str| FaceLabel {
+        face,
+        name: name.to_owned(),
+    };
+    let named = ImportBody {
+        face_colors: Vec::new(),
+        face_names: vec![label(0, "inlet"), label(2, "wall"), label(3, "wall")],
+        ..colored_block()
+    };
+    read(&doc, "/models/named.step", vec![named]);
+    let imported = doc
+        .import_file("/models/named.step", &ReadOptions::default(), None)
+        .unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let counts: Vec<(&str, usize)> = doc
+        .selection_sets()
+        .iter()
+        .map(|s| (s.name.as_str(), s.members.len()))
+        .collect();
+    assert_eq!(counts, [("inlet", 1), ("wall", 2)]);
+    assert_eq!(doc.undo_depth(), 1);
+    assert!(doc.undo().is_some());
+    assert!(doc.selection_sets().is_empty());
+
+    let numbered = ImportBody {
+        shape: MockShape::imported("block", 201),
+        face_colors: Vec::new(),
+        face_names: (0..201).map(|i| label(i, &format!("Face{i}"))).collect(),
+        ..colored_block()
+    };
+    read(&doc, "/models/numbered.step", vec![numbered]);
+    let imported = doc
+        .import_file("/models/numbered.step", &ReadOptions::default(), None)
+        .unwrap();
+    assert!(imported.warnings[0].contains("201 different names"));
+    assert!(doc.selection_sets().is_empty());
 }
