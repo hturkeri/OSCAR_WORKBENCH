@@ -142,10 +142,11 @@ def parse_walls(out):
 
 
 def result_text(out):
-    """The backend's closing summary of a multi-region run (region sizes and quality, wall check)."""
+    """The backend's closing summary of a multi-region run (region sizes and quality, wall check, cells across the solids)."""
     keep = []
     for line in out.splitlines():
-        if line.startswith("[CHT]") and (" <-> " in line and ("GECTI" in line or "KALDI" in line) or line.startswith("[CHT]   ")):
+        if line.startswith("[CHT]") and (" <-> " in line and ("GECTI" in line or "KALDI" in line) or line.startswith("[CHT]   ")
+                                          or ": ortanca kalinlik " in line):
             keep.append(line[5:].strip())
     return "\n".join(keep)
 
